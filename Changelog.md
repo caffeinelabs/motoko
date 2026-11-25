@@ -20,6 +20,15 @@
     reaches the callee, so the call is best-effort as with a typed call.
     It used to apply only to the self-call into `call_raw` (#6552).
 
+  * Experimental: `actor*`, a local actor that lives inside a canister, behind the new
+    flag `--experimental-local-actors`. The flag admits the `actor*` grammar (objects,
+    classes and types, `actor* (owner, id)` references, `transient actor*` fields) and its
+    typing rules: its public methods are `async*` computations or synchronous methods over
+    immutable values, and a `public actor* class` of an actor exports its `async` and `query`
+    methods through that actor. This is type checking only: `moc --check` accepts a
+    well-typed program, and compiling one fails with the new error M0279. Breaking an
+    `actor*` rule is the new error M0280. Without the flag nothing changes (#NNNN).
+
 ## 2.2.5 (2026-11-24)
 
 * motoko (`moc`)
