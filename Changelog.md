@@ -26,6 +26,9 @@
     overwriting region metadata. This could only happen with
     `--max-stable-pages` raised above 2^22 (#6515).
 
+  * perf: right shifts of constants are evaluated at compile time, so
+    `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
+
 ## 2.2.6 (2026-11-27)
 
 * motoko (`moc`)
