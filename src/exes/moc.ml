@@ -148,7 +148,7 @@ let argspec =
     if n < 1 || n > Flags.max_region_blocks_default then
       raise (Arg.Bad (Printf.sprintf "--max-region-blocks must be between 1 and %d" Flags.max_region_blocks_default));
     Flags.max_region_blocks := n),
-  "<n>  cap the total number of 8MiB blocks shared by all stable regions (for testing; default and maximum " ^ (Int.to_string Flags.max_region_blocks_default) ^ ")";
+  Args._UNDOCUMENTED_ "<n>  cap the total number of 8MiB blocks shared by all stable regions (internal testing only)";
 
   "--max-stable-pages",
   Arg.Set_int Flags.max_stable_pages,
