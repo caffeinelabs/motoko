@@ -21,6 +21,11 @@
     request such a length (e.g. `Region.loadBlob`) trapped right afterwards
     (#6528).
 
+  * bugfix: growing stable regions now fails cleanly once all regions
+    together use the maximum of 32768 blocks (256 GiB), instead of
+    overwriting region metadata. This could only happen with
+    `--max-stable-pages` raised above 2^22 (#6515).
+
 ## 2.2.6 (2026-11-27)
 
 * motoko (`moc`)
