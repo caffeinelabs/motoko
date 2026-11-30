@@ -22,10 +22,10 @@ func @add_cycles<system>() {
     (prim "cyclesAdd" : Nat -> ()) cycles;
   };
   switch timeout {
-    case (?timeout) {
+    case ?timeout {
       (prim "timeoutSet" : Nat32 -> ()) timeout;
-    };
-    case null {};
+    }
+    case null {}
   };
 };
 
