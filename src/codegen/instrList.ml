@@ -148,7 +148,7 @@ let optimize : instr list -> instr list = fun is ->
     (* Constant right shift evaluation, with the reference interpreter's
        semantics (shift amount taken mod 64) *)
     | l', {it = Const {it = I64 cl; _}; _} :: {it = Const {it = I64 cr; _}; _} :: {it = Binary (I64 I64Op.(ShrU|ShrS as op)); at} :: r' ->
-      let shift = if op = I64Op.ShrU then Wasm.I64.shr_u else Wasm.I64.shr_s in
+      let shift = Wasm.I64.(if op = I64Op.ShrU then shr_u else shr_s) in
       let combined = {it = Const {it = I64 (shift cl cr); at}; at} in
       go l' (combined :: r')
     (* Widen followed by I64.Eqz can be simplified to I32.Eqz *)
