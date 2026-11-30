@@ -4,12 +4,13 @@
 
 * motoko (`moc`)
 
-  * Breaking change: a parenthetical (`cycles`, `timeout`) on a call that does
-    not send a message (e.g. a function merely returning a future) is now
-    reported as misplaced (M0210, an error by default). Previously its
-    `timeout` could carry over to a later message and make an unrelated call
-    best-effort. An unused `timeout` is now also discarded at the end of each
-    message (#6536).
+  * Breaking change (minor): a parenthetical (`cycles`, `timeout`) on a call
+    that does not send a message (e.g. a local function merely returning a
+    future) is now reported as misplaced (M0210), like other misplaced
+    parentheticals. Previously its `timeout` could carry over to a later
+    message and make an unrelated call best-effort. Such code is now
+    rejected; `-W=M0210` downgrades it to a warning. An unused `timeout` is
+    also discarded at the end of each message (#6536).
 
   * bugfix: a `let` with `or`-pattern that binds variables, in a block containing
     an `await`, no longer crashes `moc` (#6550).
