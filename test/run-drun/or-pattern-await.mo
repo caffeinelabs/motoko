@@ -5,30 +5,30 @@ import Prim "mo:⛔";
 actor {
   func show(t : ?Text) : Text {
     switch t {
-      case null { "null" };
+      case null { "null" }
       case ?s { s }
     }
   };
 
   public func same(x : {#a : Nat; #b : Nat}) : async Nat {
     let (#a v) or (#b v) = x;
-    await async ();
+    await async { () };
     v
   };
 
   // arms bind `v` at different types: `Null` and `?Text`
   public func mixed(x : {#a : Null; #b : ?Text}) : async Text {
     let (#a v) or (#b v) = x;
-    await async ();
+    await async { () };
     show(v)
   };
 
   // unrelated arm types: `v : ?Any`, not `Any`
   public func unrelated(x : {#a : ?Nat64; #b : ?Text}) : async Bool {
     let (#a v) or (#b v) = x;
-    await async ();
+    await async { () };
     switch v {
-      case null { false };
+      case null { false }
       case ?_ { true }
     }
   };
@@ -37,7 +37,7 @@ actor {
   public func nested(x : ({#a : (Nat, Text); #b : (Nat, Text)}, Int)) : async Text {
     let ((#a (n, t)) or (#b (n, t)), i) = x;
     let f = func() : Text { t # " " # debug_show(n, i) };
-    await async ();
+    await async { () };
     f() # " / " # t # " " # debug_show(n + 1)
   };
 
