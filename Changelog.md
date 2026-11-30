@@ -1,5 +1,12 @@
 # Motoko compiler changelog
 
+## Next
+
+* motoko (`moc`)
+
+  * bugfix: a `let` with `or`-pattern that binds variables, in a block containing
+    an `await`, no longer crashes `moc` (#6550).
+
 ## 2.2.6 (2026-11-27)
 
 * motoko (`moc`)
