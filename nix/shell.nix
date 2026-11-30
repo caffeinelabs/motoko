@@ -50,6 +50,7 @@ pkgs.mkShell {
         pkgs.difftastic
         pkgs.pocket-ic.server
         pkgs.gh # GitHub CLI
+        pkgs.gh-stack # stacked PRs; run as `gh-stack` (`gh` only finds installed extensions)
         pkgs.fzf
         pkgs.jq
         test-runner

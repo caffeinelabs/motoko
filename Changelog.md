@@ -4,11 +4,6 @@
 
 * motoko (`moc`)
 
-  * bugfix: a `let` or-pattern whose alternatives bind the same variable at
-    different types (e.g. `Nat64` and `?Text`, or `Null` and `?Text`) could
-    trap or skip the garbage collector's write barrier when the right
-    alternative matched (#6535).
-
   * bugfix: Canisters that forward calls to themselves can no longer be used to
     run an `async` body a second time, to make the runtime read past a
     continuation, or to start incremental stabilization;
@@ -16,6 +11,26 @@
     from user code (e.g. through a function reference or `call_raw`) to an
     internal method of the same canister such as `__motoko_async_helper` now
     fails with `#call_error` instead of being sent (#6531).
+
+## 2.2.6 (2026-11-27)
+
+* motoko (`moc`)
+
+  * bugfix: a `let` or-pattern whose alternatives bind the same variable at
+    different types (e.g. `Nat64` and `?Text`, or `Null` and `?Text`) could
+    trap or skip the garbage collector's write barrier when the right
+    alternative matched (#6535).
+
+  * bugfix: `performanceCounter(1)` now reads counter 1, the instructions of
+    the whole call context. The counter type was dropped on the way to the
+    system API, so every counter type read counter 0. This affected the
+    64-bit (enhanced orthogonal persistence) backend since 0.13.0. An
+    unsupported counter type, such as 2, now traps instead of reading
+    counter 0 (#6545).
+
+  * bugfix: a `timeout` on a raw call (`call_raw`, core's `IC.call`) now
+    reaches the callee, so the call is best-effort as with a typed call.
+    It used to apply only to the self-call into `call_raw` (#6552).
 
 ## 2.2.5 (2026-11-24)
 
