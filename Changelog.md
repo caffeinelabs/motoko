@@ -1,5 +1,12 @@
 # Motoko compiler changelog
 
+## Next
+
+* motoko (`moc`)
+
+  * perf: right shifts of constants are evaluated at compile time, so
+    `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
+
 ## 2.2.7 (2026-11-30)
 
 * motoko (`moc`)
