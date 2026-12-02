@@ -1,6 +1,6 @@
 use candid::{CandidType, Principal};
 use hex::decode;
-use ic_management_canister_types::CanisterSettings;
+use pocket_ic::CanisterSettings;
 use pocket_ic::common::rest::IcpConfig;
 use pocket_ic::common::rest::IcpConfigFlag;
 use pocket_ic::common::rest::RawEffectivePrincipal;
