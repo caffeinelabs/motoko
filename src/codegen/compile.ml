@@ -10468,6 +10468,10 @@ module IncrementalGraphStabilization = struct
     | Flags.ICMode ->
       Func.define_built_in env name [] [] (fun env ->
         (* All messages are blocked except this method. *)
+        (* Unlike `__motoko_stabilize_before_upgrade`, self-calls stay accepted:
+           outside an upgrade the destabilized actor is already set, so the
+           increment this triggers does nothing, and user sends to this method
+           are refused by `FuncDec.refuse_internal_self_call`. *)
         IC.assert_caller_self_or_controller env ^^
         (* Skip argument deserialization to avoid allocations. *)
         call_async_destabilization env
