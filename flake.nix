@@ -157,7 +157,10 @@
         cargoLock = test-runner-cargo-lock;
         buildInputs = [
           pkgs.pocket-ic.server
+          # `aws-lc-sys` (rustls, via `pocket-ic`'s reqwest) links the system AWS-LC
+          pkgs.aws-lc
         ];
+        nativeBuildInputs = [ pkgs.pkg-config ];
         # Make pocket-ic available during tests.
         checkInputs = [ pkgs.pocket-ic.server pkgs.cacert ];
         nativeCheckInputs = [ pkgs.pocket-ic.server ];
