@@ -7,6 +7,12 @@
   * perf: right shifts of constants are evaluated at compile time, so
     `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
 
+  * bugfix: storing a `?null` into a mutable location of type `?Null` (a
+    `var`, a `[var ?Null]` element or a `var` field) skipped the garbage
+    collector's write barrier, although `?null` is a heap object. A store
+    while an incremental GC was running could leave a dangling pointer
+    (#NNNN).
+
 ## 2.2.7 (2026-11-30)
 
 * motoko (`moc`)

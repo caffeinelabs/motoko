@@ -30,6 +30,11 @@ func orpat(x : { #a : Null; #b : ?Null }) : ?Null {
   get()
 };
 
+// control: `?Bool` values are never heap objects, the raw store stays
+func flag(a : [var ?Bool], x : ?Bool) {
+  a[0] := x
+};
+
 assert boxed(?null) == ?null;
 assert boxed(null) == null;
 
@@ -44,15 +49,21 @@ assert o.f == ?null;
 assert orpat(#a null) == null;
 assert orpat(#b(?null)) == ?null;
 
+let b : [var ?Bool] = [var null];
+flag(b, ?true);
+assert b[0] == ?true;
+
 Prim.debugPrint("ok")
 
-// BUG: no barrier in any of them
+// CHECK-LABEL: (func $flag
+// CHECK-NOT: call $write_with_barrier
 // CHECK-LABEL: (func $orpat
-// CHECK-NOT: call $write_with_barrier
+// CHECK: call $write_with_barrier
+// CHECK: call $write_with_barrier
 // CHECK-LABEL: (func $field
-// CHECK-NOT: call $write_with_barrier
+// CHECK: call $write_with_barrier
 // CHECK-LABEL: (func $elem
-// CHECK-NOT: call $write_with_barrier
+// CHECK: call $write_with_barrier
 // CHECK-LABEL: (func $boxed
-// CHECK-NOT: call $write_with_barrier
+// CHECK: call $write_with_barrier
 // CHECK-LABEL: (func $get
