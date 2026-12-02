@@ -1,0 +1,6 @@
+OOPS! You've triggered a compiler bug.
+Please report this at https://github.com/caffeinelabs/motoko/issues/new with the following details:
+
+Motoko (source XXX)
+
+Fatal error: exception Invalid_argument("Type.as_obj_sub")
