@@ -79,6 +79,10 @@ let desugar_loop_flags at note body flags with_body =
   let () = flags.has_break <- false in
   `Rec (S.LabelE (S.auto_s @@ at, unit_typ at, { it = with_body body; at; note = { note_typ = note.Note.typ; note_eff = note.Note.eff } }))
 
+(* The receiver type as the type checker classified it: the bound of a type
+   parameter, not the parameter itself. *)
+let promoted e = T.promote e.note.S.note_typ
+
 let rec exps es = List.map exp es
 
 and exp e =
@@ -140,11 +144,13 @@ and exp' at note = function
   | S.ObjE (bs, efs) ->
     obj note.Note.typ efs bs
   | S.TagE (c, e) -> (tagE c.it (exp e)).it
-  | S.DotE (e, x, _) when T.is_array e.note.S.note_typ ->
-    (array_dotE e.note.S.note_typ x.it (exp e)).it
-  | S.DotE (e, x, _) when T.is_prim T.Blob e.note.S.note_typ ->
+  (* Type-directed choices look at the promoted receiver type, like the type
+     checker: a receiver of type `B <: Blob` must be treated as a `Blob`. *)
+  | S.DotE (e, x, _) when T.is_array (promoted e) ->
+    (array_dotE (promoted e) x.it (exp e)).it
+  | S.DotE (e, x, _) when T.is_prim T.Blob (promoted e) ->
     (blob_dotE x.it (exp e)).it
-  | S.DotE (e, x, _) when T.is_prim T.Text e.note.S.note_typ ->
+  | S.DotE (e, x, _) when T.is_prim T.Text (promoted e) ->
     (text_dotE x.it (exp e)).it
   | S.DotE (e, x, _) ->
     begin match T.as_obj_sub [x.it] e.note.S.note_typ with
@@ -155,7 +161,7 @@ and exp' at note = function
   | S.ArrayE (m, es) ->
     let t = T.as_array note.Note.typ in
     I.PrimE (I.ArrayPrim (mut m, T.as_immut t), exps es)
-  | S.IdxE (e1, e2) when e1.note.S.note_typ = T.blob -> I.PrimE (I.IdxBlobPrim, [exp e1; exp e2])
+  | S.IdxE (e1, e2) when T.is_prim T.Blob (promoted e1) -> I.PrimE (I.IdxBlobPrim, [exp e1; exp e2])
   | S.IdxE (e1, e2) -> I.PrimE (I.IdxPrim, [exp e1; exp e2])
   | S.FuncE (name, sp, tbs, p, _t_opt, fn, e) ->
     let tbs, e = S.func_elab fn tbs e in
@@ -255,15 +261,15 @@ and exp' at note = function
   (* Optimizing array.size() *)
   | S.CallE (None, {it=S.DotE (e1, proj, _); _}, _, (_, e))
      when is_empty_tup !e &&
-          T.is_array e1.note.S.note_typ && proj.it = "size" ->
+          T.is_array (promoted e1) && proj.it = "size" ->
     I.PrimE (I.OtherPrim "array_len", [exp e1])
   | S.CallE (None, {it=S.DotE (e1, proj, _); _}, _, (_, e))
       when is_empty_tup !e &&
-           T.(is_prim Text) e1.note.S.note_typ && proj.it = "size" ->
+           T.(is_prim Text) (promoted e1) && proj.it = "size" ->
     I.PrimE (I.OtherPrim "text_len", [exp e1])
   | S.CallE (None, {it=S.DotE (e1, proj,_); _}, _, (_, e))
       when is_empty_tup !e &&
-           T.(is_prim Blob) e1.note.S.note_typ && proj.it = "size" ->
+           T.(is_prim Blob) (promoted e1) && proj.it = "size" ->
     I.PrimE (I.OtherPrim "blob_size", [exp e1])
   (* Contextual dot call *)
   | S.CallE (None, {it=S.DotE(e1, id, n);_}, inst, (_, e2)) when Option.is_some !n ->
@@ -324,7 +330,7 @@ and exp' at note = function
     | `Body e2 ->
       match e1.it with
       | S.CallE (None, {it=S.DotE (arr, proj, _); _}, _, (_, e1))
-        when T.is_array arr.note.S.note_typ && (proj.it = "vals" || proj.it = "values" || proj.it = "keys")
+        when T.is_array (promoted arr) && (proj.it = "vals" || proj.it = "values" || proj.it = "keys")
         -> (transform_for_to_while p arr proj (!e1) e2).it
       | _ -> (forE (pat p) (exp e1) (exp e2)).it)
   | S.DebugE e -> if !Mo_config.Flags.release_mode then (unitE ()).it else (exp e).it

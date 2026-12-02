@@ -7,6 +7,13 @@
   * perf: right shifts of constants are evaluated at compile time, so
     `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
 
+  * bugfix: a value whose type is a type parameter bounded by `Blob`, `Text`
+    or an array type (e.g. `b : B` with `B <: Blob`) is now indexed and
+    iterated like a value of the bound. Before, `b[i]` was compiled as
+    array indexing (rejected as ill-typed, or, with IR checking off as in
+    `moc.js`, reading the wrong memory), and `.size()`, `.values()` or
+    `.chars()` on it crashed `moc` (#NNNN).
+
 ## 2.2.7 (2026-11-30)
 
 * motoko (`moc`)
