@@ -12,7 +12,7 @@
     iterated like a value of the bound. Before, `b[i]` was compiled as
     array indexing (rejected as ill-typed, or, with IR checking off as in
     `moc.js`, reading the wrong memory), and `.size()`, `.values()` or
-    `.chars()` on it crashed `moc` (#NNNN).
+    `.chars()` on it crashed `moc` (#6563).
 
 ## 2.2.7 (2026-11-30)
 
