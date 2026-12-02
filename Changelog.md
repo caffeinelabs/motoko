@@ -11,7 +11,7 @@
     `var`, a `[var ?Null]` element or a `var` field) skipped the garbage
     collector's write barrier, although `?null` is a heap object. A store
     while an incremental GC was running could leave a dangling pointer
-    (#NNNN).
+    (#6562).
 
 ## 2.2.7 (2026-11-30)
 
