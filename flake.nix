@@ -145,7 +145,7 @@
       test-runner-cargo-lock = {
         lockFile = ./test-runner/Cargo.lock;
         outputHashes = {
-          "pocket-ic-14.0.0" = "sha256-kYozElqipS6N9y+ydG2fNvSfMtybK3lv2codr189sCE=";
+          "pocket-ic-16.1.0" = "sha256-ki0pUSBgJf1eCA/voMq/cA1/FW2PDorFoo/z2WGyWzM=";
         };
       };
 
