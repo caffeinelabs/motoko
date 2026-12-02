@@ -26,7 +26,7 @@ func @add_cycles<system>() {
       (prim "timeoutSet" : Nat32 -> ()) timeout;
     }
     case null {}
-  };
+  }
 };
 
 // Function called by backend to zero cycles (and the timeout) on context
@@ -34,7 +34,7 @@ func @add_cycles<system>() {
 // DO NOT RENAME without modifying compilation.
 func @reset_cycles() {
   @cycles := 0;
-  @timeout := null;
+  @timeout := null
 };
 
 // The @ in the name ensures that this cannot be shadowed by user code, so
