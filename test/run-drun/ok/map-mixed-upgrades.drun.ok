@@ -23,7 +23,7 @@ debug.print: 4: insert (4, "4")
 debug.print: 4: lookup 4
 ingress Completed: Reply: 0x4449444c0000
 ingress Completed: Reply: 0x4449444c0000
-ingress Err: IC0406: Error from Canister xp3jw-ot777-77777-aaaaa-cai: Canister Wasm memory is incompatible with its Wasm module: the Wasm memory (2162688 bytes) is smaller than the minimum Wasm memory (4259840 bytes) declared by the canister module.
+ingress Err: IC0406: Error from Canister xp3jw-ot777-77777-aaaaa-cai: Canister Wasm memory is incompatible with its Wasm module: the Wasm memory (2162688 bytes) is smaller than the minimum Wasm memory (XXX bytes) declared by the canister module.
 debug.print: {node = 1; state = ?(1, "1", null); upgrades = 3}
 debug.print: {node = 2; state = ?(2, "2", null); upgrades = 3}
 debug.print: {node = 3; state = ?(3, "3", null); upgrades = 1}
