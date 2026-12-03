@@ -153,7 +153,7 @@ and exp' at note = function
   | S.DotE (e, x, _) when T.is_prim T.Text (promoted e) ->
     (text_dotE x.it (exp e)).it
   | S.DotE (e, x, _) ->
-    begin match T.as_obj_sub [x.it] e.note.S.note_typ with
+    begin match T.as_obj_sub [x.it] (promoted e) with
     | T.Actor, _ -> I.PrimE (I.ActorDotPrim x.it, [exp e])
     | _ -> I.PrimE (I.DotPrim x.it, [exp e])
     end
