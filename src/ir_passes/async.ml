@@ -101,8 +101,9 @@ let let_eta e scope =
     let f = fresh_var "x" (typ e) in
     letD f e :: (scope (varE f)) (* maybe impure; sequence *)
 
+(* promote: a callee of type `F <: shared … -> async …` is a send too *)
 let is_awaitable_func exp =
-  match typ exp with
+  match T.promote (typ exp) with
   | Func (Shared _, Promises, _, _, _) -> true
   | _ -> false
 
@@ -306,7 +307,7 @@ let transform prog =
       ([v_ret; v_fail; v_clean] -->* callE (t_exp exp1) [t0] (List.map varE [v_ret; v_fail; v_clean] |> tupE)).it
     | PrimE (CallPrim typs, [exp1; exp2]) when is_awaitable_func exp1 ->
       let ts1,ts2 =
-        match typ exp1 with
+        match T.promote (typ exp1) with
         | Func (Shared _, Promises, tbs, ts1, ts2) ->
           List.map (fun t -> t_typ (T.open_ typs t)) ts1,
           List.map (fun t -> t_typ (T.open_ typs t)) ts2

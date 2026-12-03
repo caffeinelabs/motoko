@@ -286,7 +286,7 @@ and exp' at note = function
     let send e1_typ = T.(is_func e1_typ &&
                            (let s, _, _, _, _ = as_func e1_typ in
                             is_shared_sort s || is_local_async_func e1_typ)) in
-    let ds, rs = parenthetical (send e1.note.S.note_typ) par_opt in
+    let ds, rs = parenthetical (send (promoted e1)) par_opt in
     let v1, v2 = fresh_var "e1" e1.note.S.note_typ, fresh_var "e2" (!e2).note.S.note_typ in
     (blockE
        (ds @ letD v1 (exp e1) :: letD v2 (exp !e2) :: rs)

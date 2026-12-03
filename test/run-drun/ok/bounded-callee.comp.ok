@@ -1,2 +1,0 @@
-Ill-typed intermediate code after Desugaring (use -v to see dumped IR):
-bounded-callee.mo:14.63-16.4: IR type error [M0000], inferred effect not a subtype of expected effect

@@ -4688,7 +4688,7 @@ and check_parenthetical env typ_opt = function
   | None -> ()
   | Some par ->
      let env = { env with async = C.NullCap } in
-     begin match typ_opt with
+     begin match Option.map T.promote typ_opt with
      | Some fun_ty when T.is_func fun_ty ->
        let s, _, _, _, ts2 = T.as_func fun_ty in
        begin match ts2 with
