@@ -27,22 +27,11 @@ let eff phrase = phrase.note.note_eff
 let is_triv phrase  =
   eff phrase = T.Triv
 
-let is_shared_func exp =
-  T.(match typ exp with
-    | Func (Shared _, _, _, _, _) -> true
-    | _ -> false)
-
-let is_local_async_func exp =
- T.(match typ exp with
-   | Func (Local, Returns,
-      { sort = Scope; _ }::_,
-       _,
-      [Async (Fut, Var (_ ,0), _)]) -> true
-   | _ -> false)
-
+(* `T.is_shared_func` and `T.is_local_async_func` promote, so a callee of type
+   `F <: shared … -> async …` is a send, as in typing and `ir_effect` *)
 let is_async_call exp1 inst exp2 =
-   is_shared_func exp1 ||
-   is_local_async_func exp1
+   T.is_shared_func (typ exp1) ||
+   T.is_local_async_func (typ exp1)
 
 let effect_exp (exp:Syntax.exp) : T.eff = eff exp
 
