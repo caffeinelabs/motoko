@@ -101,24 +101,24 @@ do {
   printN32(tuple.1);
   let opt = ?(e <>> 9);
   switch opt {
-    case (?w) { printN32(w) };
-    case null { assert false };
+    case ?w { printN32(w) };
+    case null { assert false }
   };
 
   // branches: unsanitized vs sanitized joins
-  let w1 = if (e > f) { e <>> 3 } else { e };
-  let w2 = if (e < f) { e <>> 3 } else { f };
-  let w3 = if (e > f) { e >> 3 } else { e <>> 3 };
+  let w1 = if e > f { e <>> 3 } else { e };
+  let w2 = if e < f { e <>> 3 } else { f };
+  let w3 = if e > f { e >> 3 } else { e <>> 3 };
   printN32(w1);
   printN32(w2);
   printN32(w3);
   assert w1 == 0xab75fd97;
   assert w2 == f;
   assert w3 == (e >> 3);
-  let w4 = switch (e & 3) {
+  let w4 = switch e & 3 {
     case 1 { e <>> 1 };
     case 2 { e >> 2 };
-    case _ { e };
+    case _ { e }
   };
   printN32(w4);
   assert w4 == (e <>> 1);
@@ -138,14 +138,14 @@ do {
   assert Prim.nat32ToChar((e >> 20) ^ (f >> 24)) == '\u{5a8}';
 
   // patterns match chain results
-  switch (e >> 28) {
+  switch e >> 28 {
     case 5 {};
-    case _ { assert false };
+    case _ { assert false }
   };
-  switch (e <>> 4) {
+  switch e <>> 4 {
     case 0xd5bafecb {};
-    case _ { assert false };
-  };
+    case _ { assert false }
+  }
 };
 
 // Int32: arithmetic shifts and rotations
@@ -180,12 +180,12 @@ do {
   i ^= d <>> 3;
   i &= ^(d >> 2);
   printI32(i);
-  let j = if (d < 0) { d >> 1 } else { d };
+  let j = if d < 0 { d >> 1 } else { d };
   assert j == (d >> 1);
-  switch (d >> 28) {
-    case (-5) {};
-    case _ { assert false };
-  };
+  switch d >> 28 {
+    case -5 {};
+    case _ { assert false }
+  }
 };
 
 // Nat16 and Int16
@@ -213,9 +213,9 @@ do {
   m := h <>> 4;
   m ^= g >> 1;
   printN16(m);
-  switch (h <>> 4) {
+  switch h <>> 4 {
     case 0xd5bb {};
-    case _ { assert false };
+    case _ { assert false }
   };
 
   let d : Int16 = -15;
@@ -229,7 +229,7 @@ do {
   assert ((d >> 3) < 0);
   assert Prim.int16ToInt(d >> 3) == -2;
   assert Prim.int16ToInt32(d >> 3) == -2;
-  assert Prim.int16ToNat16(d >> 3) == 0xfffe;
+  assert Prim.int16ToNat16(d >> 3) == 0xfffe
 };
 
 // Nat8 and Int8
@@ -258,9 +258,9 @@ do {
   n ^= b >> 1;
   n |= a <<> 1;
   printN8(n);
-  switch (a <>> 3) {
+  switch a <>> 3 {
     case 0xca {};
-    case _ { assert false };
+    case _ { assert false }
   };
   let blob = Prim.arrayToBlob([a <>> 3, (a >> 1) ^ b, ^(b >> 2)]);
   Prim.debugPrint(debug_show(blob));
@@ -276,7 +276,7 @@ do {
   assert ((d >> 3) < 0);
   assert Prim.int8ToInt(d >> 3) == -2;
   assert Prim.int8ToInt16(d >> 3) == -2;
-  assert Prim.int8ToNat8(d >> 3) == 0xfe;
+  assert Prim.int8ToNat8(d >> 3) == 0xfe
 };
 
 // Unsanitized results captured by closures and crossing function boundaries
@@ -289,7 +289,7 @@ do {
   printN32(mix(e <>> 6));
   printN32(mix(mix(e)));
   assert get() == ((e <>> 6) ^ (e >> 3));
-  assert mix(mix(e)) == ((mix(e) <>> 7) ^ (mix(e) >> 3));
+  assert mix(mix(e)) == ((mix(e) <>> 7) ^ (mix(e) >> 3))
 };
 
 // Conversions, powers and bignum shifts with 32 bit words
@@ -339,5 +339,5 @@ do {
   let one : Nat = 1;
   assert Prim.shiftLeft(one, b) == 8;
   assert Prim.shiftLeft(one, v >> 25) == 170141183460469231731687303715884105728;
-  assert Prim.shiftRight(170141183460469231731687303715884105728, v >> 25) == 1;
+  assert Prim.shiftRight(170141183460469231731687303715884105728, v >> 25) == 1
 };
