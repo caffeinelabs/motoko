@@ -6744,11 +6744,13 @@ let rec can_be_pointer typ nested_optional =
   Type.(match normalize typ with
   | Mut t -> (can_be_pointer t nested_optional)
   | Opt t -> (if nested_optional then true else (can_be_pointer t true))
-  | Prim (Null| Bool | Char | Nat8 | Nat16 | Int8 | Int16) | Non | Tup [] -> false
+  (* under an option, `null` stands for `?null`, a heap-allocated `Some` box *)
+  | Prim Null -> nested_optional
+  | Prim (Bool | Char | Nat8 | Nat16 | Int8 | Int16) | Non | Tup [] -> false
   | _ -> true)
 
 let potential_pointer typ : bool =
-  (* must not eliminate nested optional types as they refer to a heap object for ??null, ???null etc. *)
+  (* must not eliminate optional types that can hold a heap object for ?null, ??null etc. *)
   can_be_pointer typ false
 
 module Var = struct
