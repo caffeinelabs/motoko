@@ -326,13 +326,7 @@ module SR = struct
     | Vanilla
     | UnboxedTuple of int
     | UnboxedWord64 of Type.prim
-    (* Nat32 and Int32 as a plain i32, the natural machine representation.
-       This is their preferred representation in locals and for operators:
-       shifts and rotations are native i32 instructions, and no masking of
-       padding bits is needed (see module TaggedSmallWord). The i64 form,
-       `UnboxedWord64 Nat32`, stays valid for code that is still phrased in
-       terms of the payload-in-high-bits convention; `StackRep.adjust`
-       converts between the two. *)
+    (* Nat32 and Int32 as a plain i32 *)
     | UnboxedWord32 of Type.prim
     | UnboxedFloat64
     | UnboxedFloat32
