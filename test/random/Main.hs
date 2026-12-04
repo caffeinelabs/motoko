@@ -1,3 +1,4 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveFoldable #-}
@@ -523,6 +524,10 @@ data MOTerm :: * -> * where
     :: MOTerm (BitLimited n a) -> MOTerm (BitLimited n a) -> MOTerm (BitLimited n a)
   -- `Prim.shiftLeft`
   NatShiftL :: MOTerm Natural -> MOTerm (BitLimited 32 Natural) -> MOTerm Natural
+  -- `Prim.shiftRight`
+  NatShiftR :: MOTerm Natural -> MOTerm (BitLimited 32 Natural) -> MOTerm Natural
+  -- `Prim.btst*`
+  Btst :: (WordLike n, BitTestable n a) => MOTerm (BitLimited n a) -> MOTerm (BitLimited n a) -> MOTerm Bool
   -- Numeric
   Lit :: Integer -> MOTerm a
   Neuralgic :: Neuralgic a -> MOTerm a
@@ -538,6 +543,15 @@ data MOTerm :: * -> * where
   ConvertNatNToNat :: WordLike n => MOTerm (BitLimited n Natural) -> MOTerm Natural
   ConvertIntToIntN :: WordLike n => MOTerm Integer -> MOTerm (BitLimited n Integer)
   ConvertIntNToInt :: WordLike n => MOTerm (BitLimited n Integer) -> MOTerm Integer
+  -- trapping, unlike the wrapping `ConvertNatToNatN` and `ConvertIntToIntN`
+  ConvertNatToNatNTrap :: WordLike n => MOTerm Natural -> MOTerm (BitLimited n Natural)
+  ConvertIntToIntNTrap :: WordLike n => MOTerm Integer -> MOTerm (BitLimited n Integer)
+  -- between adjacent widths (see `Neighbours`), trapping when narrowing
+  ConvertNatNToNatM :: (WordLike n, WordLike m) => MOTerm (BitLimited n Natural) -> MOTerm (BitLimited m Natural)
+  ConvertIntNToIntM :: (WordLike n, WordLike m) => MOTerm (BitLimited n Integer) -> MOTerm (BitLimited m Integer)
+  -- reinterpreting the bits at the same width
+  ConvertNatNToIntN :: WordLike n => MOTerm (BitLimited n Natural) -> MOTerm (BitLimited n Integer)
+  ConvertIntNToNatN :: WordLike n => MOTerm (BitLimited n Integer) -> MOTerm (BitLimited n Natural)
   -- Constructors (intro forms)
   Pair ::
     ( AnnotLit a, AnnotLit b
@@ -604,6 +618,8 @@ subShrink (a `WrapMul` b) = shrinkOp2 WrapMul a b
 -- in `evaluate`) and would report a bogus minimal case.
 subShrink (a `Pow` b) = (`Pow` b) <$> shrink a
 subShrink (a `NatShiftL` b) = (`NatShiftL` b) <$> shrink a
+subShrink (a `NatShiftR` b) = (`NatShiftR` b) <$> shrink a
+subShrink (Btst a b) = shrinkRel2 Btst a b
 subShrink (a `WrapPow` b) = (`WrapPow` b) <$> shrink a
 subShrink (PopCnt n) = shrinkOp1 PopCnt n
 subShrink (Clz n) = shrinkOp1 Clz n
@@ -614,6 +630,12 @@ subShrink (ConvertNatNToNat a) = ConvertNatNToNat <$> shrink a
 subShrink (ConvertNatToNatN a) = ConvertNatToNatN <$> shrink a
 subShrink (ConvertIntNToInt a) = ConvertIntNToInt <$> shrink a
 subShrink (ConvertIntToIntN a) = ConvertIntToIntN <$> shrink a
+subShrink (ConvertNatToNatNTrap a) = ConvertNatToNatNTrap <$> shrink a
+subShrink (ConvertIntToIntNTrap a) = ConvertIntToIntNTrap <$> shrink a
+subShrink (ConvertNatNToNatM a) = ConvertNatNToNatM <$> shrink a
+subShrink (ConvertIntNToIntM a) = ConvertIntNToIntM <$> shrink a
+subShrink (ConvertNatNToIntN a) = ConvertNatNToIntN <$> shrink a
+subShrink (ConvertIntNToNatN a) = ConvertIntNToNatN <$> shrink a
 subShrink (IfThenElse a _ (Bool True)) = [a]
 subShrink (IfThenElse _ b (Bool False)) = [b]
 subShrink (IfThenElse a b c) = [a, b] <> shrinkRel3 IfThenElse a b c
@@ -681,14 +703,26 @@ reasonablyShaped sub = sized $ \(succ -> n) -> frequency $
 instance WordLike n => Arbitrary (MOTerm (BitLimited n Natural)) where
   arbitrary = reasonablyShaped $ \n ->
     arithTerm n <>
-    bitwiseTerm n
+    bitwiseTerm n <>
+    natNeighbours n <>
+    [ (n `div` 5, resize (n `div` 2) $ ConvertIntNToNatN <$> arbitrary)
+    , (n `div` 5, resize (n `div` 2) $ ConvertNatToNatN <$> arbitrary)
+    , (n `div` 5, resize (n `div` 2) $ ConvertNatToNatNTrap <$> arbitrary)
+    ]
   shrink (Lit _) = []
   shrink x = [ Lit (fromIntegral x) | Just x <- pure $ evaluate x ] <> subShrink x
 
 instance WordLike n => Arbitrary (MOTerm (BitLimited n Integer)) where
   arbitrary = reasonablyShaped $ \n ->
     arithTerm n <>
-    bitwiseTerm n
+    bitwiseTerm n <>
+    intNeighbours n <>
+    [ (n, resize (n `div` 2) $ Neg <$> arbitrary)
+    , (n `div` 5, resize (n `div` 2) $ Pos <$> arbitrary)
+    , (n `div` 5, resize (n `div` 2) $ ConvertNatNToIntN <$> arbitrary)
+    , (n `div` 5, resize (n `div` 2) $ ConvertIntToIntN <$> arbitrary)
+    , (n `div` 5, resize (n `div` 2) $ ConvertIntToIntNTrap <$> arbitrary)
+    ]
   shrink (Lit _) = []
   shrink x = [ Lit (fromIntegral x) | Just x <- pure $ evaluate x ] <> subShrink x
 
@@ -709,12 +743,31 @@ instance (AnnotLit a, Evaluatable a, Arbitrary (MOTerm a)) => Arbitrary (MOTerm 
 instance Arbitrary (MOTerm Bool) where
   arbitrary = sized $ \(succ -> n) -> -- TODO: use frequency?
     oneof $ (Bool <$> arbitrary) : if n <= 1 then [] else
-    [ resize (n `div` 3) $ elements [NotEqual @Integer, Equals, GreaterEqual, Greater, LessEqual, Less] <*> arbitrary <*> arbitrary
+    [ resize (n `div` 3) $ oneof comparisons
+    , resize (n `div` 3) $ oneof bitTests
     , resize (n `div` 5) $ elements [ShortAnd, ShortOr] <*> arbitrary <*> arbitrary
     , resize (n `div` 2) $ Not <$> arbitrary
     ]
   shrink (Bool _) = []
   shrink x = [ Bool x | Just x <- pure $ evaluate x ] <> subShrink x
+
+-- a comparison at each of the numeric types
+comparisons :: [Gen (MOTerm Bool)]
+comparisons = [ comparisonAt @Integer, comparisonAt @Natural
+              , comparisonAt @Nat8, comparisonAt @Nat16, comparisonAt @Nat32, comparisonAt @Nat64
+              , comparisonAt @Int8, comparisonAt @Int16, comparisonAt @Int32, comparisonAt @Int64
+              ]
+
+comparisonAt :: forall t . (AnnotLit t, Evaluatable t, Arbitrary (MOTerm t)) => Gen (MOTerm Bool)
+comparisonAt = elements [NotEqual @t, Equals, GreaterEqual, Greater, LessEqual, Less] <*> arbitrary <*> arbitrary
+
+bitTests :: [Gen (MOTerm Bool)]
+bitTests = [ btstAt @8 @Natural, btstAt @16 @Natural, btstAt @32 @Natural, btstAt @64 @Natural
+           , btstAt @8 @Integer, btstAt @16 @Integer, btstAt @32 @Integer, btstAt @64 @Integer
+           ]
+
+btstAt :: forall n a . (WordLike n, BitTestable n a) => Gen (MOTerm Bool)
+btstAt = Btst <$> arbitrary @(MOTerm (BitLimited n a)) <*> arbitrary
 
 instance Arbitrary (MOTerm Natural) where
   arbitrary = reasonablyShaped $ \n ->
@@ -724,6 +777,7 @@ instance Arbitrary (MOTerm Natural) where
     , (n `div` 2, ConvertNatNToNat <$> (arbitrary @(MOTerm Nat32)))
     , (n `div` 2, ConvertNatNToNat <$> (arbitrary @(MOTerm Nat64)))
     , (n `div` 2, resize (n `div` 3) $ NatShiftL <$> arbitrary <*> shiftAmount)
+    , (n `div` 2, resize (n `div` 3) $ NatShiftR <$> arbitrary <*> shiftAmount)
     ]
   shrink (Lit _) = []
   shrink x = [ Lit (fromIntegral x) | Just x <- pure $ evaluate x ] <> subShrink x
@@ -905,7 +959,39 @@ type WordLike n = ( Integral (WordTypeForBits n)
                   , KnownNat n
                   , WordView (BitLimited n Natural)
                   , WordView (BitLimited n Integer)
+                  , Neighbours n
                   )
+
+-- what `Btst` needs of the word type it tests
+type BitTestable n a = ( ToBitLimited n a
+                       , WordView (BitLimited n a)
+                       , Bits (WordType (BitLimited n a))
+                       , AnnotLit (BitLimited n a)
+                       , Evaluatable (BitLimited n a)
+                       , Arbitrary (MOTerm (BitLimited n a))
+                       )
+
+-- `Prim` converts only between adjacent widths
+class Neighbours (n :: Nat) where
+  natNeighbours :: Int -> [(Int, Gen (MOTerm (BitLimited n Natural)))]
+  intNeighbours :: Int -> [(Int, Gen (MOTerm (BitLimited n Integer)))]
+
+neighbour :: forall m n a . Arbitrary (MOTerm (BitLimited m a))
+          => (MOTerm (BitLimited m a) -> MOTerm (BitLimited n a)) -> Int -> (Int, Gen (MOTerm (BitLimited n a)))
+neighbour conv n = (n `div` 5, resize (n `div` 2) $ conv <$> arbitrary)
+
+instance Neighbours 8 where
+  natNeighbours n = [neighbour @16 ConvertNatNToNatM n]
+  intNeighbours n = [neighbour @16 ConvertIntNToIntM n]
+instance Neighbours 16 where
+  natNeighbours n = [neighbour @8 ConvertNatNToNatM n, neighbour @32 ConvertNatNToNatM n]
+  intNeighbours n = [neighbour @8 ConvertIntNToIntM n, neighbour @32 ConvertIntNToIntM n]
+instance Neighbours 32 where
+  natNeighbours n = [neighbour @16 ConvertNatNToNatM n, neighbour @64 ConvertNatNToNatM n]
+  intNeighbours n = [neighbour @16 ConvertIntNToIntM n, neighbour @64 ConvertIntNToIntM n]
+instance Neighbours 64 where
+  natNeighbours n = [neighbour @32 ConvertNatNToNatM n]
+  intNeighbours n = [neighbour @32 ConvertIntNToIntM n]
 
 type Nat8 = BitLimited 8 Natural
 type Nat16 = BitLimited 16 Natural
@@ -991,6 +1077,11 @@ instance WordLike bits => Evaluatable (BitLimited bits Natural) where
         a `WrapMul` b -> goWrap (*) a b
         a `WrapPow` b -> goWrap (^) a b
 
+        ConvertNatToNatN t -> NatN . (`mod` (2 ^ bitcount)) <$> evaluate t
+        ConvertNatToNatNTrap t -> NatN <$> (trapNat bitcount . toInteger =<< evaluate t)
+        ConvertNatNToNatM t -> do NatN v <- evaluate t; NatN <$> trapNat bitcount (toInteger v)
+        ConvertIntNToNatN t -> do IntN v <- evaluate t; pure . NatN . fromInteger $ v `mod` (2 ^ bitcount)
+
         _ -> error $ show ab
     where
         bitcount = natVal (Proxy @bits)
@@ -1039,6 +1130,13 @@ instance WordLike bits => Evaluatable (BitLimited bits Integer) where
         a `WrapMul` b -> goWrap (*) a b
         a `WrapPow` b -> do b' <- evaluate b; exponentiable b'; goWrap (^) a b
 
+        Pos a -> evaluate a
+        Neg a -> do IntN v <- evaluate a; IntN <$> trapInt bitcount (negate v)
+        ConvertIntToIntN t -> fromWord . fromInteger <$> evaluate t
+        ConvertIntToIntNTrap t -> IntN <$> (trapInt bitcount =<< evaluate t)
+        ConvertIntNToIntM t -> do IntN v <- evaluate t; IntN <$> trapInt bitcount v
+        ConvertNatNToIntN t -> do NatN v <- evaluate t; pure . fromWord . fromIntegral $ v
+
         _ -> error $ show ab
     where
         bitcount = natVal (Proxy @bits)
@@ -1085,6 +1183,7 @@ eval (a `Div` b) = eval a `quot` eval b
 eval (a `Mod` b) = eval a `rem` eval b
 eval (a `Pow` (eval -> b)) = do b' <- b; exponentiable b'; (^) <$> eval a <*> b
 eval (a `NatShiftL` b) = do NatN b <- evaluate b; (`shiftL` fromIntegral b) <$> eval a
+eval (a `NatShiftR` b) = do NatN b <- evaluate b; (`shiftR` fromIntegral b) <$> eval a
 eval (ConvertNatural t) = fromIntegral <$> evaluate t
 eval c@(ConvertNatToNatN t) = fromIntegral . (.&. maskFor c) <$> evaluate t
 eval (ConvertNatNToNat t) = fromIntegral <$> evaluate t
@@ -1106,6 +1205,14 @@ instance Evaluatable Bool where
   evaluate (a `ShortOr` b) = evaluate a >>= bool (evaluate b) (pure True)
   evaluate (Not a) = not <$> evaluate a
   evaluate (Bool b) = pure b
+  evaluate (Btst a b) = btst a b
+
+-- the bit position is taken modulo the width
+btst :: forall n a . (KnownNat n, BitTestable n a) => MOTerm (BitLimited n a) -> MOTerm (BitLimited n a) -> Maybe Bool
+btst a b = do
+  w <- toWord <$> evaluate a
+  i <- toInteger <$> evaluate b
+  pure $ testBit w (fromInteger (i `mod` natVal (Proxy @n)))
 
 instance Evaluatable String where
   evaluate (Text a) = pure a
@@ -1212,12 +1319,20 @@ unparseMO t@(PopCnt n) = typSuffix t "(Prim.popcnt" <> " " <> unparseMO n <> ")"
 unparseMO t@(Clz n) = typSuffix t "(Prim.clz" <> " " <> unparseMO n <> ")"
 unparseMO t@(Ctz n) = typSuffix t "(Prim.ctz" <> " " <> unparseMO n <> ")"
 unparseMO (a `NatShiftL` b) = "(Prim.shiftLeft(" <> unparseMO a <> ", " <> unparseMO b <> "))"
+unparseMO (a `NatShiftR` b) = "(Prim.shiftRight(" <> unparseMO a <> ", " <> unparseMO b <> "))"
+unparseMO (Btst a b) = typSuffix a "(Prim.btst" <> "(" <> unparseMO a <> ", " <> unparseMO b <> "))"
 unparseMO (Complement a) = "(^ " <> unparseMO a <> ")"
 unparseMO (ConvertNatural a) = "(++++(" <> unparseMO a <> "))"
 unparseMO (ConvertNatNToNat a) = sizeSuffix a "(Prim.nat" <> "ToNat " <> unparseMO a <> ")"
 unparseMO t@(ConvertNatToNatN a) = sizeSuffix t "(Prim.intToNat" <> "Wrap " <> unparseMO a <> ")"
 unparseMO (ConvertIntNToInt a) = sizeSuffix a "(Prim.int" <> "ToInt " <> unparseMO a <> ")"
 unparseMO t@(ConvertIntToIntN a) = sizeSuffix t "(Prim.intToInt" <> "Wrap " <> unparseMO a <> ")"
+unparseMO t@(ConvertNatToNatNTrap a) = sizeSuffix t "(Prim.natToNat" <> "(" <> unparseMO a <> "))"
+unparseMO t@(ConvertIntToIntNTrap a) = sizeSuffix t "(Prim.intToInt" <> "(" <> unparseMO a <> "))"
+unparseMO t@(ConvertNatNToNatM a) = sizeSuffix t (sizeSuffix a "(Prim.nat" <> "ToNat") <> "(" <> unparseMO a <> "))"
+unparseMO t@(ConvertIntNToIntM a) = sizeSuffix t (sizeSuffix a "(Prim.int" <> "ToInt") <> "(" <> unparseMO a <> "))"
+unparseMO t@(ConvertNatNToIntN a) = sizeSuffix t (sizeSuffix a "(Prim.nat" <> "ToInt") <> "(" <> unparseMO a <> "))"
+unparseMO t@(ConvertIntNToNatN a) = sizeSuffix t (sizeSuffix a "(Prim.int" <> "ToNat") <> "(" <> unparseMO a <> "))"
 unparseMO (IfThenElse a b c) = "(if (" <> unparseMO c <> ") " <> unparseMO a <> " else " <> unparseMO b <> ")"
 unparseMO (a `NotEqual` b) = inParens unparseMO "!=" a b
 unparseMO (a `Equals` b) = inParens unparseMO "==" a b
@@ -1243,9 +1358,6 @@ unparseMO (Array _ ) = error "not yet implemented"
 --   - wordToInt
 --   - natToNat64/intToWord64 (and round-trips)
 --       Done: natToWordN/wordNToNat
---   - bitwise ops (btst?)
 --   - pattern matches (over numeric, bool, structured)
---   - trapping flavour-preserving conversions Nat -> NatN
---   - bitsize-preserving conversions
 --   - data MOTerm (p :: {Term, Pattern}) where ... Pattern :: MOValue a => a -> MOTerm (Pattern/both) a
 --   - Text and Concat tests (partly covered by rope tests)
