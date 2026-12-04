@@ -7,6 +7,14 @@
   * perf: right shifts of constants are evaluated at compile time, so
     `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
 
+  * bugfix: Canisters that forward calls to themselves can no longer be used to
+    run an `async` body a second time, to make the runtime read past a
+    continuation, or to start incremental stabilization;
+    `__motoko_stabilize_before_upgrade` now requires a controller. A call
+    from user code (e.g. through a function reference or `call_raw`) to an
+    internal method of the same canister such as `__motoko_async_helper` now
+    fails with `#call_error` instead of being sent (#6531).
+
 ## 2.2.7 (2026-11-30)
 
 * motoko (`moc`)
