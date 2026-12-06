@@ -149,6 +149,16 @@ pub unsafe fn initialize_memory<M: Memory>() {
             // We need to initialize the migration functions array to NULL_POINTER.
             (*metadata).migration_functions = NULL_POINTER;
         }
+        // The retained heap is reachable only through the stable actor that the compiler-generated
+        // `canister_pre_upgrade` saves. An upgrade that keeps the Wasm memory but skipped that step
+        // (`skip_pre_upgrade = opt true`) would start the program from fresh actor fields and silently
+        // drop the whole retained state. Refuse it: the trap rolls back the upgrade and leaves the
+        // running canister and its state unchanged.
+        if (*metadata).stable_actor == DEFAULT_VALUE {
+            rts_trap_with(
+                "Enhanced orthogonal persistence: upgrade without the canister's pre-upgrade step (skip_pre_upgrade) would discard the canister state. Upgrade without skip_pre_upgrade, or reinstall to start from a fresh state.",
+            );
+        }
     } else {
         metadata.initialize::<M>();
     }

@@ -653,10 +653,13 @@ fn drun_payload_wasm(wasm: &Path, mangled: &Path, subnet: SubnetType) -> String 
 
     if let Ok(src) = fs::read_to_string(mangled) {
         let call = re(r"^//CALL (ingress|query) (.*)$");
+        let upgrade_skip = re(r"^//CALL upgrade_skip_pre_upgrade");
         let upgrade = re(r"^//CALL upgrade");
         for line in src.lines() {
             if let Some(cap) = call.captures(line) {
                 payload.push_str(&format!("{} {id} {}\n", &cap[1], &cap[2]));
+            } else if upgrade_skip.is_match(line) {
+                payload.push_str(&format!("upgrade_skip_pre_upgrade {id} {wasm_disp} 0x\n"));
             } else if upgrade.is_match(line) {
                 payload.push_str(&format!("upgrade {id} {wasm_disp} 0x\n"));
             }

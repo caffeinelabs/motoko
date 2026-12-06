@@ -12,6 +12,11 @@
     large extended state (e.g. Intel AMX, as on some GitHub runners). Affected
     2.2.6 and 2.2.7. Fixed by building with OCaml 5.5.2 (#6572).
 
+  * bugfix: with enhanced orthogonal persistence, an upgrade with
+    `skip_pre_upgrade = opt true` (e.g. `dfx canister install --skip-pre-upgrade`)
+    is now refused and rolled back, keeping the canister state. Before, it
+    completed and silently reset every actor field to its initial value (#6574).
+
 ## 2.2.7 (2026-11-30)
 
 * motoko (`moc`)
