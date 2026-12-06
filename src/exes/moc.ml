@@ -1,8 +1,8 @@
+open Printf (* before Mo_config: OCaml 5.5 adds Printf.Args, which would shadow Mo_config.Args *)
 open Wasm_exts
 open Mo_config
 open Source
 
-open Printf
 
 let name = "moc"
 let banner = "Motoko compiler " ^ Source_id.banner
