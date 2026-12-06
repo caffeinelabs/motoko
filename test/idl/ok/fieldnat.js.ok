@@ -5,7 +5,6 @@ export default ({ IDL }) => {
   'bab': IDL.Func([IDL.Int, IDL.Nat], [], []),
   'hex':
    IDL.Func([IDL.Record({'_42_': IDL.Int, '_4294967295_': IDL.Nat})], [], []),
-  
   'max':
    IDL.Func([IDL.Variant({'_16_': IDL.Null, '_4294967295_': IDL.Nat})], 
     [], [])});
