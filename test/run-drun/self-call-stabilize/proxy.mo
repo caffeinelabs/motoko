@@ -14,7 +14,7 @@ actor class Proxy() = self {
   // These also accept self-calls, but only continue a (de)stabilization
   // that is already under way, so they must trap without effect.
   public func others() : async () {
-    for (m in ["@motoko_async_stabilization", "@motoko_async_destabilization", "__motoko_destabilize_after_upgrade"].values()) {
+    for m in ["@motoko_async_stabilization", "@motoko_async_destabilization", "__motoko_destabilize_after_upgrade"].values() {
       try {
         let _ = await proxy(m, to_candid(()));
         P.debugPrint(debug_show(m, "replied"))
