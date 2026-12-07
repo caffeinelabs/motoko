@@ -1,10 +1,13 @@
 //! The store host of the native-table crate: page allocation, the free-page stacks, the store
-//! partitions it takes from the heap and gives back, and the reference gate.
+//! partitions it takes from the heap and gives back, the counts it keeps of them for the
+//! collector's schedule, and the reference gate.
 
 use crate::memory::TestMemory;
 
 use motoko_rts::gc::incremental::partitioned_heap::PARTITION_SIZE;
-use motoko_rts::gc::incremental::{IncrementalGC, get_partitioned_heap, set_incremental_gc_state};
+use motoko_rts::gc::incremental::{
+    IncrementalGC, StoreCounts, get_partitioned_heap, set_incremental_gc_state,
+};
 use motoko_rts::native_table::store::StoreHost;
 use motoko_rts::types::Bytes;
 use native_table::consts::{BLOCK, PAGE};
@@ -103,6 +106,27 @@ impl Store {
         let page = (partition * PARTITION_SIZE) as u64 + PAGE;
         self.host().get(Region::Page(page)).is_ok()
     }
+
+    /// The store partitions held, and the partitions ever taken, by the counts the collector's
+    /// schedule reads.
+    fn counts(&self) -> (usize, usize) {
+        let (size, taken) = unsafe { StoreCounts::of(self.store) };
+        (
+            size.as_usize() / PARTITION_SIZE,
+            taken.0 as usize / PARTITION_SIZE,
+        )
+    }
+
+    /// The heap size and the total allocation as the collector's schedule reads them: without the
+    /// store partitions.
+    fn without_store(&self) -> (usize, u64) {
+        let heap = unsafe { get_partitioned_heap() };
+        let (size, taken) = unsafe { StoreCounts::of(self.store) };
+        (
+            heap.occupied_size().as_usize() - size.as_usize(),
+            heap.total_allocated_size().0 - taken.0,
+        )
+    }
 }
 
 fn partition_of(page: u64) -> usize {
@@ -130,10 +154,18 @@ pub unsafe fn test() {
         store.host().get(Region::Page(page)).err(),
         Some(Fault::BadRef)
     );
+    // Store partitions taken and given back change neither the heap size nor the total allocation
+    // that the collector's schedule reads.
+    let without_store = store.without_store();
+    assert_eq!(store.counts(), (0, 0));
     test_random_pairs(&mut store);
+    assert_eq!(store.without_store(), without_store);
     test_free_blocks(&mut store);
+    assert_eq!(store.without_store(), without_store);
     test_partitions(&mut store);
+    assert_eq!(store.without_store(), without_store);
     test_gate(&mut store);
+    assert_eq!(store.without_store(), without_store);
 
     set_incremental_gc_state(None);
 }
@@ -244,6 +276,8 @@ fn test_partitions(store: &mut Store) {
         (a, a + 1, a + 2)
     };
     // The first partition holds the state page and nothing else.
+    let (held, taken) = store.counts();
+    assert_eq!(held, 1);
     for _ in 0..2 * PAGES - 1 + 10 {
         store.alloc();
     }
@@ -251,6 +285,7 @@ fn test_partitions(store: &mut Store) {
         (store.live_in(a), store.live_in(b), store.live_in(c)),
         (PAGES - 1, PAGES, 10)
     );
+    assert_eq!(store.counts(), (3, taken + 2));
 
     // Frees switch the current partition to one with more pages in use.
     store.free_in(b, 500);
@@ -273,17 +308,20 @@ fn test_partitions(store: &mut Store) {
         size.as_usize() - PARTITION_SIZE
     );
     assert_eq!(heap.total_allocated_size(), total);
+    assert_eq!(store.counts(), (2, taken + 2));
 
     // The current partition goes back too; the next page then comes from a partition taken anew.
     let n = store.live_in(b);
     store.free_in(b, n);
     assert!(!store.holds(b));
+    assert_eq!(store.counts(), (1, taken + 2));
     let page = store.alloc();
     assert_eq!(page, (b * PARTITION_SIZE) as u64);
     assert_eq!(
         heap.occupied_size().as_usize(),
         size.as_usize() - PARTITION_SIZE
     );
+    assert_eq!(store.counts(), (2, taken + 3));
 
     // The first partition stays while its state page is in use.
     while !store.live.is_empty() {
@@ -291,6 +329,7 @@ fn test_partitions(store: &mut Store) {
     }
     assert!(store.holds(a));
     assert!(!store.holds(b));
+    assert_eq!(store.counts(), (1, taken + 3));
 }
 
 /// References outside store pages, into the state page, misaligned or overlapping get BadRef.

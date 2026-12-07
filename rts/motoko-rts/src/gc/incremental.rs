@@ -81,10 +81,8 @@ unsafe fn incremental_gc<M: Memory>(mem: &mut M) {
 
 #[cfg(feature = "ic")]
 unsafe fn record_gc_start<M: Memory>() {
-    use crate::memory::ic::partitioned_memory;
-
     let state = get_incremental_gc_state();
-    state.statistics.last_allocations = partitioned_memory::get_total_allocations();
+    state.statistics.last_allocations = scheduling::allocations_without_store();
 }
 
 #[cfg(feature = "ic")]
@@ -103,10 +101,38 @@ unsafe fn record_gc_stop<M: Memory>() {
 // Part of the persistent GC state: use a long-term representation by relying on C layout.
 #[repr(C)]
 struct Statistics {
-    // Total number of allocation at the start of the last GC run.
+    // Total number of allocation at the start of the last GC run, without the partitions the
+    // native-table store has taken.
     last_allocations: Bytes<u64>,
     // Maximum heap size the end of a GC run.
     max_live: Bytes<usize>,
+}
+
+/// Two counts the native-table store keeps for the collector's schedule, which leaves store
+/// memory out of the heap size and out of the allocation it compares. They sit at the start of
+/// the store's state page in every runtime, also in one without native tables.
+#[repr(C)]
+pub struct StoreCounts {
+    /// The store partitions the store holds.
+    pub held: u64,
+    /// The bytes of all the partitions the store has ever taken from the heap. Taking a partition
+    /// adds as much to the heap's total allocation, and giving one back leaves that total as it is.
+    pub taken: u64,
+}
+
+impl StoreCounts {
+    /// The bytes of the partitions the store whose state page is at `store` holds, and the bytes
+    /// of all the partitions it has taken; both 0 when `store` is 0, no store.
+    pub unsafe fn of(store: usize) -> (Bytes<usize>, Bytes<u64>) {
+        if store == 0 {
+            return (Bytes(0), Bytes(0));
+        }
+        let counts = store as *const StoreCounts;
+        (
+            Bytes((*counts).held as usize * partitioned_heap::PARTITION_SIZE),
+            Bytes((*counts).taken),
+        )
+    }
 }
 
 /// GC phases per run. Each of the following phases is performed in potentially multiple increments.

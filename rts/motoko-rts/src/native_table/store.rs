@@ -8,7 +8,8 @@
 //!
 //! The first page of the first store partition is the state page; it holds the `State`. The
 //! persistent metadata keeps the state page's address, so the store stays in place across
-//! upgrades. Nothing is kept in Rust statics.
+//! upgrades. Nothing is kept in Rust statics. The state starts with the counts the collector's
+//! schedule reads: the store partitions held, and the bytes of all the partitions ever taken.
 //!
 //! The state keeps a record of every store partition: its pages in use, its next page never
 //! handed out, and the top of its own stack of freed pages. New pages come from the current
@@ -33,8 +34,8 @@
 use ::native_table::consts::{BLOCK, PAGE};
 use ::native_table::{Fault, PageHost, Region};
 
-use crate::gc::incremental::get_partitioned_heap;
 use crate::gc::incremental::partitioned_heap::PARTITION_SIZE;
+use crate::gc::incremental::{StoreCounts, get_partitioned_heap};
 use crate::memory::{MAXIMUM_MEMORY_SIZE, Memory};
 
 /// Page references a stack block holds after its link word.
@@ -57,8 +58,10 @@ const MAP_PARTITIONS: usize = (MAP_BLOCKS * BLOCK) as usize / PARTITION_SIZE;
 /// The allocator's state, at the start of the state page.
 #[repr(C)]
 struct State {
-    /// Bit i is set when partition i is a store partition. The first field, so the bits stay at
-    /// the start of the state page.
+    /// The first field, which every runtime reads at the start of the state page.
+    counts: StoreCounts,
+    /// Bit i is set when partition i is a store partition. Right after `counts`, so the bits stay
+    /// at a fixed place.
     partitions: [u64; MAX_PARTITIONS / 64],
     /// The root-block map page of each run of `MAP_PARTITIONS` partitions, 0 for none.
     roots: [u64; MAX_PARTITIONS / MAP_PARTITIONS],
@@ -71,6 +74,7 @@ struct State {
 }
 
 const _: () = assert!(core::mem::size_of::<State>() as u64 <= PAGE);
+const _: () = assert!(core::mem::offset_of!(State, counts) == 0);
 
 /// A store partition's record: 12 bytes.
 #[repr(C, packed)]
@@ -94,6 +98,8 @@ impl State {
     fn add_store_partition(&mut self, start: usize) -> usize {
         let index = start / PARTITION_SIZE;
         self.partitions[index / 64] |= 1 << (index % 64);
+        self.counts.held += 1;
+        self.counts.taken += PARTITION_SIZE as u64;
         self.records[index] = Record {
             top: 0,
             used: 0,
@@ -177,6 +183,7 @@ impl<'a, M: Memory> StoreHost<'a, M> {
     unsafe fn free_partition(&mut self, index: usize) {
         let state = self.state();
         (*state).partitions[index / 64] &= !(1 << (index % 64));
+        (*state).counts.held -= 1;
         if (*state).current == index as u64 {
             (*state).current = 0;
         }

@@ -19,7 +19,8 @@
     `indexEntriesAt`, `reverseIndexEntriesAt`, `removeIndexRange`, the
     `first…` variants of scans and walks that read only the rows asked for, and
     upkeep that gives back pages removed rows left empty; table memory goes back
-    to the heap in steps of 64 MiB once a step holds no table data. The compiler
+    to the heap in steps of 64 MiB once a step holds no table data, and growing
+    tables neither start nor put off garbage collection. The compiler
     supplies a table's codec from its key and row types and rejects types a
     table cannot have with the new error M0279; `moc.js` rejects a program
     that uses native tables with the new error M0280 (#6492).

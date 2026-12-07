@@ -26,6 +26,9 @@ import NativeTable "mo:native-table/NativeTable"
 - Tables live in their own part of Wasm memory, taken in steps of 64 MiB: the first table takes
   64 MiB at once, and the tables grow by 64 MiB whenever they fill what they have. A step that no
   longer holds any table data goes back at once, for the program's other objects.
+- The garbage collector decides when to run by the program's other objects: adding rows starts no
+  collection, and large tables do not put off collecting other garbage. Table memory still counts
+  when memory is nearly full, where collections run more often.
 - Tables survive upgrades that keep main memory. An upgrade by graph copy traps while a table exists
   (see Traps).
 - A stable table's key type cannot change in an upgrade. Its row type changes through `evolve` in the
