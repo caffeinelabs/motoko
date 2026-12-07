@@ -19,25 +19,25 @@ actor self {
   public func replay() : async () {
     let f = async {
       bodyRuns += 1;
-      P.debugPrint(debug_show ("future body run", bodyRuns));
+      P.debugPrint(debug_show("future body run", bodyRuns));
       // Keep the self-call pending, so its table entry stays live.
       var k = 0;
-      while (k < 20) { await idle(); k += 1 };
+      while k < 20 { await idle(); k += 1 }
     };
     var i : Nat32 = 0;
-    while (i < 6) {
+    while i < 6 {
       try {
-        let _ = await proxy("__motoko_async_helper", to_candid (i));
-        P.debugPrint(debug_show ("index", i, "replied"));
+        let _ = await proxy("__motoko_async_helper", to_candid(i));
+        P.debugPrint(debug_show("index", i, "replied"))
       } catch _ {
-        P.debugPrint(debug_show ("index", i, "rejected"));
+        P.debugPrint(debug_show("index", i, "rejected"))
       };
-      i += 1;
+      i += 1
     };
     await f;
-    P.debugPrint(debug_show ("body runs", bodyRuns));
-  };
-};
+    P.debugPrint(debug_show("body runs", bodyRuns))
+  }
+}
 
 //CALL ingress replay "DIDL\x00\x00"
 

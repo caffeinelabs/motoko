@@ -16,20 +16,20 @@ actor class Proxy() = self {
   public func others() : async () {
     for (m in ["@motoko_async_stabilization", "@motoko_async_destabilization", "__motoko_destabilize_after_upgrade"].values()) {
       try {
-        let _ = await proxy(m, to_candid (()));
-        P.debugPrint(debug_show (m, "replied"));
+        let _ = await proxy(m, to_candid(()));
+        P.debugPrint(debug_show(m, "replied"))
       } catch e {
-        P.debugPrint(debug_show (m, P.errorMessage e));
-      };
-    };
+        P.debugPrint(debug_show(m, P.errorMessage(e)))
+      }
+    }
   };
 
   public func freeze() : async () {
     try {
-      let _ = await proxy("__motoko_stabilize_before_upgrade", to_candid (()));
-      P.debugPrint("stabilize replied");
+      let _ = await proxy("__motoko_stabilize_before_upgrade", to_candid(()));
+      P.debugPrint("stabilize replied")
     } catch e {
-      P.debugPrint(debug_show ("stabilize", P.errorMessage e));
-    };
-  };
-};
+      P.debugPrint(debug_show("stabilize", P.errorMessage(e)))
+    }
+  }
+}

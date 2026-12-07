@@ -19,36 +19,36 @@ actor self {
   public func execute(f : shared Nat32 -> async Nat, n : Nat32) : async () {
     var forwarded : ?(async Nat) = null;
     try {
-      forwarded := ?f(n); // index 1 (`steal` holds 0), sent right away
+      forwarded := ?f(n) // index 1 (`steal` holds 0), sent right away
     } catch e {
-      P.debugPrint(debug_show ("forward refused", P.errorMessage(e)));
+      P.debugPrint(debug_show("forward refused", P.errorMessage(e)))
     };
     let payment = pay(); // index 2, its self-send is queued behind `forwarded`
     try {
-      P.debugPrint(debug_show ("payment", await payment));
+      P.debugPrint(debug_show("payment", await payment))
     } catch e {
-      P.debugPrint(debug_show ("payment rejected", P.errorMessage(e)));
+      P.debugPrint(debug_show("payment rejected", P.errorMessage(e)))
     };
     switch forwarded {
-      case (?forwarded) {
+      case ?forwarded {
         try {
-          P.debugPrint(debug_show ("forwarded replied", await forwarded));
+          P.debugPrint(debug_show("forwarded replied", await forwarded))
         } catch e {
-          P.debugPrint(debug_show ("forwarded rejected", P.errorMessage(e)));
-        };
-      };
-      case null {};
+          P.debugPrint(debug_show("forwarded rejected", P.errorMessage(e)))
+        }
+      }
+      case null {}
     };
-    P.debugPrint(debug_show ("paid", paid));
+    P.debugPrint(debug_show("paid", paid))
   };
 
   public func steal() : async () {
-    let target = actor (debug_show (P.principalOfActor(self))) : actor {
+    let target = actor (debug_show(P.principalOfActor(self))) : actor {
       __motoko_async_helper : shared Nat32 -> async Nat
     };
-    await execute(target.__motoko_async_helper, 2);
-  };
-};
+    await execute(target.__motoko_async_helper, 2)
+  }
+}
 
 //CALL ingress steal "DIDL\x00\x00"
 

@@ -10,8 +10,8 @@ import Proxy "self-call-stabilize/proxy";
 // its own controller.
 actor a {
   public func run() : async () {
-    if (Cycles.balance() == 0) {
-      await Cycles.provisional_top_up_actor(a, 100_000_000_000_000);
+    if Cycles.balance() == 0 {
+      await Cycles.provisional_top_up_actor(a, 100_000_000_000_000)
     };
     Cycles.add<system>(2_000_000_000_000);
     let p = await Proxy.Proxy();
@@ -19,14 +19,14 @@ actor a {
     await p.ping();
     await p.others();
     await p.ping();
-    try { await p.freeze() } catch e { P.debugPrint(debug_show ("freeze", P.errorMessage e)) };
-    try { await p.ping() } catch e { P.debugPrint(debug_show ("ping", P.errorMessage e)) };
+    try { await p.freeze() } catch e { P.debugPrint(debug_show("freeze", P.errorMessage(e))) };
+    try { await p.ping() } catch e { P.debugPrint(debug_show("ping", P.errorMessage(e))) };
 
     P.debugPrint("upgrade");
-    ignore await (system Proxy.Proxy)(#upgrade p)();
-    await p.ping();
-  };
-};
+    ignore await (system Proxy.Proxy)(#upgrade(p))();
+    await p.ping()
+  }
+}
 
 //CALL ingress run "DIDL\x00\x00"
 

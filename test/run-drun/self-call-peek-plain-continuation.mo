@@ -17,17 +17,17 @@ actor self {
 
   public func scan() : async () {
     var i : Nat32 = 0;
-    while (i < 6) {
+    while i < 6 {
       try {
-        let _ = await proxy("__motoko_async_helper", to_candid (i));
-        P.debugPrint(debug_show ("index", i, "replied"));
+        let _ = await proxy("__motoko_async_helper", to_candid(i));
+        P.debugPrint(debug_show("index", i, "replied"))
       } catch e {
-        P.debugPrint(debug_show ("index", i, P.errorMessage e));
+        P.debugPrint(debug_show("index", i, P.errorMessage(e)))
       };
-      i += 1;
+      i += 1
     }
-  };
-};
+  }
+}
 
 //CALL ingress scan "DIDL\x00\x00"
 //CALL ingress ping "DIDL\x00\x00"

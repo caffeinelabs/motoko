@@ -11,24 +11,24 @@ actor self {
   public func execute(f : shared () -> async ()) : async () {
     try {
       await f();
-      P.debugPrint("forwarded replied");
+      P.debugPrint("forwarded replied")
     } catch e {
-      P.debugPrint(debug_show ("forward refused", P.errorMessage(e)));
-    };
+      P.debugPrint(debug_show("forward refused", P.errorMessage(e)))
+    }
   };
 
   public func freeze() : async () {
-    P.debugPrint(debug_show ("self-controlled", P.isController(P.principalOfActor(self))));
-    let target = actor (debug_show (P.principalOfActor(self))) : actor {
+    P.debugPrint(debug_show("self-controlled", P.isController(P.principalOfActor(self))));
+    let target = actor (debug_show(P.principalOfActor(self))) : actor {
       __motoko_stabilize_before_upgrade : shared () -> async ()
     };
-    await execute(target.__motoko_stabilize_before_upgrade);
+    await execute(target.__motoko_stabilize_before_upgrade)
   };
 
   public func ping() : async () {
-    P.debugPrint("ping ok");
-  };
-};
+    P.debugPrint("ping ok")
+  }
+}
 
 //CALL ingress freeze "DIDL\x00\x00"
 //CALL ingress ping "DIDL\x00\x00"
