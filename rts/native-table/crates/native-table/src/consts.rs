@@ -69,7 +69,9 @@ pub const WORK_AREA: u64 = 3_432;
 pub const HOT_MAX: u64 = 2_048;
 /// Format. Bytes a big-form total's room in the totals space holds at least.
 pub const BIGSUM_INLINE: u64 = 64;
-/// Policy. Dead positions (25%) that queue a compaction.
+/// Policy. Dead positions a rewrite leaves out of a group's image, with a rank map, once they reach it
+/// (`table::seal::compacted_form`); fewer are stored as nulls. A group is rewritten after half its live rows
+/// are deleted, and before its image would store this many dead positions (`table::seal::countdown`).
 pub const COMPACT_DEAD: u64 = 1_024;
 /// Policy. Patch blocks of one leaf that queue a compaction.
 pub const PATCH_FOLD_BLOCKS: u64 = 32;
@@ -117,9 +119,13 @@ pub const IMAGE_V1: u16 = 1;
 /// holds only removed indexes' trees and key logs. Versions 13 and 14: secondary index trees count the rows under
 /// each child, and upkeep gives back free pages; an open refuses a root older than `FORMAT_TABLE_MIN`. Version
 /// 15: a patch chain's first block names a position map (`table::patch`); a chain without one is searched whole.
-pub const FORMAT_TABLE: u16 = 15;
-/// Format. The oldest table root an open reads: an older one's secondary index trees hold no row counts.
-pub const FORMAT_TABLE_MIN: u16 = 13;
+/// Version 16: a group page's bytes 100–101 hold the deletes left before the group's next rewrite, where version
+/// 15 held its dead positions; an area record holds the pages its area holds at 36 and the first page-list entry
+/// to reuse at 40, and a page a sweep gave back leaves an odd entry naming the next one to reuse, where version 15
+/// left a zero entry.
+pub const FORMAT_TABLE: u16 = 16;
+/// Format. The oldest table root an open reads: an older one's group pages and area records hold other counts.
+pub const FORMAT_TABLE_MIN: u16 = 16;
 
 // ---- Indexes ----
 

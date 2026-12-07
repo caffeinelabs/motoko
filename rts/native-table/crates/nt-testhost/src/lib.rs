@@ -345,13 +345,16 @@ pub fn open_group<H: PageHost + ?Sized>(h: &H, tbl: u64) -> u64 {
     native_table::table::root::u64_at(h, tbl, native_table::table::root::OPEN_GROUP).unwrap()
 }
 
-/// The pages area a holds: its page list's entries but those a sweep gave back (area 15: its count).
+/// The pages area a holds: its page list's entries but those a sweep gave back, which are odd (area 15: its
+/// count). Areas 0 and 1 also keep the count in their records.
 pub fn held_pages<H: PageHost>(h: &H, tbl: u64, a: u32) -> u64 {
     let rec = native_table::area::AreaRecord::read(h, tbl, a).unwrap();
     if a > 1 {
         return rec.pages;
     }
-    (0..rec.pages).filter(|&i| rec.page_list.get(h, i).unwrap() != 0).count() as u64
+    let n = (0..rec.pages).filter(|&i| rec.page_list.get(h, i).unwrap() & 1 == 0).count() as u64;
+    assert_eq!(n, u64::from(rec.held), "area {a}: the pages its record counts");
+    n
 }
 
 /// Blocks in use in area `a` (0 or 1): its pages' blocks, less the never-used ones and the free ones.

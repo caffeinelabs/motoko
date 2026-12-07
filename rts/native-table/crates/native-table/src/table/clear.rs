@@ -14,7 +14,7 @@
 //! 0. the groups, one a step: a sealed group's images (its rows, its long values, its patches' values) go back,
 //!    as a compaction's drop frees them, and the open group's long values; their area-0 blocks are freed onto the
 //!    old area 0's free stack, the root holding the old record for the step;
-//! 1. area 1's pages, `PAGES` a step (in phases 1 and 2, a zero entry is a page a sweep gave back, passed over);
+//! 1. area 1's pages, `PAGES` a step (in phases 1 and 2, an odd entry is a page a sweep gave back, passed over);
 //! 2. area 0's pages but the root block's page, `PAGES` a step. A page whose blocks may hold the page list's own
 //!    radix blocks (index 1 and the multiples of 512: the list's blocks are taken from the page whose append
 //!    needs them) is put aside on a list linked through its block 0, which the list never holds;
@@ -58,8 +58,15 @@ pub fn park<H: PageHost>(h: &mut H, tbl: u64) -> Result<Parked, Fault> {
     let old = [AreaRecord::read(&*h, tbl, 0)?, AreaRecord::read(&*h, tbl, 1)?];
     let p0 = old[0].page_list.get(&*h, 0)?;
     let full = u8::try_from(BLOCKS_PER_PAGE).map_err(|_| rt(Corruption::Range, BLOCKS_PER_PAGE))?;
-    AreaRecord { page_list: Radix { root: p0, height: 0 }, newest: p0, free_head: 0, pages: 1, bump: full }
-        .write(h, tbl, 0)?;
+    AreaRecord {
+        page_list: Radix { root: p0, height: 0 },
+        newest: p0,
+        pages: 1,
+        bump: full,
+        held: 1,
+        ..AreaRecord::default()
+    }
+    .write(h, tbl, 0)?;
     AreaRecord::default().write(h, tbl, 1)?;
     let park = alloc_block(h, tbl, 0)?;
     let (r, b) = h.pair_mut(Region::Block(tbl), Region::Block(park))?;
@@ -147,7 +154,7 @@ fn pages<H: PageHost>(h: &mut H, park: u64, a: u32, at: u64) -> Result<Option<u6
     let end = rec.pages.min(at.saturating_add(PAGES));
     for i in at..end {
         let p = rec.page_list.get(&*h, i)?;
-        if p == 0 {
+        if p & 1 != 0 {
             // Given back by a sweep.
         } else if a == 1 {
             h.page_free(p)?;

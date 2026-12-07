@@ -1,8 +1,8 @@
 //! The group page (area 0): a sealed group's one mutable block. {magic `NTGP` u32 @0; `FORMAT_TABLE` u16 @4;
 //! flags u16 @6 (bit 0 compacted image; bit 1 compaction queued; bit 2 patches present; bit 3 huge values
 //! present; bit 4 believed; bit 5 quarantined; bit 6 patched leaves kept); group number u64 @8; group image
-//! record 80 B @16; positions p u16 @96; live rows u16 @98; dead positions still stored u16 @100; zero u16
-//! @102; schema version u32 @104; long-value list entries u32 @108; patch directory u64 @112; long-value list
+//! record 80 B @16; positions p u16 @96; live rows u16 @98; deletes left before the group's next rewrite u16
+//! @100 (`seal::countdown`); zero u16 @102; schema version u32 @104; long-value list entries u32 @108; patch directory u64 @112; long-value list
 //! u64 @120; live bitmap 512 B @128; zero u64 @640 and @648; extremes block u64 @656 (0: none); patched leaves
 //! 32 B @664 (written with the patch directory); bytes 696–4,095 unused}.
 //!
@@ -20,7 +20,8 @@ pub const P_GROUP: u64 = 8;
 pub const P_IMAGE: u64 = 16;
 pub const P_POSITIONS: u64 = 96;
 pub const P_LIVE: u64 = 98;
-pub const P_DEAD: u64 = 100;
+/// Deletes left before the group's next rewrite: a delete counts it down, and at 0 the group is queued.
+pub const P_COUNTDOWN: u64 = 100;
 pub const P_VERSION: u64 = 104;
 pub const P_LV_COUNT: u64 = 108;
 pub const P_PATCH_DIR: u64 = 112;

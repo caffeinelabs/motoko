@@ -1549,3 +1549,171 @@ fn patched_leaves_of_a_sealed_group() {
     assert_eq!(bits(&tb), (false, 0));
     check_reads(&tb, &model);
 }
+
+// ---------------------------------------------------------------- deletes give back a group's pages
+
+/// The image pages of group page `pg`.
+fn image_blocks(tb: &Table<'_, VecHost>, pg: u64) -> u64 {
+    GroupView::open(tb.host(), pg).unwrap().img.block_count()
+}
+
+/// A group's countdown: the deletes left before its next rewrite.
+fn countdown_of(tb: &Table<'_, VecHost>, pg: u64) -> u64 {
+    buffer::u16_of(tb.host(), pg, page::P_COUNTDOWN).unwrap()
+}
+
+/// Deletes the rows of group g in key order, one at a time, each after the step a write runs; after each delete,
+/// steps run until none is pending. Returns, for each delete that left the group page changed or its countdown
+/// started again, (its live rows then, whether a rewrite installed a new group page, its image pages).
+fn delete_group(tb: &mut Table<'_, VecHost>, model: &mut Rows, g: u64, keep: usize) -> Vec<(u64, bool, u64)> {
+    let keys: Vec<u64> = model.iter().filter(|(_, (rid, _))| rid / GROUP_SLOTS == g).map(|(k, _)| *k).collect();
+    let mut units = Units::default();
+    let mut events = Vec::new();
+    for key in &keys[keep..] {
+        let before = root::group(tb.host(), tb.root(), g).unwrap();
+        let left = countdown_of(tb, before);
+        tb.write_step().unwrap();
+        tb.remove(&mut key_scratch(), &mut Src::new(&[(id(0), V::U(*key))])).unwrap();
+        model.remove(key);
+        run_all(tb, &mut units);
+        let pg = root::group(tb.host(), tb.root(), g).unwrap();
+        if pg == 0 {
+            events.push((0, true, 0));
+            break;
+        }
+        let live = buffer::u16_of(tb.host(), pg, page::P_LIVE).unwrap();
+        if pg != before || left == 1 {
+            let p = buffer::u16_of(tb.host(), pg, page::P_POSITIONS).unwrap();
+            assert_eq!(countdown_of(tb, pg), native_table::table::seal::countdown(p, live), "{live} live rows");
+            events.push((live, pg != before, image_blocks(tb, pg)));
+        } else {
+            assert_eq!(countdown_of(tb, pg), left - 1, "a delete counts down");
+        }
+    }
+    check_reads(tb, model);
+    check_groups(tb);
+    events
+}
+
+/// Rows of a 1,900-byte Text, 240 to a group: deleting a group's rows one at a time rewrites it once half its live
+/// rows are deleted, while a rewrite frees a page (at 120, 60 and 30 live rows); later countdowns find the image at
+/// one page and skip the rewrite; the delete of the last row drops the group. The rewrites re-pack fewer rows than
+/// were deleted.
+#[test]
+fn deletes_rewrite_wide_groups() {
+    let img = schema(&[t::scalar(ty::NAT), t::scalar(ty::TEXT)]).0;
+    let row = |k: u64| vec![(id(0), V::U(k)), (id(1), V::Bytes(vec![b'a' + (k % 26) as u8; 1_900]))];
+    let events = per_fill(|h, _| {
+        let (mut tb, _) = Table::create(h, 5, &img).unwrap();
+        let mut model = Rows::new();
+        let mut k = 0;
+        while seals(&tb) < 2 {
+            put_row(&mut tb, &mut model, row(k));
+            k += 1;
+        }
+        let pg = root::group(tb.host(), tb.root(), 0).unwrap();
+        assert_eq!(buffer::u16_of(tb.host(), pg, page::P_POSITIONS).unwrap(), 240);
+        assert_eq!((countdown_of(&tb, pg), image_blocks(&tb, pg)), (120, 7));
+        delete_group(&mut tb, &mut model, 0, 0)
+    });
+    let rewrites = [(120, true, 4), (60, true, 2), (30, true, 1)];
+    let skips = [(15, false, 1), (8, false, 1), (4, false, 1), (2, false, 1), (1, false, 1)];
+    assert_eq!(events, [&rewrites[..], &skips[..], &[(0, true, 0)]].concat());
+    let repacked: u64 = rewrites.iter().map(|e| e.0).sum();
+    assert!(repacked < 240, "{repacked} rows re-packed for 240 deleted");
+}
+
+/// Rows of a 120-byte Text, 4,096 to a group: a group thinned to 1,024 live rows is rewritten again after half of
+/// those are deleted, down to the rows one image page holds; then its countdowns skip the rewrite.
+#[test]
+fn deletes_rewrite_thinned_groups() {
+    let img = schema(&[t::scalar(ty::NAT), t::scalar(ty::TEXT)]).0;
+    let row = |k: u64| vec![(id(0), V::U(k)), (id(1), V::Bytes(vec![b'a' + (k % 26) as u8; 120]))];
+    let events = per_fill(|h, _| {
+        let (mut tb, _) = Table::create(h, 6, &img).unwrap();
+        let mut model = Rows::new();
+        let mut k = 0;
+        while seals(&tb) < 1 {
+            put_row(&mut tb, &mut model, row(k));
+            k += 1;
+        }
+        let pg = root::group(tb.host(), tb.root(), 0).unwrap();
+        assert_eq!(buffer::u16_of(tb.host(), pg, page::P_POSITIONS).unwrap(), GROUP_SLOTS);
+        assert_eq!(countdown_of(&tb, pg), COMPACT_DEAD, "a full group's first rewrite at 1,024 deletes");
+        delete_group(&mut tb, &mut model, 0, 100)
+    });
+    assert_eq!(
+        events,
+        [(3_072, true, 6), (2_048, true, 4), (1_024, true, 2), (512, true, 1), (256, false, 1), (128, false, 1)]
+    );
+}
+
+/// Rows of a 1,000-byte fixed-width field and a short Text: a rewrite would keep each deleted row's fixed-width
+/// cell, so every countdown that queues the group skips the rewrite; the group page and its image stay, the rows
+/// read back, and the countdown starts again from the live rows. A group with patches is rewritten all the same,
+/// which folds them back; its later countdowns skip.
+#[test]
+fn rewrites_that_free_no_page_are_skipped() {
+    let img = schema(&[t::scalar(ty::NAT), t::bytes(1_000), t::scalar(ty::TEXT)]).0;
+    let row =
+        |k: u64, text: &str| vec![(id(0), V::U(k)), (id(1), V::Bytes(vec![k as u8; 1_000])), (id(2), V::text(text))];
+    let events = per_fill(|h, _| {
+        let (mut tb, _) = Table::create(h, 8, &img).unwrap();
+        let mut model = Rows::new();
+        let mut k = 0;
+        while seals(&tb) < 3 {
+            put_row(&mut tb, &mut model, row(k, "abcd"));
+            k += 1;
+        }
+        let pg = root::group(tb.host(), tb.root(), 0).unwrap();
+        let blocks = image_blocks(&tb, pg);
+        let skipped = delete_group(&mut tb, &mut model, 0, 10);
+        assert!(skipped.iter().all(|&(_, rewritten, b)| !rewritten && b == blocks), "{skipped:?}");
+        assert_eq!(root::group(tb.host(), tb.root(), 0).unwrap(), pg, "the group page stays");
+        // Group 1: one sealed row's Text grows, which patches the group.
+        let key = model.iter().find(|(_, (rid, _))| rid / GROUP_SLOTS == 1).map(|(k, _)| *k).unwrap();
+        put_row(&mut tb, &mut model, row(key, &"z".repeat(50)));
+        let pg = root::group(tb.host(), tb.root(), 1).unwrap();
+        assert_ne!(buffer::u16_of(tb.host(), pg, page::P_FLAGS).unwrap() & u64::from(page::PF_PATCHES), 0);
+        let patched = delete_group(&mut tb, &mut model, 1, 10);
+        assert!(patched[0].1 && patched[1..].iter().all(|e| !e.1), "{patched:?}");
+        let pg = root::group(tb.host(), tb.root(), 1).unwrap();
+        assert_eq!(buffer::u16_of(tb.host(), pg, page::P_FLAGS).unwrap() & u64::from(page::PF_PATCHES), 0);
+        (skipped, patched)
+    });
+    let lives: Vec<u64> = events.0.iter().map(|e| e.0).collect();
+    assert_eq!(lives, [360, 180, 90, 45, 23, 12], "a countdown of half the live rows, the 720 positions kept");
+    assert_eq!(events.1.iter().map(|e| e.0).collect::<Vec<_>>(), lives);
+}
+
+/// Rows of two fixed-width fields, of 1,000 and 400 bytes, the second dropped by a change of the row type: the
+/// rewrite a countdown queues leaves out every byte of the dropped field, so it frees pages and runs; later
+/// countdowns skip.
+#[test]
+fn a_dropped_fields_bytes_count_toward_a_rewrite() {
+    let col = |ty: Vec<u8>| VCol { ty, added: 1, dropped: 0, default: None };
+    let v1 = [col(t::scalar(ty::NAT)), col(t::bytes(1_000)), col(t::bytes(400))];
+    let mut v2 = v1.to_vec();
+    v2[2].dropped = 2;
+    let row = |k: u64| vec![(id(0), V::U(k)), (id(1), V::Bytes(vec![k as u8; 1_000])), (id(2), V::Bytes(vec![7; 400]))];
+    let events = per_fill(|h, _| {
+        let (mut tb, _) = Table::create(h, 9, &schema_versioned(1, &v1, &[]).0).unwrap();
+        let mut model = Rows::new();
+        let mut k = 0;
+        while seals(&tb) < 2 {
+            put_row(&mut tb, &mut model, row(k));
+            k += 1;
+        }
+        tb.evolve(&schema_versioned(2, &v2, &[]).0).unwrap();
+        // The dropped field reads as null once its group is rewritten.
+        for (_, (_, r)) in model.iter_mut().filter(|(_, (rid, _))| rid / GROUP_SLOTS == 0) {
+            r[2].1 = V::Null;
+        }
+        let pg = root::group(tb.host(), tb.root(), 0).unwrap();
+        let before = image_blocks(&tb, pg);
+        let events = delete_group(&mut tb, &mut model, 0, 10);
+        assert!(events[0].1 && events[0].2 < before && events[1..].iter().all(|e| !e.1), "{before}: {events:?}");
+        events
+    });
+    assert_eq!(events.iter().map(|e| e.0).collect::<Vec<_>>(), [240, 120, 60, 30, 15]);
+}

@@ -18,7 +18,8 @@
     `withoutNullRows`, unique indexes with `tryAdd`, counts by an index's first fields,
     `indexEntriesAt`, `reverseIndexEntriesAt`, `removeIndexRange`, the
     `first…` variants of scans and walks that read only the rows asked for, and
-    upkeep that gives back pages removed rows left empty; table memory goes back
+    upkeep that gives back the memory of removed rows, a group of rows rewritten
+    without them once half its rows are removed; table memory goes back
     to the heap in steps of 64 MiB once a step holds no table data, and growing
     tables neither start nor put off garbage collection. The compiler
     supplies a table's codec from its key and row types and rejects types a

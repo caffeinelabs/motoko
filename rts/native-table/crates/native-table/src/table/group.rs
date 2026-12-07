@@ -627,6 +627,78 @@ impl<'h, H: PageHost + ?Sized> GroupView<'h, H> {
         Ok(u64::from_le_bytes(ib))
     }
 
+    /// The bytes leaf `ld`'s values take at the stored slots `slots` marks, a bit a slot: a variable-length leaf's
+    /// inline values and out-of-line values (a huge value's 8-byte stub); 0 for a leaf of another form.
+    pub fn bytes_at(&self, ld: &LeafDir, slots: &[u64; 64]) -> Result<u64, Fault> {
+        if !variable(ld.form) {
+            return Ok(0);
+        }
+        let r = self.reader();
+        let word = |w: u64| usize::try_from(w).ok().and_then(|i| slots.get(i)).copied().unwrap_or(0);
+        let len = |b: &[u8], at: u64| -> Result<u64, Fault> {
+            let (a, e) = (rd_u32(b, at)?, rd_u32(b, at.wrapping_add(4))?);
+            e.checked_sub(a).map(u64::from).ok_or(self.bad(Corruption::Order, at))
+        };
+        let mut sum = 0u64;
+        // The inline values: each slot's two offsets in its cell segment.
+        for j in 0..ld.cell_segs() {
+            let sg = self.seg(u64::from(ld.first_seg).wrapping_add(j))?;
+            let (first, k) = (u64::from(sg.first), u64::from(sg.positions));
+            let b = r.bytes(sg.off, u64::from(sg.bytes))?;
+            let body = if ld.flags & LF_VALIDITY != 0 { k.div_ceil(64).wrapping_mul(8) } else { 0 };
+            let end = first.saturating_add(k);
+            for w in first / 64..end.div_ceil(64) {
+                let lo = if w == first / 64 { u64::MAX << (first % 64) } else { u64::MAX };
+                let hi = if w.wrapping_add(1).wrapping_mul(64) > end { !(u64::MAX << (end % 64)) } else { u64::MAX };
+                let mut d = word(w) & lo & hi;
+                while d != 0 {
+                    let i = w.wrapping_mul(64).wrapping_add(u64::from(d.trailing_zeros())).wrapping_sub(first);
+                    sum = sum.saturating_add(len(b, body.wrapping_add(i.wrapping_mul(4)))?);
+                    d &= d.wrapping_sub(1);
+                }
+            }
+        }
+        // The out-of-line values: the directory's bitmap gives each one's index among the leaf's.
+        if ld.flags & LF_OOL != 0 {
+            let dir = self.tail_seg::<false>(&Tables::default(), ld, seg::OOL)?;
+            let n = u64::from(dir.positions);
+            let b = r.bytes(dir.off, u64::from(dir.bytes))?;
+            let offs = n.div_ceil(64).wrapping_mul(8).wrapping_add(n.div_ceil(4_096).wrapping_mul(4));
+            let mut idx = 0u64;
+            for w in 0..n.div_ceil(64) {
+                let ool = rd_u64(b, w.wrapping_mul(8))?;
+                let mut d = ool & word(w);
+                while d != 0 {
+                    let below = ool & (d & d.wrapping_neg()).wrapping_sub(1);
+                    let i = idx.wrapping_add(u64::from(below.count_ones()));
+                    sum = sum.saturating_add(len(b, offs.wrapping_add(i.wrapping_mul(4)))?);
+                    d &= d.wrapping_sub(1);
+                }
+                idx = idx.wrapping_add(u64::from(ool.count_ones()));
+            }
+        }
+        Ok(sum)
+    }
+
+    /// Every byte leaf `ld` takes in the image: its segments (cells, `Seq` part, out-of-line directory, inline
+    /// values) and its out-of-line values.
+    pub fn leaf_bytes(&self, ld: &LeafDir) -> Result<u64, Fault> {
+        let mut sum = 0u64;
+        for i in 0..u64::from(ld.segs) {
+            let sg = self.seg(u64::from(ld.first_seg).wrapping_add(i))?;
+            sum = sum.saturating_add(u64::from(sg.bytes));
+            if sg.kind == seg::OOL {
+                // The first and the last of the directory's offsets bound the leaf's out-of-line values.
+                let n = u64::from(sg.positions);
+                let b = self.reader().bytes(sg.off, u64::from(sg.bytes))?;
+                let offs = n.div_ceil(64).wrapping_mul(8).wrapping_add(n.div_ceil(4_096).wrapping_mul(4));
+                let (a, e) = (rd_u32(b, offs)?, rd_u32(b, offs.wrapping_add(u64::from(ld.ool).wrapping_mul(4)))?);
+                sum = sum.saturating_add(u64::from(e.saturating_sub(a)));
+            }
+        }
+        Ok(sum)
+    }
+
     /// The image offset and length of slot s's out-of-line entry, when the leaf's directory marks it.
     fn ool_entry(&self, ld: &LeafDir, s: u64) -> Result<Option<(u64, u64)>, Fault> {
         let r = self.reader();

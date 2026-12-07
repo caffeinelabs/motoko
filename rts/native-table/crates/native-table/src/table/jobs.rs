@@ -4,8 +4,8 @@
 //! The jobs are the compaction queue (compactions and group drops) and, once it is empty, giving back the memory
 //! of the structures `clear` let go of (`clear::step`), then the pages whose blocks are all free
 //! (`area::sweep_step`). A step runs the next piece of one: a compaction rewrites
-//! one whole group (`seal`), a drop frees one group. The seal of a full group is no job: the write that fills the
-//! group runs it (`write::freeze`).
+//! one whole group (`seal`), unless the rewrite would give back no page (`frees_a_page`); a drop frees one group.
+//! The seal of a full group is no job: the write that fills the group runs it (`write::freeze`).
 //!
 //! **Compaction queue** `NTQB` (area 0, zero-filled when allocated): {magic u32 @0; `FORMAT_TABLE` u16 @4;
 //! kind u8 @6 (1 compaction); head u16 @8 (the next entry to pop); entries written u16 @10; next block u64
@@ -13,15 +13,15 @@
 //! the tail block at 120, and at 128 a group a write recorded for the next step to push (`after_patch`). A
 //! group is queued at most once (its group page's flag bit 1).
 
-use crate::consts::{magic, COMPACT_DEAD, FORMAT_TABLE, PATCH_FOLD_BLOCKS, PATCH_UNITS_PER_DIR};
+use crate::consts::{magic, FORMAT_TABLE, PAGE, PATCH_FOLD_BLOCKS, PATCH_UNITS_PER_DIR};
 use crate::fault::{rt, Corruption, Fault};
 use crate::host::{wake_from_state, Wake, STATE_PENDING, SWEEP};
 use crate::mem::{put_u16, put_u32, put_u64, put_u8, rd_u16, rd_u32, rd_u64, PageHost, Region};
 
 use super::buffer::{self, DESC_BIT};
 use super::drain;
-use super::group::GroupView;
-use super::layout::Shape;
+use super::group::{self, GroupView, GF_COMPACTED, GF_HUGE, LF_OOL, LF_VALIDITY, RANK_MAP};
+use super::layout::{Shape, Ty};
 use super::page;
 use super::patch;
 use super::root;
@@ -122,12 +122,11 @@ pub fn queue<H: PageHost>(h: &mut H, tbl: u64, g: u64, pg: u64) -> Result<(), Fa
     Ok(())
 }
 
-/// After a delete of a sealed row: a group with no live row, or whose dead positions reach `COMPACT_DEAD`,
-/// is queued.
+/// After a delete of a sealed row: a group with no live row, or whose countdown reached 0, is queued.
 pub fn after_delete<H: PageHost>(h: &mut H, tbl: u64, g: u64, pg: u64) -> Result<(), Fault> {
     let live = buffer::u16_of(&*h, pg, page::P_LIVE)?;
-    let dead = buffer::u16_of(&*h, pg, page::P_DEAD)?;
-    if live == 0 || dead >= COMPACT_DEAD {
+    let left = buffer::u16_of(&*h, pg, page::P_COUNTDOWN)?;
+    if live == 0 || left == 0 {
         queue(h, tbl, g, pg)?;
     }
     Ok(())
@@ -227,12 +226,91 @@ fn compaction<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape) -> Result<Ran, Fa
     }
     let flags = buffer::u16_of(&*h, pg, page::P_FLAGS)?;
     put_u16(h.get_mut(Region::Block(pg))?, page::P_FLAGS, u16::try_from(flags).unwrap_or(0) & !page::PF_QUEUED)?;
-    if buffer::u16_of(&*h, pg, page::P_LIVE)? == 0 {
+    let live = buffer::u16_of(&*h, pg, page::P_LIVE)?;
+    if live == 0 {
         drop_group(h, tbl, g, pg)?;
         return Ok(Ran::Drop);
     }
+    if !frees_a_page(&*h, shape, pg)? {
+        // Skipped: the countdown starts again as the rewrite would have set it.
+        let p = buffer::u16_of(&*h, pg, page::P_POSITIONS)?;
+        let left = u16::try_from(seal::countdown(p, live)).map_err(|_| rt(Corruption::Range, p))?;
+        return put_u16(h.get_mut(Region::Block(pg))?, page::P_COUNTDOWN, left).map(|()| Ran::Compaction);
+    }
     seal::rewrite(h, tbl, shape, pg, seal::COMPACTION)?;
     Ok(Ran::Compaction)
+}
+
+/// Whether a compaction of the sealed group whose page is `pg` gives back a page: always for a group with patches,
+/// whose rewrite folds them back, and for one whose image holds huge values (pages of their own) of a leaf a
+/// schema change dropped; else when its image, less the bytes the rewrite leaves out, takes fewer pages. Read from
+/// the image's leaf directory and its variable-length leaves' offsets, the bytes left out are: those leaves'
+/// values at the deleted rows' slots, every byte of a dropped leaf, and the cells of the slots a compacted form
+/// leaves out, less the rank map it adds. Its other parts are taken as they are.
+fn frees_a_page<H: PageHost + ?Sized>(h: &H, shape: &Shape, pg: u64) -> Result<bool, Fault> {
+    let (live, bits) = {
+        let b = h.get(Region::Block(pg))?;
+        if rd_u16(b, page::P_FLAGS)? & page::PF_PATCHES != 0 {
+            return Ok(true);
+        }
+        let mut bits = [0u64; 64];
+        for (i, w) in (0u64..).zip(bits.iter_mut()) {
+            *w = rd_u64(b, page::P_BITMAP.wrapping_add(i.wrapping_mul(8)))?;
+        }
+        (u64::from(rd_u16(b, page::P_LIVE)?), bits)
+    };
+    let gv = GroupView::open(h, pg)?;
+    let r = gv.reader();
+    let compacted = gv.flags & GF_COMPACTED != 0;
+    // The deleted rows' slots, a bit a slot: the positions stored and no longer live.
+    let mut gone = [0u64; 64];
+    for (w, &lv) in (0u64..gv.p.div_ceil(64)).zip(bits.iter()) {
+        if !compacted {
+            // Every position is stored, at its own slot.
+            let end = gv.p.saturating_sub(w.wrapping_mul(64));
+            let stored = if end >= 64 { u64::MAX } else { !(u64::MAX << end) };
+            if let Some(x) = usize::try_from(w).ok().and_then(|i| gone.get_mut(i)) {
+                *x = stored & !lv;
+            }
+            continue;
+        }
+        let kept = r.u64_at(gv.rank_at.wrapping_add(w.wrapping_mul(8)))?;
+        let mut d = kept & !lv;
+        if d == 0 {
+            continue;
+        }
+        let rank = u64::from(rd_u16(r.bytes(gv.rank_at.wrapping_add(512).wrapping_add(w.wrapping_mul(2)), 2)?, 0)?);
+        while d != 0 {
+            let s = rank.wrapping_add(u64::from((kept & (d & d.wrapping_neg()).wrapping_sub(1)).count_ones()));
+            if let Some(x) = usize::try_from(s / 64).ok().and_then(|i| gone.get_mut(i)) {
+                *x |= 1 << (s % 64);
+            }
+            d &= d.wrapping_sub(1);
+        }
+    }
+    // The slots the rewrite stores: every position, or the live ones in the compacted form.
+    let after = if seal::compacted_form(gv.p, live) { live } else { gv.p };
+    let mut out = 0u64;
+    let added = if after < gv.n && !compacted { RANK_MAP } else { 0 };
+    let t = gv.tables();
+    for o in 0..gv.l {
+        let ld = gv.leaf_in(&t, o)?;
+        if o < shape.leaves && matches!(shape.leaf(h, o)?.ty, Ty::Dropped) {
+            if ld.flags & LF_OOL != 0 && gv.flags & GF_HUGE != 0 {
+                return Ok(true);
+            }
+            out = out.saturating_add(gv.leaf_bytes(&ld)?);
+            continue;
+        }
+        out = out.saturating_add(gv.bytes_at(&ld, &gone)?);
+        if after < gv.n {
+            let (w, v) = (u64::from(ld.width), ld.flags & LF_VALIDITY != 0);
+            let cells = |k| if group::has_cells(ld.form, v) { group::cell_bytes(ld.form, w, v, k) } else { 0 };
+            out = out.saturating_add(cells(gv.n).saturating_sub(cells(after)));
+        }
+    }
+    let len = gv.img.length.saturating_sub(out).saturating_add(added);
+    Ok(len.div_ceil(PAGE) < gv.img.block_count())
 }
 
 /// The maintenance state: pending while a compaction waits; the root's state byte is written only when it

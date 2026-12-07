@@ -158,6 +158,7 @@ fn block_allocation_and_free_stack_reuse() {
                 newest: PAGE,
                 pages: 1,
                 bump: 1,
+                held: 1,
                 ..AreaRecord::default()
             }
         );

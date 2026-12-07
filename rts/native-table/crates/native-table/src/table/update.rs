@@ -636,8 +636,8 @@ pub fn delete_sealed<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, s: &Sealed
         let b = h.get_mut(Region::Block(pg))?;
         let live = rd_u16(b, page::P_LIVE)?;
         put_u16(b, page::P_LIVE, live.saturating_sub(1))?;
-        let dead = rd_u16(b, page::P_DEAD)?;
-        put_u16(b, page::P_DEAD, dead.saturating_add(1))?;
+        let left = rd_u16(b, page::P_COUNTDOWN)?;
+        put_u16(b, page::P_COUNTDOWN, left.saturating_sub(1))?;
     }
     let t = h.get_mut(Region::Block(tail))?;
     let live = rd_u64(t, H_LIVE)?;

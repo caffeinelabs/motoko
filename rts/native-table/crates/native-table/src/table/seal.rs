@@ -109,6 +109,14 @@ pub fn compacted_form(p: u64, live: u64) -> bool {
     p.saturating_sub(live) >= COMPACT_DEAD
 }
 
+/// The deletes a group of p positions, `live` of them live, waits for before its next rewrite, as a rewrite of it
+/// sets them: half its live rows, and no more than bring the dead positions its image stores to `COMPACT_DEAD`;
+/// at least 1.
+pub fn countdown(p: u64, live: u64) -> u64 {
+    let dead = if compacted_form(p, live) { 0 } else { p.saturating_sub(live) };
+    COMPACT_DEAD.saturating_sub(dead).min(live / 2).max(1)
+}
+
 // ---------------------------------------------------------------- the rows' values
 
 /// A null's `Fixed` cell: zeros, as long as the longest (`FIXED_MAX` bytes).
@@ -1565,7 +1573,7 @@ fn run<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, rw: &Rw) -> Result<u64, 
         img.put_record(b, page::P_IMAGE)?;
         put_u16(b, page::P_POSITIONS, w16(rw.p)?)?;
         put_u16(b, page::P_LIVE, w16(rw.live)?)?;
-        put_u16(b, page::P_DEAD, w16(rw.n.saturating_sub(rw.live))?)?;
+        put_u16(b, page::P_COUNTDOWN, w16(countdown(rw.p, rw.live))?)?;
         put_u32(b, page::P_VERSION, rw.version)?;
         put_u32(b, page::P_LV_COUNT, u32::try_from(lv.count).map_err(|_| rt(Corruption::Range, lv.count))?)?;
         put_u64(b, page::P_LV_LIST, lv.head)?;

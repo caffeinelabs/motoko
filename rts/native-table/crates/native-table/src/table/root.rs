@@ -31,7 +31,8 @@ pub const GROUP_TO_QUEUE: u64 = 128;
 pub const PARK_FIRST: u64 = 136;
 pub const PARK_LAST: u64 = 144;
 /// The sweep that gives back wholly free pages (`area::sweep_step`): its radix array of the blocks it took (root
-/// u64, entries u64, height u8), its stage u8, its page-list index u32 and the blocks freed since it last ran u32.
+/// u64, entries u64, height u8), its stage u8, its page-list index u32 and the count of blocks freed u32, at which
+/// the next sweep falls due when it reaches `area::SWEEP_DUE`.
 pub const SWEPT: u64 = 64;
 pub const SWEPT_N: u64 = 72;
 pub const SWEPT_H: u64 = 80;

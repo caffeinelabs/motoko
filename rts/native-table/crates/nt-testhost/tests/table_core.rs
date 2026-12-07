@@ -8,9 +8,10 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
-use native_table::area::{AreaRecord, IMAGE_AREA};
+use native_table::area::{alloc_block, free_block, AreaRecord, IMAGE_AREA, SWEEP_DUE};
 use native_table::consts::{AREAS, BLOCK, GROUP_SLOTS, HUGE_VALUE, LONG_VALUE, PAGE};
 use native_table::fault::{corrupt, Fault};
+use native_table::host::SWEEP;
 use native_table::index::secondary::Start;
 use native_table::mem::rd_u32;
 use native_table::schema::IndexDecl;
@@ -1535,6 +1536,13 @@ fn removals_give_back_pages() {
             }
         }
         reclaim(&mut tb);
+        // The pages emptied since the last sweep wait for the next one, due once as many blocks are freed as the
+        // table held pages when the last one began; it is run now.
+        let freed = root::u32_at(tb.host(), tbl, root::FREED).unwrap();
+        assert!(freed.wrapping_sub(SWEEP_DUE) >= 1 << 31, "no sweep is due");
+        let freeing = root::u8_at(tb.host(), tbl, root::FREEING).unwrap();
+        root::set_u8(tb.host_mut(), tbl, root::FREEING, freeing | SWEEP).unwrap();
+        reclaim(&mut tb);
         let h = tb.host();
         let (live, own) = (h.live_pages() as u64, held_pages(h, tbl));
         assert_eq!(live, own, "the host's pages are the table's");
@@ -1558,3 +1566,109 @@ fn removals_give_back_pages() {
 }
 
 // ---------------------------------------------------------------- keys of any length
+
+// ---------------------------------------------------------------- deletes, and the sweep's pace
+
+/// Rows of a 1,900-byte Text with an indexed Nat, 240 to a group.
+fn wide_index_schema() -> Vec<u8> {
+    let mut part = [(0, false); 7];
+    part[0] = (1 << 16, false);
+    let ix = IndexDecl { id: 1, flags: 0, w: 16, parts: 1, part };
+    schema_indexed(&[t::scalar(ty::NAT), t::scalar(ty::NAT), t::scalar(ty::TEXT)], &[ix]).0
+}
+
+fn wide_index_row(k: u64) -> Vec<(u32, V)> {
+    vec![(0, V::U(k)), (1 << 16, V::U(k * 3)), (2 << 16, V::Bytes(vec![b'a' + (k % 26) as u8; 1_900]))]
+}
+
+/// Every row of a table of wide rows deleted one at a time, each delete after the step a write runs: the groups'
+/// images go back as their rows go, each group is dropped with its last row, and the sweeps give back the pages of
+/// 4 KiB blocks, so the table ends holding a few pages more than a fresh one. The open group holds one row.
+#[test]
+fn every_row_deleted_one_by_one() {
+    for fill in FILLS {
+        let mut h = VecHost::new(fill);
+        h.set_logging(false);
+        let (mut tb, tbl) = Table::create(&mut h, 9, &wide_index_schema()).unwrap();
+        let n = 2_401;
+        for k in 0..n {
+            tb.write_step().unwrap();
+            tb.upsert(&mut key_scratch(), &mut Src::new(&wide_index_row(k))).unwrap();
+        }
+        let full = held_pages(tb.host(), tbl);
+        let mut most_images = 0;
+        for k in 0..n {
+            tb.write_step().unwrap();
+            tb.remove(&mut key_scratch(), &mut Src::new(&[(0, V::U(k))])).unwrap();
+            most_images = most_images.max(AreaRecord::read(tb.host(), tbl, IMAGE_AREA).unwrap().pages);
+        }
+        reclaim(&mut tb);
+        let h = tb.host();
+        let mut fresh = VecHost::new(fill);
+        let (_, ftbl) = Table::create(&mut fresh, 9, &wide_index_schema()).unwrap();
+        let (own, new) = (held_pages(h, tbl), held_pages(&fresh, ftbl));
+        assert_eq!(h.live_pages() as u64, own, "the host's pages are the table's");
+        assert!(sealed_groups(&tb).is_empty(), "every group dropped");
+        assert_eq!(AreaRecord::read(h, tbl, IMAGE_AREA).unwrap().pages, 1, "the schema page alone");
+        assert!(most_images > 60 && full > 90, "{most_images} image pages, {full} pages in all");
+        assert!(own <= new + 6, "{own} pages held after the deletes, {new} by a fresh table");
+    }
+}
+
+/// When the next sweep falls due: after as many freed blocks as the larger of the pages the table holds (areas 0
+/// and 1, and its image pages) and its two page lists' entries ÷ 16.
+fn sweep_due(h: &VecHost, tbl: u64) -> u32 {
+    let r = |a| AreaRecord::read(h, tbl, a).unwrap();
+    let held = u64::from(r(0).held) + u64::from(r(1).held) + r(IMAGE_AREA).pages;
+    held.max((r(0).pages + r(1).pages) / 16) as u32
+}
+
+/// Runs the step that starts a sweep: the root's count then starts as many blocks below `SWEEP_DUE` as are due.
+fn start_sweep(tb: &mut Table<'_, VecHost>) -> u32 {
+    let tbl = tb.root();
+    assert_eq!(root::u8_at(tb.host(), tbl, root::SWEEP_STAGE).unwrap(), 0);
+    let due = sweep_due(tb.host(), tbl);
+    assert_eq!(tb.step().unwrap(), Ran::Free);
+    assert_eq!(root::u32_at(tb.host(), tbl, root::FREED).unwrap(), SWEEP_DUE.wrapping_sub(due));
+    due
+}
+
+/// A sweep gives back area 1's 600 wholly free pages: each page-list entry becomes odd, naming the entry given
+/// back before it, the area's record counts no page held, and new pages take the entries given back, last first,
+/// the list's length unchanged. The first sweep is due after as many freed blocks as the pages the table holds;
+/// the next one, with the lists far longer than the pages held, after the lists' entries ÷ 16.
+#[test]
+fn sweeps_reuse_page_list_entries() {
+    let mut h = VecHost::new(FILLS[0]);
+    h.set_logging(false);
+    let (_, tbl) = Table::create(&mut h, 7, &clear_schema()).unwrap();
+    let blocks: Vec<u64> = (0..16 * 600).map(|_| alloc_block(&mut h, tbl, 1).unwrap()).collect();
+    for &b in &blocks {
+        free_block(&mut h, tbl, 1, b).unwrap();
+    }
+    let mut tb = Table::open(&mut h, tbl).unwrap();
+    let due = start_sweep(&mut tb);
+    assert!(due > 600, "the pages held: {due}");
+    reclaim(&mut tb);
+    let r1 = AreaRecord::read(tb.host(), tbl, 1).unwrap();
+    assert_eq!((r1.pages, r1.held, r1.reuse), (600, 0, 600));
+    for i in 0..600 {
+        assert_eq!(r1.page_list.get(tb.host(), i).unwrap(), (i << 1) | 1, "entry {i}");
+    }
+    assert_eq!(tb.host().live_pages() as u64, held_pages(tb.host(), tbl), "the host's pages are the table's");
+    // A sweep with nothing to give back, run now: due after the lists' entries ÷ 16.
+    let freeing = root::u8_at(tb.host(), tbl, root::FREEING).unwrap();
+    root::set_u8(tb.host_mut(), tbl, root::FREEING, freeing | SWEEP).unwrap();
+    let r0 = AreaRecord::read(tb.host(), tbl, 0).unwrap();
+    assert_eq!(start_sweep(&mut tb) as u64, (r0.pages + 600) / 16);
+    reclaim(&mut tb);
+    // New pages take the entries given back, the last one first.
+    let h = tb.host_mut();
+    for (n, i) in (1..=3).zip([599, 598, 597]) {
+        let b: Vec<u64> = (0..16).map(|_| alloc_block(&mut *h, tbl, 1).unwrap()).collect();
+        let r1 = AreaRecord::read(&*h, tbl, 1).unwrap();
+        assert_eq!((r1.pages, r1.held, r1.reuse), (600, n, i));
+        assert_eq!(r1.page_list.get(&*h, i).unwrap(), b[0], "entry {i}");
+    }
+    assert_eq!(h.live_pages() as u64, held_pages(h, tbl));
+}
