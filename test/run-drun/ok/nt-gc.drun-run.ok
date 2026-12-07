@@ -40,3 +40,27 @@ debug.print: ({checked = 180_000; size = 200_000; wrong = 0}, {large = 9_000_000
 ingress Completed: Reply: 0x4449444c0000
 debug.print: ({checked = 200_000; size = 200_000; wrong = 0}, {large = 9_000_000; round = 20; wrong = 0})
 ingress Completed: Reply: 0x4449444c0000
+debug.print: ({removed = 20_000; returned = 0; size = 180_000}, {large = 9_000_000; round = 21; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({removed = 40_000; returned = 0; size = 160_000}, {large = 9_000_000; round = 22; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({removed = 60_000; returned = 0; size = 140_000}, {large = 9_000_000; round = 23; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({removed = 80_000; returned = 0; size = 120_000}, {large = 9_000_000; round = 24; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({removed = 100_000; returned = 0; size = 100_000}, {large = 9_000_000; round = 25; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({removed = 120_000; returned = 0; size = 80_000}, {large = 9_000_000; round = 26; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({removed = 140_000; returned = 0; size = 60_000}, {large = 9_000_000; round = 27; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({removed = 160_000; returned = 0; size = 40_000}, {large = 9_000_000; round = 28; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({removed = 180_000; returned = 1; size = 20_000}, {large = 9_000_000; round = 29; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({removed = 200_000; returned = 1; size = 0}, {large = 9_000_000; round = 30; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({added = 220_000; partitions = 3; size = 20_000}, {large = 9_000_000; round = 31; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: ({checked = 220_000; size = 20_000; wrong = 0}, {large = 9_000_000; round = 32; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000

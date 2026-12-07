@@ -50,11 +50,13 @@ pub fn test_gc_components() {
     test_store_partition();
 }
 
-/// A store partition keeps every byte through a full collection cycle. The collector's
-/// occupied-size check runs at the start and at the end of the cycle.
+/// A store partition keeps every byte through a full collection cycle, and goes back to the heap
+/// as a free partition, also between the start and the end of a collection. The collector's
+/// occupied-size check runs at the start and at the end of each cycle.
 fn test_store_partition() {
     use motoko_rts::gc::incremental::{
         Phase, get_incremental_gc_state, get_partitioned_heap, partitioned_heap::PARTITION_SIZE,
+        time::BoundedTime,
     };
 
     println!("  Testing store partition...");
@@ -94,6 +96,26 @@ fn test_store_partition() {
         let partition = get_partitioned_heap().get_partition(start / PARTITION_SIZE);
         assert!(!partition.is_free());
         assert!(!partition.has_dynamic_space());
+
+        let partitioned_heap = get_partitioned_heap();
+        let (size, total) = (
+            partitioned_heap.occupied_size().as_usize(),
+            partitioned_heap.total_allocated_size(),
+        );
+        partitioned_heap.start_collection(&mut heap, &mut BoundedTime::new(0));
+        partitioned_heap.free_store_partition(start);
+        partitioned_heap.complete_collection();
+        let partition = partitioned_heap.get_partition(start / PARTITION_SIZE);
+        assert!(partition.is_free());
+        assert!(partition.is_completely_free());
+        assert_eq!(
+            partitioned_heap.occupied_size().as_usize(),
+            size - PARTITION_SIZE
+        );
+        assert_eq!(partitioned_heap.total_allocated_size(), total);
+
+        GC::Incremental.run(&mut heap, 0);
+        assert!(get_incremental_gc_state().phase() == Phase::Pause);
     }
 
     check_dynamic_heap(

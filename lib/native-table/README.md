@@ -24,7 +24,8 @@ import NativeTable "mo:native-table/NativeTable"
 - A table is never freed: it keeps a few pages while the canister lives, also when nothing refers
   to it any more, and there is no call that drops it.
 - Tables live in their own part of Wasm memory, taken in steps of 64 MiB: the first table takes
-  64 MiB at once, and the tables grow by 64 MiB whenever they fill what they have.
+  64 MiB at once, and the tables grow by 64 MiB whenever they fill what they have. A step that no
+  longer holds any table data goes back at once, for the program's other objects.
 - Tables survive upgrades that keep main memory. An upgrade by graph copy traps while a table exists
   (see Traps).
 - A stable table's key type cannot change in an upgrade. Its row type changes through `evolve` in the

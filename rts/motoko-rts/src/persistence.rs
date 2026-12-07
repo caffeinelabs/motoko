@@ -68,6 +68,10 @@ struct PersistentMetadata {
     /// This is for the purpose of multi-migration tracking such that a single migration function
     /// cannot be executed multiple times, removing the risk of data loss.
     migration_functions: Value,
+    /// The word in which earlier runtimes kept the address of a native-table store of an older
+    /// layout. This runtime leaves it as it is: such a store is ignored, never misread, and its
+    /// partitions stay taken.
+    former_native_store: usize,
     /// Address of the native-table store's state page, 0 while no store exists. Every runtime
     /// has this field, also one without native tables, so a canister keeps its tables when it
     /// switches runtimes across upgrades. It is the last field and the version is unchanged: an
@@ -125,6 +129,7 @@ impl PersistentMetadata {
         (*self).dedup_table = NULL_POINTER;
         // Initialize the migration functions list as the null pointer.
         (*self).migration_functions = NULL_POINTER;
+        (*self).former_native_store = 0;
         (*self).native_store = 0;
     }
 }

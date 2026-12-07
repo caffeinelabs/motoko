@@ -34,8 +34,8 @@ pub trait PageHost {
     fn read_write(&mut self, r: Region, wr: Region) -> Result<(&[u8], &mut [u8]), Fault>;
     /// A fresh page; its contents are unspecified (the crate writes before it reads).
     fn page_alloc(&mut self) -> Result<u64, Fault>;
-    /// Returns page p; nothing references it any more. O(1). n consecutive frees change at most
-    /// 1 + ⌈n/511⌉ 4 KiB blocks of the host's free-page stack plus one block of host state.
+    /// Returns page p; nothing references it any more. O(1). n consecutive frees onto one of the
+    /// host's free-page stacks change at most 1 + ⌈n/511⌉ of its 4 KiB blocks, plus host state.
     fn page_free(&mut self, p: u64) -> Result<(), Fault>;
     /// Test mode: the fill pattern P a test host poisons fresh pages with, or
     /// `None`. With `Some(p)`, `area::alloc_block` overwrites the stale free-stack link of every block it takes

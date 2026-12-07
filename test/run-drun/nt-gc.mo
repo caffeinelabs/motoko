@@ -5,7 +5,9 @@ import NativeTable "mo:native-table/NativeTable";
 // the one it starts in, each batch followed by a round of heap garbage: arrays of which every
 // eighth stays alive until the next round, and one array larger than a partition. The program
 // runs with the debug runtime's checks, and the collector runs after every message. Every row then
-// reads back right, in batches each followed by more garbage, and the arrays kept alive stay intact
+// reads back right, in batches each followed by more garbage, and the arrays kept alive stay intact.
+// Then every row is removed, in batches each followed by more garbage, and the partitions the table
+// empties go back to the heap at once; a last batch of rows is added and reads back right
 actor {
   type Row = { text : Text; n : Nat };
 
@@ -79,6 +81,22 @@ actor {
     Prim.debugPrint(debug_show ({ added; size = rows.size(); partitions }, garbage()))
   };
 
+  // the store partitions the table gives back while rows are removed, each of which takes 64 MiB
+  // off the heap size at once
+  var removed = 0;
+  var returned = 0;
+
+  public func remove() : async () {
+    let stop = removed + batch;
+    while removed < stop {
+      let before = Prim.rts_heap_size();
+      rows.remove(removed);
+      if Prim.rts_heap_size() + 64 * 1024 * 1024 <= before { returned += 1 };
+      removed += 1
+    };
+    Prim.debugPrint(debug_show ({ removed; size = rows.size(); returned }, garbage()))
+  };
+
   public func check() : async () {
     let stop = checked + batch;
     var wrong = 0;
@@ -115,4 +133,16 @@ actor {
 //CALL ingress check "DIDL\x00\x00"
 //CALL ingress check "DIDL\x00\x00"
 //CALL ingress check "DIDL\x00\x00"
+//CALL ingress check "DIDL\x00\x00"
+//CALL ingress remove "DIDL\x00\x00"
+//CALL ingress remove "DIDL\x00\x00"
+//CALL ingress remove "DIDL\x00\x00"
+//CALL ingress remove "DIDL\x00\x00"
+//CALL ingress remove "DIDL\x00\x00"
+//CALL ingress remove "DIDL\x00\x00"
+//CALL ingress remove "DIDL\x00\x00"
+//CALL ingress remove "DIDL\x00\x00"
+//CALL ingress remove "DIDL\x00\x00"
+//CALL ingress remove "DIDL\x00\x00"
+//CALL ingress add "DIDL\x00\x00"
 //CALL ingress check "DIDL\x00\x00"

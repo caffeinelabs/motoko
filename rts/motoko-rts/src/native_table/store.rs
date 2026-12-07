@@ -1,24 +1,34 @@
 //! Store memory: the pages the native-table crate keeps its tables in.
 //!
-//! Store memory is made of whole 64 MiB partitions that the partitioned heap hands out for
-//! good, so the collector never scans, moves or frees them. A store partition holds 1,024
-//! store pages of 64 KiB, and a page is made of 16 blocks of 4 KiB. A reference is a byte
-//! address: block i of page p is p + 4,096·i. A reference is never 0, since partition 0 holds
-//! the static space, and bits 62 and 63 are never set, since memory is at most 64 GiB.
+//! Store memory is made of whole 64 MiB partitions that the partitioned heap hands out; the
+//! collector never scans, moves or frees them. A store partition holds 1,024 store pages of
+//! 64 KiB, and a page is made of 16 blocks of 4 KiB. A reference is a byte address: block i of
+//! page p is p + 4,096·i. A reference is never 0, since partition 0 holds the static space, and
+//! bits 62 and 63 are never set, since memory is at most 64 GiB.
 //!
-//! The first page of the first store partition is the state page; its first block holds the
-//! `State`. The persistent metadata keeps the state page's address, so the store stays in
-//! place across upgrades. Nothing is kept in Rust statics.
+//! The first page of the first store partition is the state page; it holds the `State`. The
+//! persistent metadata keeps the state page's address, so the store stays in place across
+//! upgrades. Nothing is kept in Rust statics.
+//!
+//! The state keeps a record of every store partition: its pages in use, its next page never
+//! handed out, and the top of its own stack of freed pages. New pages come from the current
+//! partition. When it has no free page, the current partition becomes the store partition with
+//! the most pages in use that still has a free page, and only when none has one, a partition the
+//! heap hands out. A freed page goes onto its own partition's stack, and that partition becomes
+//! the current one when it now has more pages in use. A partition left with no page in use goes
+//! back to the heap at once. The first partition stays while the store exists, since the state
+//! page is in use, and so does every partition that holds a root-block map page. Pages never move.
 //!
 //! The state also names the root-block maps: pages of one bit per block of store memory, set for
 //! the root block of every table the store has created. A map page covers 32 partitions; the state
 //! holds one map page reference per 32 partitions, 0 until a root block in them is recorded.
 //!
-//! Freed pages form a stack. A stack block is the first block of a free page: word 0 links to
-//! the block below (0 at the bottom) and words 1 to 511 hold page references. Every block but
-//! the top one is full. When the top block is full, the next freed page's first block becomes
-//! the new top; when a pop finds the top block empty, that block's page is the page handed out.
-//! So n frees change at most 1 + ⌈n/511⌉ stack blocks besides the state block.
+//! A partition's freed pages form a stack inside it. A stack block is the first block of a free
+//! page: word 0 links to the block below (0 at the bottom) and words 1 to 511 hold page
+//! references. Every block but the top one is full. When the top block is full, the next freed
+//! page's first block becomes the new top; when a pop finds the top block empty, that block's page
+//! is the page handed out. So n frees in one partition change at most 1 + ⌈n/511⌉ of its stack
+//! blocks.
 
 use ::native_table::consts::{BLOCK, PAGE};
 use ::native_table::{Fault, PageHost, Region};
@@ -35,6 +45,9 @@ const WORD: u64 = 8;
 /// Partitions of the largest memory.
 const MAX_PARTITIONS: usize = MAXIMUM_MEMORY_SIZE.0 as usize / PARTITION_SIZE;
 
+/// Pages of a partition.
+const PAGES: u16 = (PARTITION_SIZE as u64 / PAGE) as u16;
+
 /// Blocks one root-block map page covers: one bit each.
 const MAP_BLOCKS: u64 = PAGE * 8;
 
@@ -44,17 +57,31 @@ const MAP_PARTITIONS: usize = (MAP_BLOCKS * BLOCK) as usize / PARTITION_SIZE;
 /// The allocator's state, at the start of the state page.
 #[repr(C)]
 struct State {
-    /// The next page never handed out.
-    next: u64,
-    /// The end of the store partition that `next` lies in.
-    end: u64,
-    /// The top of the free-page stack: the address of the top block's last filled slot, or
-    /// of the block itself when it holds no reference; 0 when the stack is empty.
-    top: u64,
-    /// Bit i is set when partition i is a store partition.
+    /// Bit i is set when partition i is a store partition. The first field, so the bits stay at
+    /// the start of the state page.
     partitions: [u64; MAX_PARTITIONS / 64],
     /// The root-block map page of each run of `MAP_PARTITIONS` partitions, 0 for none.
     roots: [u64; MAX_PARTITIONS / MAP_PARTITIONS],
+    /// The partition new pages come from. 0 when none is picked: partition 0 holds the static
+    /// space and is never a store partition, and its record reads full, so the next page taken
+    /// picks a partition.
+    current: u64,
+    /// The record of each store partition, by partition index.
+    records: [Record; MAX_PARTITIONS],
+}
+
+const _: () = assert!(core::mem::size_of::<State>() as u64 <= PAGE);
+
+/// A store partition's record: 12 bytes.
+#[repr(C, packed)]
+struct Record {
+    /// The top of the partition's free-page stack: the address of the top block's last filled
+    /// slot, or of the block itself when it holds no reference; 0 when the stack is empty.
+    top: u64,
+    /// The partition's pages in use: handed out and not freed, the state page included.
+    used: u16,
+    /// The index of the partition's next page never handed out, up to `PAGES`.
+    next: u16,
 }
 
 impl State {
@@ -62,11 +89,35 @@ impl State {
         index < MAX_PARTITIONS && self.partitions[index / 64] & (1 << (index % 64)) != 0
     }
 
-    fn add_store_partition(&mut self, start: usize) {
+    /// Records the partition at `start`, just taken from the heap, with no page in use. Returns
+    /// its index.
+    fn add_store_partition(&mut self, start: usize) -> usize {
         let index = start / PARTITION_SIZE;
         self.partitions[index / 64] |= 1 << (index % 64);
-        self.next = start as u64;
-        self.end = (start + PARTITION_SIZE) as u64;
+        self.records[index] = Record {
+            top: 0,
+            used: 0,
+            next: 0,
+        };
+        index
+    }
+
+    /// The store partition with the most pages in use that still has a free page, or 0 when every
+    /// store partition is full. Reads the record of each store partition only.
+    fn fullest(&self) -> usize {
+        let (mut best, mut most) = (0, 0);
+        for (word, &bits) in self.partitions.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let index = word * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let used = self.records[index].used;
+                if used < PAGES && used > most {
+                    (best, most) = (index, used);
+                }
+            }
+        }
+        best
     }
 }
 
@@ -114,8 +165,22 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         Ok((a, b))
     }
 
+    /// Takes a partition from the heap as a store partition with no page in use. Returns its
+    /// index.
     unsafe fn take_partition(&mut self) -> usize {
-        get_partitioned_heap().take_store_partition(self.mem)
+        let start = get_partitioned_heap().take_store_partition(self.mem);
+        (*self.state()).add_store_partition(start)
+    }
+
+    /// Gives the store partition `index`, which has no page in use, back to the heap. Its stack
+    /// lies in its own free pages, so nothing else refers to them.
+    unsafe fn free_partition(&mut self, index: usize) {
+        let state = self.state();
+        (*state).partitions[index / 64] &= !(1 << (index % 64));
+        if (*state).current == index as u64 {
+            (*state).current = 0;
+        }
+        get_partitioned_heap().free_store_partition(index * PARTITION_SIZE);
     }
 
     /// Creates the store when none exists: the first store partition, whose first page becomes
@@ -124,17 +189,16 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         if *self.store != 0 {
             return;
         }
-        let start = self.take_partition();
+        let start = get_partitioned_heap().take_store_partition(self.mem);
         let state = start as *mut State;
-        *state = State {
-            next: 0,
-            end: 0,
-            top: 0,
-            partitions: [0; MAX_PARTITIONS / 64],
-            roots: [0; MAX_PARTITIONS / MAP_PARTITIONS],
-        };
-        (*state).add_store_partition(start);
-        (*state).next += PAGE;
+        core::ptr::write_bytes(state, 0, 1);
+        // Partition 0 is never a store partition: its record reads full (see `current`).
+        (*state).records[0].used = PAGES;
+        let index = (*state).add_store_partition(start);
+        // The state page, page 0, is in use while the store exists.
+        (*state).records[index].used = 1;
+        (*state).records[index].next = 1;
+        (*state).current = index as u64;
         *self.store = start;
     }
 
@@ -215,28 +279,34 @@ impl<'a, M: Memory> PageHost for StoreHost<'a, M> {
         unsafe {
             self.init();
             let state = self.state();
-            let top = (*state).top;
+            let mut index = (*state).current as usize;
+            if (*state).records[index].used == PAGES {
+                index = (*state).fullest();
+                if index == 0 {
+                    index = self.take_partition();
+                }
+                (*state).current = index as u64;
+            }
+            let record = &mut (*state).records[index];
+            record.used += 1;
+            let top = record.top;
             if top != 0 {
                 let slot = top % BLOCK;
                 if slot != 0 {
-                    (*state).top = top - WORD;
+                    record.top = top - WORD;
                     return Ok(*(top as *const u64));
                 }
                 // The top block is empty: hand out its page. The block below is full.
                 let below = *(top as *const u64);
-                (*state).top = if below == 0 {
+                record.top = if below == 0 {
                     0
                 } else {
                     below + STACK_SLOTS * WORD
                 };
                 return Ok(top);
             }
-            if (*state).next == (*state).end {
-                let start = self.take_partition();
-                (*state).add_store_partition(start);
-            }
-            let page = (*state).next;
-            (*state).next += PAGE;
+            let page = (index * PARTITION_SIZE) as u64 + record.next as u64 * PAGE;
+            record.next += 1;
             Ok(page)
         }
     }
@@ -245,14 +315,25 @@ impl<'a, M: Memory> PageHost for StoreHost<'a, M> {
         self.check(Region::Page(p))?;
         unsafe {
             let state = self.state();
-            let top = (*state).top;
+            let index = (p / PARTITION_SIZE as u64) as usize;
+            let record = &mut (*state).records[index];
+            record.used -= 1;
+            let used = record.used;
+            if used == 0 {
+                self.free_partition(index);
+                return Ok(());
+            }
+            let top = record.top;
             if top != 0 && top % BLOCK < STACK_SLOTS * WORD {
-                (*state).top = top + WORD;
+                record.top = top + WORD;
                 *((top + WORD) as *mut u64) = p;
             } else {
                 // The stack is empty or its top block is full: p's first block becomes the top.
                 *(p as *mut u64) = top - top % BLOCK;
-                (*state).top = p;
+                record.top = p;
+            }
+            if used > (*state).records[(*state).current as usize].used {
+                (*state).current = index as u64;
             }
         }
         Ok(())
