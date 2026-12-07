@@ -1,8 +1,8 @@
+open Printf
 open Wasm_exts
 open Mo_config
 open Source
 
-open Printf
 
 let name = "moc"
 let banner = "Motoko compiler " ^ Source_id.banner

@@ -4,15 +4,32 @@
 
 * motoko (`moc`)
 
-  * perf: right shifts of constants are evaluated at compile time, so
-    `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
-
   * bugfix: a value whose type is a type parameter bounded by `Blob`, `Text`
     or an array type (e.g. `b : B` with `B <: Blob`) is now indexed and
     iterated like a value of the bound. Before, `b[i]` was compiled as
     array indexing (rejected as ill-typed, or, with IR checking off as in
     `moc.js`, reading the wrong memory), and `.size()`, `.values()` or
     `.chars()` on it crashed `moc` (#6563).
+
+## 2.2.8 (2026-12-07)
+
+* motoko (`moc`)
+
+  * perf: right shifts of constants are evaluated at compile time, so
+    `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
+
+  * bugfix: Canisters that forward calls to themselves can no longer be used to
+    run an `async` body a second time, to make the runtime read past a
+    continuation, or to start incremental stabilization;
+    `__motoko_stabilize_before_upgrade` now requires a controller. A call
+    from user code (e.g. through a function reference or `call_raw`) to an
+    internal method of the same canister such as `__motoko_async_helper` now
+    fails with `#call_error` instead of being sent (#6531).
+
+  * bugfix: the Linux release binaries no longer abort at start-up with
+    `Fatal error: Failed to allocate signal stack for domain 0` on CPUs with a
+    large extended state (e.g. Intel AMX, as on some GitHub runners). Affected
+    2.2.6 and 2.2.7. Fixed by building with OCaml 5.5.2 (#6572).
 
 ## 2.2.7 (2026-11-30)
 
