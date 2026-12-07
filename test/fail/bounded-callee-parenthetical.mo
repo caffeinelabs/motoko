@@ -7,5 +7,5 @@ actor {
 
   func _shared<F <: shared () -> async ()>(f : F) : async () {
     await (with cycles = 1_000) f() // accepted: this call sends
-  };
-};
+  }
+}

@@ -33,8 +33,8 @@ actor A {
     await boundedOneway(A.ping);
     await async ();
     Prim.debugPrint(debug_show { pinged });
-    Prim.debugPrint(debug_show { bounded = await bounded(A.received) });
-  };
-};
+    Prim.debugPrint(debug_show { bounded = await bounded(A.received) })
+  }
+}
 
 //CALL ingress go "DIDL\x00\x00"
