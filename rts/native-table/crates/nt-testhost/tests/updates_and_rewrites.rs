@@ -589,7 +589,8 @@ fn group_image(tb: &Table<'_, VecHost>, pg: u64) -> Vec<u8> {
 /// One rule for the compacted form, and one image for the same live rows: a seal of a group whose rows were
 /// deleted before the insert that filled it, and a compaction of the same rows sealed with other values,
 /// updated to the first table's values (in place and as patches) and deleted after the seal, give the same
-/// bytes, the group number aside. Dead positions below, at and above `COMPACT_DEAD`.
+/// bytes, the group number aside. Dead positions below, at and above `COMPACT_DEAD`; above it, the deletes come in
+/// two waves, each followed by a compaction, the second reading the compacted image the first wrote.
 #[test]
 fn seal_and_compaction_bytes() {
     let m = model_schema();
@@ -615,8 +616,8 @@ fn seal_and_compaction_bytes() {
             let mut order: Vec<u64> = (0..p).collect();
             order.sort_by_key(|x| (x * 7_919) % p);
             let doomed: Vec<u64> = order[..dead as usize].to_vec();
-            let kill = |tb: &mut Table<'_, VecHost>, model: &mut Rows| {
-                for key in &doomed {
+            let kill = |tb: &mut Table<'_, VecHost>, model: &mut Rows, doomed: &[u64]| {
+                for key in doomed {
                     tb.remove(&mut key_scratch(), &mut Src::new(&[(id(0), V::U(*key))])).unwrap();
                     model.remove(key);
                 }
@@ -629,7 +630,7 @@ fn seal_and_compaction_bytes() {
                     for k in 0..=p {
                         if pass == 0 && k == p {
                             // The dead rows deleted before the insert that seals the group.
-                            kill(&mut tb, &mut model);
+                            kill(&mut tb, &mut model, &doomed);
                         }
                         let mut row = finals[k as usize].clone();
                         if pass == 1 && k % 3 == 0 {
@@ -652,11 +653,14 @@ fn seal_and_compaction_bytes() {
                         for key in (0..p).filter(|x| x % 3 == 0) {
                             put_row(&mut tb, &mut model, finals[key as usize].clone());
                         }
-                        kill(&mut tb, &mut model);
-                        let pg = root::group(tb.host(), tb.root(), 0).unwrap();
-                        let tbl = tb.root();
-                        native_table::table::jobs::queue(tb.host_mut(), tbl, 0, pg).unwrap();
-                        run_all(&mut tb, &mut units);
+                        let waves = doomed.split_at(doomed.len().min(COMPACT_DEAD as usize));
+                        for wave in [waves.0, waves.1].into_iter().filter(|w| !w.is_empty()) {
+                            kill(&mut tb, &mut model, wave);
+                            let pg = root::group(tb.host(), tb.root(), 0).unwrap();
+                            let tbl = tb.root();
+                            native_table::table::jobs::queue(tb.host_mut(), tbl, 0, pg).unwrap();
+                            run_all(&mut tb, &mut units);
+                        }
                         assert!(units.by.keys().any(|x| x.starts_with("Compaction")), "{units:?}");
                     }
                     check_reads(&tb, &model);
@@ -1716,4 +1720,71 @@ fn a_dropped_fields_bytes_count_toward_a_rewrite() {
         events
     });
     assert_eq!(events.iter().map(|e| e.0).collect::<Vec<_>>(), [240, 120, 60, 30, 15]);
+}
+
+/// Groups rewritten without their removed rows again and again, each rewrite reading the image the one before
+/// wrote: images that hold every position (removed rows as nulls) and images that leave removed rows out, with values
+/// of every kind, byte strings across image blocks, out of line and in long values of their own. After each wave of
+/// deletes every row reads back, and the index's counts and the integer leaves' totals and extremes equal the
+/// model's.
+#[test]
+fn rewritten_groups_read_back() {
+    let mut part = [(0u32, false); 7];
+    part[0] = (id(5), false);
+    let decl = native_table::schema::IndexDecl { id: 1, flags: 0, w: 8, parts: 1, part };
+    let img = nt_testhost::rows::schema_indexed(&model_cols(), &[decl]).0;
+    // The index on column 5 against the model: each of its three keys' rows, and a key no row holds.
+    let check_index = |tb: &Table<'_, VecHost>, model: &Rows| {
+        for x in 0..4u64 {
+            let want = model.values().filter(|(_, row)| row[5].1 == V::U(x)).count() as i128;
+            let got = tb.count(&mut key_scratch(), 1, &mut Src::new(&[(id(5), V::U(x))])).unwrap();
+            assert_eq!(got, want, "index count of key {x}");
+        }
+    };
+    let forms = per_fill(|h, _| {
+        let (mut tb, _) = Table::create(h, 12, &img).unwrap();
+        let mut r = XorShift(0x2E_3417E);
+        let mut model = Rows::new();
+        let mut units = Units::default();
+        let mut k = 0;
+        // Group 0 of 4,096 rows; groups 1 and 2 of rows with a Blob of about 1 KiB, fewer to a group.
+        while seals(&tb) < 3 {
+            let mut row = model_row(&mut r, k, true);
+            if seals(&tb) > 0 {
+                row[14].1 = V::Bytes(vec![k as u8; 1_000 + (k % 500) as usize]);
+            }
+            put_row(&mut tb, &mut model, row);
+            k += 1;
+        }
+        // The forms the rewrites wrote: (compacted, image pages) of each new group page.
+        let mut forms = BTreeSet::new();
+        for wave in 0..7 {
+            let mut keys: Vec<u64> =
+                model.iter().filter(|(_, (rid, _))| rid / GROUP_SLOTS < 3).map(|(k, _)| *k).collect();
+            for j in (1..keys.len()).rev() {
+                keys.swap(j, r.below(j as u64 + 1) as usize);
+            }
+            let before = sealed_groups(&tb);
+            for key in keys.iter().take(keys.len() / 3 + 1) {
+                tb.remove(&mut key_scratch(), &mut Src::new(&[(id(0), V::U(*key))])).unwrap();
+                model.remove(key);
+            }
+            run_all(&mut tb, &mut units);
+            for (g, pg) in sealed_groups(&tb) {
+                if !before.contains(&(g, pg)) {
+                    let flags = buffer::u16_of(tb.host(), pg, page::P_FLAGS).unwrap();
+                    forms.insert((flags & u64::from(page::PF_COMPACTED) != 0, image_blocks(&tb, pg) > 1));
+                }
+            }
+            check_reads(&tb, &model);
+            check_groups(&tb);
+            check_running(&tb, &model);
+            check_index(&tb, &model);
+            check_ownership(&tb);
+            assert!(wave < 6 || units.by.get("Compaction").copied().unwrap_or(0) >= 6, "{units:?}");
+        }
+        forms
+    });
+    // Both forms were written, and read in turn by later rewrites.
+    assert!(forms.contains(&(false, true)) && forms.contains(&(true, true)), "{forms:?}");
 }

@@ -162,7 +162,8 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         Ok((address as usize, size as usize))
     }
 
-    /// Two checked regions that do not overlap.
+    /// Two checked regions that do not overlap. Inlined into each of its two callers.
+    #[inline(always)]
     fn check_pair(&self, a: Region, b: Region) -> Result<((usize, usize), (usize, usize)), Fault> {
         let (a, b) = (self.check(a)?, self.check(b)?);
         if a.0 < b.0 + b.1 && b.0 < a.0 + a.1 {

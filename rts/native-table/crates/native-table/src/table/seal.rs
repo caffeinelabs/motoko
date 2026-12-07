@@ -11,10 +11,16 @@
 //! (5) The new group page takes the image, the long-value list and the group's extremes block, and the
 //! directory names it; the caller frees the old structures.
 //!
+//! Passes 1 and 2 read the rows in place where the walks of `walk` read the leaf: a seal in its buffer blocks, a
+//! compaction in the columns of the group's image, whose inline values it copies by runs straight into the new
+//! image. Any other value is read through the general path (`value`).
+//!
 //! **Work space** (`stats::space`), on a work block allocated for the rewrite and freed at its end: leaf o's
 //! locator names leaf o's plan; the row layouts a seal reads its rows in follow it (`versions`).
 
-use crate::consts::{magic, BLOCK, BUFFER_BLOCKS_MAX, COMPACT_DEAD, FIXED_MAX, FORMAT_TABLE, HUGE_VALUE, LONG_VALUE};
+use crate::consts::{
+    magic, BLOCK, BUFFER_BLOCKS_MAX, COMPACT_DEAD, FIXED_MAX, FORMAT_TABLE, HUGE_VALUE, LONG_VALUE, PAGE,
+};
 use crate::fault::{rt, Corruption, Fault};
 use crate::image::Image;
 use crate::mem::{fill, put_u16, put_u32, put_u64, put_u8, rd_u16, rd_u32, rd_u64, rd_u8, PageHost, Region};
@@ -55,6 +61,8 @@ pub struct Rw {
     pub version: u32,
     /// The patch directory a compaction reads (0: none).
     pub dir: u64,
+    /// The image a compaction reads (`None` for a seal).
+    pub img: Option<GroupMeta>,
     /// The live bitmap by position.
     pub bits: [u64; 64],
 }
@@ -119,6 +127,9 @@ pub fn countdown(p: u64, live: u64) -> u64 {
 
 // ---------------------------------------------------------------- the rows' values
 
+/// The runs of a compaction's inline values one walk finds at most (`walk::spans`).
+const RUNS: usize = 16;
+
 /// A null's `Fixed` cell: zeros, as long as the longest (`FIXED_MAX` bytes).
 static FIXED_ZEROS: [u8; 1_016] = [0; 1_016];
 const _: () = assert!(FIXED_MAX == 1_016);
@@ -130,12 +141,11 @@ enum Source {
     Sealed { meta: GroupMeta, dir: u64 },
 }
 
-fn source<H: PageHost + ?Sized>(h: &H, rw: &Rw) -> Result<Source, Fault> {
-    if rw.kind == SEAL {
-        return Ok(Source::Buffered { desc: rw.source });
+fn source(rw: &Rw) -> Source {
+    match rw.img {
+        Some(meta) => Source::Sealed { meta, dir: rw.dir },
+        None => Source::Buffered { desc: rw.source },
     }
-    let gv = GroupView::open(h, rw.source)?;
-    Ok(Source::Sealed { meta: gv.meta(), dir: rw.dir })
 }
 
 /// A long value's image bytes at `HUGE_VALUE` content bytes (`long::image_bytes`).
@@ -271,21 +281,34 @@ fn live_value<H: PageHost>(
     }
 }
 
-/// Leaf `l`'s place in the rows of a seal, for the in-place walks: a leaf of a kind they read, in rows of the
-/// version the seal writes. `None` when the walks do not read the leaf.
-fn cut_of<H: PageHost>(
+/// Leaf `l`'s source for the in-place walks, for a leaf of a kind they read: its place in the rows of a seal, in
+/// rows of the version the seal writes; its column in the image of a compaction, when it has no patches (the
+/// general path looks each position up in them). `None` when the walks do not read the leaf.
+fn leaf_of<H: PageHost>(
     h: &mut H,
     shape: &Shape,
+    src: &Source,
     rw: &Rw,
     cx: &mut Cx,
     l: &LeafInfo,
-) -> Result<Option<walk::Cut>, Fault> {
-    if rw.kind != SEAL || walk::Kind::of(l.ty).is_none() {
-        return Ok(None);
+) -> Result<Option<walk::Leaf>, Fault> {
+    let Some(kind) = walk::Kind::of(l.ty) else { return Ok(None) };
+    let o = u64::from(l.ordinal);
+    match *src {
+        Source::Buffered { .. } => {
+            let e = cx.entry(h, shape, rw.version)?;
+            let Ok((f, vi, bit)) = versions::offsets(&*h, &cx.ws, &e, o) else { return Ok(None) };
+            Ok(walk::Cut::new(l.ty, &e.head(), f, vi, bit).map(walk::Leaf::Rows))
+        }
+        Source::Sealed { meta, dir } => {
+            if patch::unit(&*h, dir, o)?.is_some()
+                || walk::Column::of(&GroupView::from_meta(&*h, &meta), o, kind).is_none()
+            {
+                return Ok(None);
+            }
+            Ok(Some(walk::Leaf::Image { kind, ordinal: o }))
+        }
     }
-    let e = cx.entry(h, shape, rw.version)?;
-    let Ok((f, vi, bit)) = versions::offsets(&*h, &cx.ws, &e, u64::from(l.ordinal)) else { return Ok(None) };
-    Ok(walk::Cut::new(l.ty, &e.head(), f, vi, bit))
 }
 
 /// Where the in-place walk takes up again after positions it left to the general path: the general path
@@ -568,14 +591,14 @@ fn pass1<H: PageHost>(h: &mut H, shape: &Shape, rw: &Rw, src: &Source, cx: &mut 
 fn scan<H: PageHost>(h: &mut H, shape: &Shape, rw: &Rw, src: &Source, cx: &mut Cx, l: &LeafInfo) -> Result<Acc, Fault> {
     let t = l.ty;
     let mut acc = Acc::new();
-    let cut = cut_of(h, shape, rw, cx, l)?;
+    let leaf = leaf_of(h, shape, src, rw, cx, l)?;
     let int = matches!(t, Ty::U(_) | Ty::I(_) | Ty::Nat | Ty::Int);
     let mut back = Back::default();
     let mut q = 0u64;
     loop {
-        if let Some(cut) = cut.as_ref() {
+        if let Some(leaf) = leaf.as_ref() {
             if back.walks(q) {
-                let (pc, qq) = walk::scan(&*h, rw, cut, &mut acc, q);
+                let (pc, qq) = walk::scan(&*h, rw, leaf, &mut acc, q);
                 q = qq;
                 if pc.end {
                     break;
@@ -918,6 +941,23 @@ impl Out {
         Ok(())
     }
 
+    /// Appends bytes [off, off + len) of image `from`, copied straight from its pages after what is staged.
+    fn copy_image<H: PageHost>(&mut self, h: &mut H, from: &Image, mut off: u64, len: u64) -> Result<(), Fault> {
+        self.flush(h)?;
+        let end = off.checked_add(len).filter(|&e| e <= from.length).ok_or(rt(Corruption::Bounds, off))?;
+        while off < end {
+            // A piece within one image block of `from`.
+            let n = end.wrapping_sub(off).min(PAGE.wrapping_sub(off % PAGE));
+            let p = from.entry(&*h, off / PAGE)?;
+            if p == 0 {
+                return Err(rt(Corruption::Link, off));
+            }
+            self.img.append_from(h, self.tbl, Region::Page(p), off % PAGE, n)?;
+            off = off.wrapping_add(n);
+        }
+        Ok(())
+    }
+
     /// Zeros up to image offset `off`.
     fn pad_to<H: PageHost>(&mut self, h: &mut H, off: u64) -> Result<(), Fault> {
         let at = self.pos();
@@ -1072,7 +1112,7 @@ fn cells_leaf<H: PageHost>(
     pl: &Plan,
     out: &mut Out,
 ) -> Result<(), Fault> {
-    let cut = cut_of(h, shape, rw, cx, l)?;
+    let leaf = leaf_of(h, shape, src, rw, cx, l)?;
     // The positions read so far, and a variable leaf's running offset in its run (`acc`), across segments.
     let mut c = walk::Cur { slot: 0, q: 0, word: 0, acc: 0 };
     leaf_segments(pl, rw.n, 0, |sg| {
@@ -1081,12 +1121,12 @@ fn cells_leaf<H: PageHost>(
         }
         out.pad_to(h, sg.off)?;
         match sg.kind {
-            seg::CELLS => cell_segment(h, shape, rw, src, cx, l, pl, &sg, out, &mut c, cut.as_ref())?,
+            seg::CELLS => cell_segment(h, shape, rw, src, cx, l, pl, &sg, out, &mut c, leaf.as_ref())?,
             seg::SEQ => {
                 out.put(h, &pl.seq_base.to_le_bytes())?;
                 out.put(h, &pl.seq_step.to_le_bytes())?;
             }
-            seg::OOL => ool_dir(h, shape, rw, src, cx, l, pl, &sg, out, cut.as_ref())?,
+            seg::OOL => ool_dir(h, shape, rw, src, cx, l, pl, &sg, out, leaf.as_ref())?,
             _ => {}
         }
         Ok(true)
@@ -1108,7 +1148,7 @@ fn cell_segment<H: PageHost>(
     sg: &group::Seg,
     out: &mut Out,
     c: &mut walk::Cur,
-    cut: Option<&walk::Cut>,
+    leaf: Option<&walk::Leaf>,
 ) -> Result<(), Fault> {
     let t = l.ty;
     let k = u64::from(sg.positions);
@@ -1119,9 +1159,9 @@ fn cell_segment<H: PageHost>(
         c.word = 0;
         let mut back = Back::default();
         while c.slot < k {
-            if let Some(cut) = cut {
+            if let Some(leaf) = leaf {
                 if back.walks(c.slot) {
-                    let pc = walk_write(h, rw, cut, walk::Part::Validity, pl, c, k, out)?;
+                    let pc = walk_write(h, rw, leaf, walk::Part::Validity, pl, c, k, out)?;
                     if pc.slow {
                         back.slow(c.slot, pc.read);
                     }
@@ -1142,12 +1182,12 @@ fn cell_segment<H: PageHost>(
     c.slot = 0;
     c.q = seg_q;
     let body = out.pos();
-    let part = cut.and_then(|ct| walk_part(ct, pl));
+    let part = leaf.and_then(|lf| walk_part(lf.kind(), pl));
     let mut back = Back::default();
     while c.slot < k {
-        if let (Some(cut), Some(part)) = (cut, part) {
+        if let (Some(leaf), Some(part)) = (leaf, part) {
             if back.walks(c.slot) {
-                let pc = walk_write(h, rw, cut, part, pl, c, k, out)?;
+                let pc = walk_write(h, rw, leaf, part, pl, c, k, out)?;
                 if pc.slow {
                     back.slow(c.slot, pc.read);
                 }
@@ -1214,9 +1254,9 @@ fn cell_segment<H: PageHost>(
 
 /// What the in-place walk writes of a leaf's cell segment's body, when it reads the leaf's form: a fixed-width
 /// form's cells or a `Bool` form's bits (`Cells`), a Text's or Blob's offsets (`Offsets`).
-fn walk_part(cut: &walk::Cut, pl: &Plan) -> Option<walk::Part> {
+fn walk_part(kind: walk::Kind, pl: &Plan) -> Option<walk::Part> {
     use walk::Kind as K;
-    let ok = match (cut.kind, pl.form) {
+    let ok = match (kind, pl.form) {
         (K::Bool, form::BOOL) => true,
         (K::U(_) | K::I(_) | K::Nat | K::Int, form::U8 | form::U16 | form::U32 | form::U64) => true,
         (K::U(_) | K::I(_) | K::Nat | K::Int, form::I8 | form::I16 | form::I32 | form::I64) => true,
@@ -1234,7 +1274,7 @@ fn walk_part(cut: &walk::Cut, pl: &Plan) -> Option<walk::Part> {
 fn walk_write<H: PageHost>(
     h: &mut H,
     rw: &Rw,
-    cut: &walk::Cut,
+    leaf: &walk::Leaf,
     part: walk::Part,
     pl: &Plan,
     c: &mut walk::Cur,
@@ -1243,7 +1283,7 @@ fn walk_write<H: PageHost>(
 ) -> Result<walk::Piece, Fault> {
     let width = usize::try_from(pl.width).unwrap_or(0);
     let mut st = walk::Stage { buf: &mut out.stage, at: out.staged };
-    let pc = walk::write(&*h, rw, cut, part, pl.form, width, c, k, &mut st);
+    let pc = walk::write(&*h, rw, leaf, part, pl.form, width, c, k, &mut st);
     out.staged = st.at;
     if pc.full {
         out.flush(h)?;
@@ -1263,21 +1303,21 @@ fn ool_dir<H: PageHost>(
     pl: &Plan,
     sg: &group::Seg,
     out: &mut Out,
-    cut: Option<&walk::Cut>,
+    leaf: Option<&walk::Leaf>,
 ) -> Result<(), Fault> {
     let n = rw.n;
     let t = l.ty;
     let ool = |s: &SVal| matches!(place_of(s, t), Place::Medium(_) | Place::Huge);
     // The in-place walk reads a Text or Blob leaf's slots; the general path the others.
-    let cut = cut.filter(|ct| ct.kind == walk::Kind::Bytes && matches!(pl.form, form::UTF8 | form::BINARY));
+    let leaf = leaf.filter(|lf| lf.kind() == walk::Kind::Bytes && matches!(pl.form, form::UTF8 | form::BINARY));
     // The bitmap, every stored slot from the first: the word under construction waits in the cursor until its
     // 64th slot or the last.
     let mut c = walk::Cur { slot: 0, q: 0, word: 0, acc: 0 };
     let mut back = Back::default();
     while c.slot < n {
-        if let Some(cut) = cut {
+        if let Some(leaf) = leaf {
             if back.walks(c.slot) {
-                let pc = walk_write(h, rw, cut, walk::Part::OolBits, pl, &mut c, n, out)?;
+                let pc = walk_write(h, rw, leaf, walk::Part::OolBits, pl, &mut c, n, out)?;
                 if pc.slow {
                     back.slow(c.slot, pc.read);
                 }
@@ -1304,10 +1344,10 @@ fn ool_dir<H: PageHost>(
     out.put(h, &u32::try_from(c.acc).map_err(|_| rt(Corruption::Range, c.acc))?.to_le_bytes())?;
     back = Back::default();
     while c.slot < n {
-        if let Some(cut) = cut {
+        if let Some(leaf) = leaf {
             if back.walks(c.slot) {
                 // The slots whose values lie inline write nothing: the walk passes them.
-                let pc = walk::ool_offsets(&*h, rw, cut, &mut c, n);
+                let pc = walk::ool_offsets(&*h, rw, leaf, &mut c, n);
                 if pc.slow {
                     back.slow(c.slot, pc.read);
                 }
@@ -1350,15 +1390,18 @@ fn values_leaf<H: PageHost>(
     let t = l.ty;
     // The in-place walk copies a Text or Blob leaf's inline values whole, and passes them in the out-of-line
     // area; the general path takes the others.
-    let cut = cut_of(h, shape, rw, cx, l)?.filter(|ct| ct.kind == walk::Kind::Bytes);
+    let leaf = leaf_of(h, shape, src, rw, cx, l)?.filter(|lf| lf.kind() == walk::Kind::Bytes);
+    if let (Some(lf @ walk::Leaf::Image { .. }), Some(m), false) = (leaf.as_ref(), rw.img.as_ref(), ool) {
+        return runs_leaf(h, shape, rw, src, cx, l, out, lf, &m.img);
+    }
     let mut back = Back::default();
     let mut q = 0u64;
     loop {
-        if let Some(cut) = cut.as_ref() {
+        if let Some(leaf) = leaf.as_ref() {
             if back.walks(q) {
                 let mut cur = walk::Cur { slot: 0, q, word: 0, acc: 0 };
                 let mut st = walk::Stage { buf: &mut out.stage, at: out.staged };
-                let pc = walk::run(&*h, rw, cut, &mut cur, &mut st, ool);
+                let pc = walk::run(&*h, rw, leaf, &mut cur, &mut st, ool);
                 out.staged = st.at;
                 q = cur.q;
                 if pc.full {
@@ -1378,17 +1421,7 @@ fn values_leaf<H: PageHost>(
         q = qq;
         let s = value(h, shape, src, l, cx, q)?;
         match (place_of(&s, t), ool) {
-            (Place::Inline(len), false) | (Place::Medium(len), true) => {
-                let mut piece = [0u8; 1_024];
-                let mut at = 0u64;
-                while at < len {
-                    let k = len.wrapping_sub(at).min(1_024);
-                    let p = piece.get_mut(..usize::try_from(k).unwrap_or(0)).unwrap_or(&mut []);
-                    value_bytes(&*h, &s, t, at, p)?;
-                    out.put(h, p)?;
-                    at = at.wrapping_add(k);
-                }
-            }
+            (Place::Inline(len), false) | (Place::Medium(len), true) => put_value(h, out, &s, t, len)?,
             (Place::Huge, true) => {
                 let SVal::Huge { img, owner, .. } = s else { return Err(rt(Corruption::Link, q)) };
                 let i = lv.push(h, tbl, &img)?;
@@ -1400,6 +1433,63 @@ fn values_leaf<H: PageHost>(
         }
         q = q.wrapping_add(1);
     }
+}
+
+/// A compaction's inline values of leaf `l`, which the in-place walk reads (`leaf`): copied by runs of values that lie
+/// together in the image it reads, `from`, straight into the new image; the general path copies the others.
+#[allow(clippy::too_many_arguments)]
+fn runs_leaf<H: PageHost>(
+    h: &mut H,
+    shape: &Shape,
+    rw: &Rw,
+    src: &Source,
+    cx: &mut Cx,
+    l: &LeafInfo,
+    out: &mut Out,
+    leaf: &walk::Leaf,
+    from: &Image,
+) -> Result<(), Fault> {
+    let mut runs = [(0u64, 0u64); RUNS];
+    let mut back = Back::default();
+    let mut q = 0u64;
+    loop {
+        if back.walks(q) {
+            let mut cur = walk::Cur { slot: 0, q, word: 0, acc: 0 };
+            let (pc, k) = walk::spans(&*h, rw, leaf, &mut cur, &mut runs);
+            for &(off, len) in runs.get(..k).unwrap_or(&[]) {
+                out.copy_image(h, from, off, len)?;
+            }
+            q = cur.q;
+            if pc.end {
+                return Ok(());
+            }
+            if pc.slow {
+                back.slow(q, pc.read);
+            }
+            continue;
+        }
+        let Some(qq) = rw.next_live(q) else { return Ok(()) };
+        q = qq;
+        let s = value(h, shape, src, l, cx, q)?;
+        if let Place::Inline(len) = place_of(&s, l.ty) {
+            put_value(h, out, &s, l.ty, len)?;
+        }
+        q = q.wrapping_add(1);
+    }
+}
+
+/// Copies a variable value of `len` bytes into the image, in pieces.
+fn put_value<H: PageHost>(h: &mut H, out: &mut Out, s: &SVal, t: Ty, len: u64) -> Result<(), Fault> {
+    let mut piece = [0u8; 1_024];
+    let mut at = 0u64;
+    while at < len {
+        let k = len.wrapping_sub(at).min(1_024);
+        let p = piece.get_mut(..usize::try_from(k).unwrap_or(0)).unwrap_or(&mut []);
+        value_bytes(&*h, s, t, at, p)?;
+        out.put(h, p)?;
+        at = at.wrapping_add(k);
+    }
+    Ok(())
 }
 
 /// Clears a huge value's old referent.
@@ -1489,6 +1579,7 @@ pub fn seal<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, desc: u64) -> Resul
         ordered: false,
         version: shape.version,
         dir: 0,
+        img: None,
         bits: [0; 64],
     };
     liveness(&*h, &mut rw)?;
@@ -1516,6 +1607,7 @@ pub fn rewrite<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, pg: u64, kind: u
         ordered: false,
         version: shape.version,
         dir: 0,
+        img: None,
         bits: [0; 64],
     };
     {
@@ -1531,6 +1623,7 @@ pub fn rewrite<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, pg: u64, kind: u
             *w = rd_u64(b, page::P_BITMAP.wrapping_add(i.wrapping_mul(8)))?;
         }
     }
+    rw.img = Some(GroupView::open(&*h, pg)?.meta());
     rw.compacted = compacted_form(rw.p, rw.live);
     rw.n = if rw.compacted { rw.live } else { rw.p };
     let new = run(h, tbl, shape, &rw)?;
@@ -1545,7 +1638,7 @@ fn run<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, rw: &Rw) -> Result<u64, 
     let mut ws = Space::begin(h, tbl, work, rw.g, shape.leaves)?;
     ws.zero_step(h, u64::MAX)?;
     let mut cx = Cx { ws, vs: Versions::new(), lay: None, lay_head: RowHead::default(), lay_at: None, src_leaf: None };
-    let src = source(&*h, rw)?;
+    let src = source(rw);
     let leaves = pass1(h, shape, rw, &src, &mut cx)?;
     let lay = layout(h, shape, rw, &mut cx, leaves)?;
     let (img, lv) = write(h, tbl, shape, rw, &src, &mut cx, &lay)?;

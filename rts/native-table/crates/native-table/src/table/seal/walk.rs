@@ -1,16 +1,25 @@
-//! A seal's reads of its group's rows in place. The walk takes the group's stored positions in order, block by
-//! block: the block that holds a position is found once per block (the descriptor's binary search, as
-//! `buffer::locate_in` makes it), and each of its slots is read from the slot array in turn. A row image is read
-//! where it lies, in its buffer block or, for a row stored as a long value, in the long value's page, once its
-//! length is checked to cover the header, the null byte, the cell and the item table entry the leaf reads; the
-//! leaf's cell and item are then read from it. A visitor takes each position: pass 1's accumulators, or pass 2's
-//! cells and runs, held in locals for a walk's positions and written back at its end.
+//! A rewrite's reads of its group's rows in place: a seal's in its buffer blocks (`walk`), a compaction's in the
+//! columns of the group's image (`walk_image`). A visitor takes each stored position in order: pass 1's
+//! accumulators, or pass 2's cells and runs, held in locals for a walk's positions and written back at its end.
 //!
-//! Every position the walk cannot read this way is left to the general value path, which reads it with the
+//! A seal's walk takes the group's stored positions block by block: the block that holds a position is found once
+//! per block (the descriptor's binary search, as `buffer::locate_in` makes it), and each of its slots is read from
+//! the slot array in turn. A row image is read where it lies, in its buffer block or, for a row stored as a long
+//! value, in the long value's page, once its length is checked to cover the header, the null byte, the cell and
+//! the item table entry the leaf reads; the leaf's cell and item are then read from it.
+//!
+//! A compaction's walk reads the leaf's column of the image: a position's slot is the position itself, or its rank
+//! in a compacted image (the rank map's word, read once per 64 positions, and a count of bits); its cell lies in
+//! the cell segment holding the slot, found once per segment; a byte string is taken by its place in the image and
+//! its length, and its bytes are copied by runs of values that lie together (`spans`), straight from the old image
+//! into the new one.
+//!
+//! Every position a walk cannot read this way is left to the general value path, which reads it with the
 //! same checks and faults as before: a slot that is dead or moved; a long row image that is not whole in one
 //! page; a row of another schema version; a row or item that does not lie where its slot and item table say; a
-//! long item; and a big Nat or Int. A walk stops at such a position, the general path reads it, and a later walk
-//! starts after it. So the results are the general path's, value for value.
+//! long item; a big Nat or Int; a value out of line; a cell that breaks the image's layout. A walk stops at such a
+//! position, the general path reads it, and a later walk starts after it. So the results are the general path's,
+//! value for value.
 
 use crate::bytes::uleb_len;
 use crate::consts::{BUFFER_BLOCKS_MAX, LONG_VALUE, PAGE};
@@ -19,7 +28,9 @@ use crate::image::{Image, ImageReader, BELIEVED};
 use crate::mem::{PageHost, Region};
 
 use super::super::buffer::{B_FIRST, B_SLOTS, D_BLOCKS, D_RECORDS, SLOT_LONG};
-use super::super::group::form;
+use super::super::group::{
+    self, form, seg, GroupView, LeafDir, Seg, Tables, GF_COMPACTED, LF_OOL, LF_VALIDITY, RANK_MAP,
+};
 use super::super::layout::{RowHead, Ty};
 use super::super::long;
 use super::{Acc, Rw, A_SEQ_FIRST, A_SEQ_OK, A_SEQ_STEP, A_STORED_NULL};
@@ -368,8 +379,36 @@ pub trait Visit<'a> {
     fn piece(&mut self) -> &mut Piece;
     /// A stored position dead at the snapshot (an image that is not compacted stores it).
     fn dead(&mut self, q: u64) -> Flow;
-    /// A live row, `long` when it is stored as a long value.
-    fn live<R: Bytes<'a>>(&mut self, q: u64, r: R, long: bool) -> Flow;
+    /// A live row of a seal, its leaf at the places of `cut`; `long` when it is stored as a long value.
+    fn live<R: Bytes<'a>>(&mut self, q: u64, r: R, cut: &Cut, long: bool) -> Flow;
+    /// A live row's value, read from the image a compaction rewrites.
+    fn take(&mut self, q: u64, v: V<'a>) -> Flow;
+}
+
+/// What a walk reads a leaf's values from: a seal's rows, at the places of a cut, or the column of leaf `ordinal` in
+/// the image a compaction rewrites (`Rw::img`).
+#[derive(Clone, Copy)]
+pub enum Leaf {
+    Rows(Cut),
+    Image { kind: Kind, ordinal: u64 },
+}
+
+impl Leaf {
+    pub fn kind(&self) -> Kind {
+        match *self {
+            Leaf::Rows(c) => c.kind,
+            Leaf::Image { kind, .. } => kind,
+        }
+    }
+}
+
+/// Walks the leaf's source from q with visitor v: `walk` over a seal's rows, `walk_image` over a compaction's image.
+#[inline(always)]
+fn drive<'a, H: PageHost + ?Sized, V: Visit<'a>>(h: &'a H, rw: &Rw, leaf: &Leaf, q: u64, v: &mut V) -> (u64, End) {
+    match leaf {
+        Leaf::Rows(cut) => walk(h, rw, cut, q, v),
+        Leaf::Image { kind, ordinal } => walk_image(h, rw, *kind, *ordinal, q, v),
+    }
 }
 
 /// Walks the group's stored positions from q with visitor v, block by block, until the visitor stops, a
@@ -378,7 +417,9 @@ pub trait Visit<'a> {
 /// that falls by 8 from one slot to the next. Returns where and why the walk ended; the positions the visitor
 /// took are added to its piece's count.
 #[inline(always)]
-pub fn walk<'a, H: PageHost + ?Sized, V: Visit<'a>>(h: &'a H, rw: &Rw, mut q: u64, v: &mut V) -> (u64, End) {
+pub fn walk<'a, H: PageHost + ?Sized, V: Visit<'a>>(h: &'a H, rw: &Rw, cut: &Cut, mut q: u64, v: &mut V) -> (u64, End) {
+    // The cut's places in locals, read at every position.
+    let cut = &{ *cut };
     let Some(d) = h.get(Region::Block(rw.source)).ok().and_then(|d| <Blk<'a>>::try_from(d).ok()) else {
         return (q, End::Slow);
     };
@@ -444,9 +485,9 @@ pub fn walk<'a, H: PageHost + ?Sized, V: Visit<'a>>(h: &'a H, rw: &Rw, mut q: u6
                     // Flags at byte 4: a row stored as a long value is read from its page; dead and moved
                     // slots, by the general path.
                     match (e >> 32) & 0xFF {
-                        0 if off.wrapping_add(len) <= 4_096 => v.live(q, InBlock { b, off, len }, false),
+                        0 if off.wrapping_add(len) <= 4_096 => v.live(q, InBlock { b, off, len }, cut, false),
                         x if x == u64::from(SLOT_LONG) => match long_row(h, b, off) {
-                            Some(s) => v.live(q, InPage { s }, true),
+                            Some(s) => v.live(q, InPage { s }, cut, true),
                             None => Flow::Slow,
                         },
                         _ => Flow::Slow,
@@ -568,6 +609,223 @@ fn rd16(b: Blk<'_>, at: u64) -> u64 {
     let lo = b.get(i).copied().unwrap_or(0);
     let hi = b.get(i | 1).copied().unwrap_or(0);
     u64::from(u16::from_le_bytes([lo, hi]))
+}
+
+// ---------------------------------------------------------------- the walk over a compaction's image
+
+/// A leaf's column in the image of the group a compaction rewrites (`Column::of`): the leaf's directory entry, a
+/// `Seq` form's base and step, and a variable form's run of inline values and out-of-line directory.
+pub struct Column {
+    ld: LeafDir,
+    seq: (u64, u64),
+    run: Seg,
+    ool: Seg,
+}
+
+impl Column {
+    /// Leaf `o`'s column in the image `gv` views, for a leaf of kind `kind`: `None` when its form is not one the
+    /// walk reads for the kind, or a part of it does not read as the walk needs (the general path then reads it,
+    /// with its checks). A leaf added after the image was packed has no cells: every value is null.
+    pub fn of<H: PageHost + ?Sized>(gv: &GroupView<'_, H>, o: u64, kind: Kind) -> Option<Column> {
+        let ld = gv.leaf(o).ok()?;
+        let width = u64::from(ld.width);
+        let reads = match (kind, ld.form) {
+            (_, form::UNIT) => ld.flags & LF_VALIDITY == 0,
+            (Kind::Bool, form::BOOL) | (Kind::Bytes, form::UTF8 | form::BINARY) => true,
+            (Kind::U(_) | Kind::Nat, form::U8 | form::U16 | form::U32 | form::U64)
+            | (Kind::I(_) | Kind::Int, form::I8 | form::I16 | form::I32 | form::I64)
+            | (Kind::Char, form::U32)
+            | (Kind::F32, form::F32)
+            | (Kind::F64, form::F64) => width == group::cell_width(ld.form, 0),
+            (Kind::U(_) | Kind::Nat | Kind::I(_) | Kind::Int, form::SEQ) => true,
+            (Kind::Principal, form::FIXED) => width == 30,
+            _ => false,
+        };
+        if !reads {
+            return None;
+        }
+        let tail = |k: u8| gv.tail_seg::<false>(&Tables::default(), &ld, k).ok();
+        let seq = if ld.form == form::SEQ {
+            let b = gv.reader().bytes(tail(seg::SEQ)?.off, 16).ok()?;
+            (le(b, 0, 8)?, le(b, 8, 8)?)
+        } else {
+            (0, 0)
+        };
+        let run = if group::variable(ld.form) { tail(seg::RUN)? } else { Seg::default() };
+        let ool = if ld.flags & LF_OOL != 0 { tail(seg::OOL)? } else { Seg::default() };
+        Some(Column { ld, seq, run, ool })
+    }
+}
+
+/// The w ≤ 8 bytes at `at` of b, little-endian; `None` past b's end.
+#[inline(always)]
+fn le(b: &[u8], at: u64, w: u64) -> Option<u64> {
+    let at = usize::try_from(at).ok()?;
+    Some(match w {
+        8 => u64::from_le_bytes(*b.get(at..)?.first_chunk::<8>()?),
+        4 => u64::from(u32::from_le_bytes(*b.get(at..)?.first_chunk::<4>()?)),
+        2 => u64::from(u16::from_le_bytes(*b.get(at..)?.first_chunk::<2>()?)),
+        1 => u64::from(*b.get(at)?),
+        _ => return None,
+    })
+}
+
+/// The part of a column a compaction's walk has in hand: the cell segment holding the last slot read (its bytes,
+/// first slot, slots and the offset of its cells past its validity words).
+struct InImage<'a> {
+    cells: &'a [u8],
+    first: u64,
+    n: u64,
+    body: u64,
+}
+
+impl<'a> InImage<'a> {
+    /// The value at slot s of position q of column `col`, read where it lies; `None` when the general path reads it.
+    #[inline(always)]
+    fn value<H: PageHost + ?Sized>(
+        &mut self,
+        gv: &GroupView<'a, H>,
+        col: &Column,
+        ool: &[u8],
+        s: u64,
+        q: u64,
+    ) -> Option<V<'a>> {
+        let ld = &col.ld;
+        match ld.form {
+            // base + step · q, as the seal checked it: a `Seq` form holds no null.
+            form::SEQ => return Some(V::Bits(col.seq.0.wrapping_add(col.seq.1.wrapping_mul(q)))),
+            form::UNIT => return Some(V::Null),
+            _ => {}
+        }
+        let validity = ld.flags & LF_VALIDITY != 0;
+        let mut i = s.wrapping_sub(self.first);
+        if i >= self.n {
+            let (sg, j) = gv.cell_seg::<false>(&Tables::default(), ld, s).ok()?;
+            self.cells = gv.reader().bytes(sg.off, u64::from(sg.bytes)).ok()?;
+            self.first = u64::from(sg.first);
+            self.n = u64::from(sg.positions);
+            self.body = if validity { self.n.div_ceil(64).wrapping_mul(8) } else { 0 };
+            i = j;
+        }
+        let b = self.cells;
+        if validity && le(b, (i / 64).wrapping_mul(8), 8)? >> (i % 64) & 1 == 0 {
+            return Some(V::Null);
+        }
+        let width = u64::from(ld.width);
+        let at = self.body.wrapping_add(i.wrapping_mul(width));
+        Some(match ld.form {
+            form::BOOL => V::Bool(le(b, self.body.wrapping_add((i / 64).wrapping_mul(8)), 8)? >> (i % 64) & 1 != 0),
+            form::I8 | form::I16 | form::I32 | form::I64 => {
+                let sh = 64u32.wrapping_sub(u32::try_from(width).ok()?.wrapping_mul(8)) & 63;
+                V::Bits((((le(b, at, width)? << sh) as i64) >> sh) as u64)
+            }
+            form::FIXED => {
+                // A Principal's cell when it is canonical, as `Bytes::principal` takes it.
+                let c = b.get(usize::try_from(at).ok()?..)?.get(..30)?;
+                let n = usize::from(*c.get(29)?);
+                if n > 29 || c.get(n..29)?.iter().any(|&x| x != 0) {
+                    return None;
+                }
+                V::Bytes(c)
+            }
+            form::UTF8 | form::BINARY => {
+                // A value out of line is the general path's.
+                if !ool.is_empty() && le(ool, (s / 64).wrapping_mul(8), 8)? >> (s % 64) & 1 != 0 {
+                    return None;
+                }
+                let o = self.body.wrapping_add(i.wrapping_mul(4));
+                let (a, e) = (le(b, o, 4)?, le(b, o.wrapping_add(4), 4)?);
+                if e < a || e > u64::from(col.run.bytes) {
+                    return None;
+                }
+                V::Span { off: col.run.off.wrapping_add(a), len: e.wrapping_sub(a) }
+            }
+            // The unsigned forms, and the floats' bits.
+            _ => V::Bits(le(b, at, width)?),
+        })
+    }
+}
+
+/// Walks a compaction's stored positions from q with visitor v, as `walk` walks a seal's, each live position's
+/// value read from the column of leaf `o` of kind `kind` in the group's image. Returns where and why the walk ended;
+/// the positions the visitor took are added to its piece's count. In a build with debug assertions it is a function
+/// of its own: inlined into the sixteen kinds' pass-1 scans, which `scan` holds in one function, it would make that
+/// function more complex than the Internet Computer accepts.
+#[cfg_attr(debug_assertions, inline(never))]
+fn walk_image<'a, H: PageHost + ?Sized, V: Visit<'a>>(
+    h: &'a H,
+    rw: &Rw,
+    kind: Kind,
+    o: u64,
+    mut q: u64,
+    v: &mut V,
+) -> (u64, End) {
+    let Some(meta) = rw.img.as_ref() else { return (q, End::Slow) };
+    let gv = GroupView::from_meta(h, meta);
+    let Some(col) = Column::of(&gv, o, kind) else { return (q, End::Slow) };
+    let col = &col;
+    let r = gv.reader();
+    // A compacted image's rank map: the positions it keeps, a bit each, then each word's rank, a u16.
+    let compacted = gv.flags & GF_COMPACTED != 0;
+    let rank = if compacted { r.bytes(gv.rank_at, RANK_MAP).ok() } else { Some(&[][..]) };
+    let ool =
+        if col.ld.flags & LF_OOL != 0 { r.bytes(col.ool.off, u64::from(col.ool.bytes)).ok() } else { Some(&[][..]) };
+    let (Some(rank), Some(ool)) = (rank, ool) else { return (q, End::Slow) };
+    let mut src = InImage { cells: &[], first: 0, n: 0, body: 0 };
+    let p = rw.p;
+    let mut taken = 0u64;
+    let r = 'walk: loop {
+        if q >= p {
+            break (q, End::Last);
+        }
+        let w = q / 64;
+        let Some(&word) = usize::try_from(w).ok().and_then(|i| rw.bits.get(i)) else { break (q, End::Slow) };
+        let wend = w.wrapping_add(1).wrapping_mul(64).min(p);
+        // The slots of the word's positions: those the image keeps, from the word's rank.
+        let (kept, base) = if compacted {
+            match (le(rank, w.wrapping_mul(8), 8), le(rank, 512u64.wrapping_add(w.wrapping_mul(2)), 2)) {
+                (Some(k), Some(b)) => (k, b),
+                _ => break (q, End::Slow),
+            }
+        } else {
+            (u64::MAX, w.wrapping_mul(64))
+        };
+        while q < wend {
+            let bit = 1u64 << (q % 64);
+            let f = if word & bit == 0 {
+                if rw.compacted {
+                    // Not stored: on to the next live position, in this word or a later one.
+                    let rest = word & (u64::MAX << (q % 64));
+                    q = if rest != 0 {
+                        w.wrapping_mul(64).wrapping_add(u64::from(rest.trailing_zeros())).min(wend)
+                    } else {
+                        wend
+                    };
+                    continue;
+                }
+                v.dead(q)
+            } else if kept & bit == 0 {
+                Flow::Slow
+            } else {
+                let s = base.wrapping_add(u64::from((kept & bit.wrapping_sub(1)).count_ones()));
+                match src.value(&gv, col, ool, s, q) {
+                    Some(x) => v.take(q, x),
+                    None => Flow::Slow,
+                }
+            };
+            match f {
+                Flow::Next => {
+                    q = q.wrapping_add(1);
+                    taken = taken.wrapping_add(1);
+                }
+                Flow::Stop => break 'walk (q, End::Stop),
+                Flow::Slow => break 'walk (q, End::Slow),
+            }
+        }
+    };
+    let pc = v.piece();
+    pc.read = pc.read.wrapping_add(taken);
+    r
 }
 
 /// How a walk ended.
@@ -733,7 +991,6 @@ fn sleb_len(x: i64) -> u64 {
 
 /// Pass 1's visitor: one leaf's accumulators in locals, for a leaf of kind code `K`.
 struct Scan<const K: u8> {
-    cut: Cut,
     pc: Piece,
     n: Range,
     seq: Seq,
@@ -741,6 +998,56 @@ struct Scan<const K: u8> {
     sizes1: u64,
     medium: u64,
     medium_bytes: u64,
+}
+
+impl<const K: u8> Scan<K> {
+    /// A live row's null.
+    #[inline(always)]
+    fn null(&mut self) -> Flow {
+        self.n.stored_null = true;
+        self.seq.ok = false;
+        Flow::Next
+    }
+
+    /// A number of at most 64 bits, as the leaf's kind holds it: unsigned for `U` and `Nat`, sign-extended for `I`
+    /// and `Int`.
+    #[inline(always)]
+    fn number(&mut self, q: u64, x: u64) {
+        let y = x as i64;
+        let v = match kind_of(K) {
+            Kind::U(_) => {
+                self.n.unsigned(x);
+                i128::from(x)
+            }
+            Kind::I(_) => {
+                self.n.signed(y);
+                i128::from(y)
+            }
+            Kind::Nat => {
+                self.n.unsigned(x);
+                self.sizes1 = self.sizes1.wrapping_add(uleb_len(x));
+                i128::from(x)
+            }
+            Kind::Int => {
+                self.n.signed(y);
+                self.sizes1 = self.sizes1.wrapping_add(sleb_len(y));
+                i128::from(y)
+            }
+            _ => return,
+        };
+        self.seq.add(q, v);
+    }
+
+    /// A byte string of `len` bytes.
+    #[inline(always)]
+    fn bytes(&mut self, len: u64) {
+        if len > LONG_VALUE {
+            self.medium = self.medium.wrapping_add(1);
+            self.medium_bytes = self.medium_bytes.wrapping_add(len);
+        } else {
+            self.sizes0 = self.sizes0.wrapping_add(len);
+        }
+    }
 }
 
 impl<'a, const K: u8> Visit<'a> for Scan<K> {
@@ -756,67 +1063,55 @@ impl<'a, const K: u8> Visit<'a> for Scan<K> {
     }
 
     #[inline(always)]
-    fn live<R: Bytes<'a>>(&mut self, q: u64, r: R, _long: bool) -> Flow {
-        let cut = &self.cut;
+    fn live<R: Bytes<'a>>(&mut self, q: u64, r: R, cut: &Cut, _long: bool) -> Flow {
         if r.null(cut) {
-            self.n.stored_null = true;
-            self.seq.ok = false;
-            return Flow::Next;
+            return self.null();
         }
-        match kind_of(K) {
-            Kind::U(wd) => {
-                let x = r.le(cut.cell, usize::from(wd));
-                self.n.unsigned(x);
-                self.seq.add(q, i128::from(x));
-            }
+        let x = match kind_of(K) {
+            Kind::U(wd) => r.le(cut.cell, usize::from(wd)),
             Kind::I(wd) => {
                 let sh = sh_of(wd);
-                let x = ((r.le(cut.cell, usize::from(wd)) << sh) as i64) >> sh;
-                self.n.signed(x);
-                self.seq.add(q, i128::from(x));
+                (((r.le(cut.cell, usize::from(wd)) << sh) as i64) >> sh) as u64
             }
             Kind::Nat | Kind::Int => {
-                let signed = K == K_INT;
-                let Some(x) = r.small(cut, signed) else { return Flow::Slow };
-                // Values of at most 64 bits: the cast keeps them whole.
+                let Some(x) = r.small(cut, K == K_INT) else { return Flow::Slow };
+                // Values of at most 64 bits: the cast keeps their bits.
                 #[allow(clippy::cast_possible_truncation)]
-                if signed {
-                    let y = x as i64;
-                    self.n.signed(y);
-                    self.sizes1 = self.sizes1.wrapping_add(sleb_len(y));
-                } else {
-                    let y = x as u64;
-                    self.n.unsigned(y);
-                    self.sizes1 = self.sizes1.wrapping_add(uleb_len(y));
-                }
-                self.seq.add(q, x);
+                let x = x as u64;
+                x
             }
             Kind::Bytes => {
                 let Some((_, nb)) = r.item_at(cut) else { return Flow::Slow };
-                let len = nb as u64;
-                if len > LONG_VALUE {
-                    self.medium = self.medium.wrapping_add(1);
-                    self.medium_bytes = self.medium_bytes.wrapping_add(len);
-                } else {
-                    self.sizes0 = self.sizes0.wrapping_add(len);
-                }
+                self.bytes(nb as u64);
+                return Flow::Next;
             }
-            Kind::Bool | Kind::Char | Kind::F32 | Kind::F64 | Kind::Principal => {}
+            Kind::Bool | Kind::Char | Kind::F32 | Kind::F64 | Kind::Principal => return Flow::Next,
+        };
+        self.number(q, x);
+        Flow::Next
+    }
+
+    #[inline(always)]
+    fn take(&mut self, q: u64, v: V<'a>) -> Flow {
+        match v {
+            V::Null => return self.null(),
+            V::Bits(x) => self.number(q, x),
+            V::Bytes(_) | V::Span { .. } if K == K_BYTES => self.bytes(v.len().unwrap_or(0)),
+            V::Bytes(_) | V::Span { .. } | V::Bool(_) => {}
         }
         Flow::Next
     }
 }
 
-/// Pass 1 over leaf `cut` from position q: each stored position's value read in place and fed to the leaf's
+/// Pass 1 over `leaf` from position q: each stored position's value read in place and fed to the leaf's
 /// accumulators, until no stored position is left or a position the general path must read (the walk stops
 /// at it). Returns how the walk ended and its position.
-pub fn scan<H: PageHost + ?Sized>(h: &H, rw: &Rw, cut: &Cut, acc: &mut Acc, q: u64) -> (Piece, u64) {
-    by_code!(cut.kind.code(), scan_k, [], (h, rw, cut, acc, q))
+pub fn scan<H: PageHost + ?Sized>(h: &H, rw: &Rw, leaf: &Leaf, acc: &mut Acc, q: u64) -> (Piece, u64) {
+    by_code!(leaf.kind().code(), scan_k, [], (h, rw, leaf, acc, q))
 }
 
-fn scan_k<H: PageHost + ?Sized, const K: u8>(h: &H, rw: &Rw, cut: &Cut, acc: &mut Acc, q: u64) -> (Piece, u64) {
+fn scan_k<H: PageHost + ?Sized, const K: u8>(h: &H, rw: &Rw, leaf: &Leaf, acc: &mut Acc, q: u64) -> (Piece, u64) {
     let mut v = Scan::<K> {
-        cut: *cut,
         pc: Piece::default(),
         n: Range::load(acc),
         seq: Seq::load(acc),
@@ -825,7 +1120,7 @@ fn scan_k<H: PageHost + ?Sized, const K: u8>(h: &H, rw: &Rw, cut: &Cut, acc: &mu
         medium: 0,
         medium_bytes: 0,
     };
-    let (q, end) = walk(h, rw, q, &mut v);
+    let (q, end) = drive(h, rw, leaf, q, &mut v);
     let Scan { mut pc, n, seq, sizes0, sizes1, medium, medium_bytes, .. } = v;
     pc.slow = end == End::Slow;
     pc.end = end == End::Last;
@@ -841,14 +1136,27 @@ fn scan_k<H: PageHost + ?Sized, const K: u8>(h: &H, rw: &Rw, cut: &Cut, acc: &mu
 
 // ---------------------------------------------------------------- pass 2
 
-/// A value as pass 2 writes it: null; a number's or a float's bits (its row cell, sign-extended); a Bool; a
-/// byte string's inline item.
+/// A value as the visitors take it: null; a number's or a float's bits (its cell, sign-extended); a Bool; a byte
+/// string's bytes, or its place in the image a compaction reads (its image offset and length).
 #[derive(Clone, Copy)]
-enum V<'a> {
+pub enum V<'a> {
     Null,
     Bits(u64),
     Bool(bool),
     Bytes(&'a [u8]),
+    Span { off: u64, len: u64 },
+}
+
+impl V<'_> {
+    /// A byte string's length.
+    #[inline(always)]
+    fn len(&self) -> Option<u64> {
+        match *self {
+            V::Bytes(b) => Some(b.len() as u64),
+            V::Span { len, .. } => Some(len),
+            _ => None,
+        }
+    }
 }
 
 /// The value at a live row of a leaf of kind code `K`, read in place; `None` when the general path reads it.
@@ -1004,7 +1312,6 @@ const P_OOLBITS: u8 = 3;
 /// Pass 2's visitor writing part `P` of a segment's slots up to k − 1 into the stage, for a leaf of kind code
 /// `K`.
 struct Write<'b, const K: u8, const P: u8> {
-    cut: Cut,
     form: u8,
     width: usize,
     k: u64,
@@ -1036,10 +1343,7 @@ impl<const K: u8, const P: u8> Write<'_, K, P> {
         match P {
             P_VALIDITY => return self.bit(!matches!(v, V::Null)),
             P_OOLBITS => {
-                let ool = match v {
-                    V::Bytes(b) => b.len() as u64 > LONG_VALUE,
-                    _ => false,
-                };
+                let ool = v.len().is_some_and(|n| n > LONG_VALUE);
                 self.cur.word |= u64::from(ool) << (i % 64);
                 if last {
                     self.st.put8(self.cur.word);
@@ -1049,10 +1353,8 @@ impl<const K: u8, const P: u8> Write<'_, K, P> {
             P_OFFSETS => {
                 let Ok(o) = u32::try_from(self.cur.acc) else { return Flow::Slow };
                 let mut next = self.cur.acc;
-                if let V::Bytes(b) = v {
-                    if b.len() as u64 <= LONG_VALUE {
-                        next = next.wrapping_add(b.len() as u64);
-                    }
+                if let Some(n) = v.len().filter(|&n| n <= LONG_VALUE) {
+                    next = next.wrapping_add(n);
                 }
                 let end = if i.wrapping_add(1) == k {
                     let Ok(e) = u32::try_from(next) else { return Flow::Slow };
@@ -1123,15 +1425,23 @@ impl<'a, const K: u8, const P: u8> Visit<'a> for Write<'_, K, P> {
     }
 
     #[inline(always)]
-    fn live<R: Bytes<'a>>(&mut self, _q: u64, r: R, _long: bool) -> Flow {
+    fn live<R: Bytes<'a>>(&mut self, _q: u64, r: R, cut: &Cut, _long: bool) -> Flow {
         if self.stop() {
             return Flow::Stop;
         }
         if P == P_VALIDITY {
-            let Some(p) = present::<R, K>(&r, &self.cut) else { return Flow::Slow };
+            let Some(p) = present::<R, K>(&r, cut) else { return Flow::Slow };
             return self.bit(p);
         }
-        let Some(v) = value::<R, K>(&r, &self.cut) else { return Flow::Slow };
+        let Some(v) = value::<R, K>(&r, cut) else { return Flow::Slow };
+        self.put(v)
+    }
+
+    #[inline(always)]
+    fn take(&mut self, _q: u64, v: V<'a>) -> Flow {
+        if self.stop() {
+            return Flow::Stop;
+        }
         self.put(v)
     }
 }
@@ -1139,7 +1449,7 @@ impl<'a, const K: u8, const P: u8> Visit<'a> for Write<'_, K, P> {
 /// Pass 2 over a segment's slots `cur.slot` to k − 1: what `part` writes for each, into the stage, until the
 /// stage lacks room for one more slot or a position the general path must read.
 ///
-/// The visitor is compiled per part and per way the leaf's value lies in its row: a validity part reads only
+/// The visitor is compiled per part and per way the leaf's value lies in its source: a validity part reads only
 /// whether a value is present (with the checks of a Nat's, an Int's or a byte string's), a cell part its
 /// kind's cell (a `Char` or `F32` as a 4-byte unsigned cell, an `F64` as an 8-byte one), an offsets or
 /// out-of-line part a byte string. Any other pairing ends the walk at once, for the general path.
@@ -1147,7 +1457,7 @@ impl<'a, const K: u8, const P: u8> Visit<'a> for Write<'_, K, P> {
 pub fn write<H: PageHost + ?Sized>(
     h: &H,
     rw: &Rw,
-    cut: &Cut,
+    leaf: &Leaf,
     part: Part,
     f: u8,
     width: usize,
@@ -1155,17 +1465,18 @@ pub fn write<H: PageHost + ?Sized>(
     k: u64,
     st: &mut Stage<'_>,
 ) -> Piece {
-    let bytes = cut.kind == Kind::Bytes;
-    let a = (h, rw, cut, f, width, cur, k, st);
+    let kind = leaf.kind();
+    let bytes = kind == Kind::Bytes;
+    let a = (h, rw, leaf, f, width, cur, k, st);
     match part {
-        Part::Validity => match cut.kind {
+        Part::Validity => match kind {
             Kind::Nat => write_k::<_, K_NAT, P_VALIDITY>(a),
             Kind::Int => write_k::<_, K_INT, P_VALIDITY>(a),
             Kind::Bytes => write_k::<_, K_BYTES, P_VALIDITY>(a),
             _ => write_k::<_, K_BOOL, P_VALIDITY>(a),
         },
         Part::Cells if !bytes => {
-            let c = match cut.kind.code() {
+            let c = match kind.code() {
                 K_CHAR | K_F32 => K_U4,
                 K_F64 => K_U8,
                 c => c,
@@ -1192,12 +1503,11 @@ pub fn write<H: PageHost + ?Sized>(
 }
 
 /// The arguments of `write` past its part.
-type WriteArgs<'x, 'b, H> = (&'x H, &'x Rw, &'x Cut, u8, usize, &'x mut Cur, u64, &'x mut Stage<'b>);
+type WriteArgs<'x, 'b, H> = (&'x H, &'x Rw, &'x Leaf, u8, usize, &'x mut Cur, u64, &'x mut Stage<'b>);
 
 fn write_k<H: PageHost + ?Sized, const K: u8, const P: u8>(a: WriteArgs<'_, '_, H>) -> Piece {
-    let (h, rw, cut, f, width, cur, k, st) = a;
+    let (h, rw, leaf, f, width, cur, k, st) = a;
     let mut v = Write::<K, P> {
-        cut: *cut,
         form: f,
         width,
         k,
@@ -1205,7 +1515,7 @@ fn write_k<H: PageHost + ?Sized, const K: u8, const P: u8>(a: WriteArgs<'_, '_, 
         st: Stage { buf: &mut *st.buf, at: st.at },
         pc: Piece::default(),
     };
-    let (q, end) = walk(h, rw, cur.q, &mut v);
+    let (q, end) = drive(h, rw, leaf, cur.q, &mut v);
     let mut pc = v.pc;
     // A segment's slot past the stored positions is the general path's fault to report.
     pc.slow = end == End::Slow || (end == End::Last && v.cur.slot < k);
@@ -1226,7 +1536,6 @@ enum Pass {
 
 /// A visitor that passes positions, counting slots for `Pass::OolOffsets`.
 struct Skip {
-    cut: Cut,
     pass: Pass,
     k: u64,
     slot: u64,
@@ -1249,27 +1558,44 @@ impl<'a> Visit<'a> for Skip {
     }
 
     #[inline(always)]
-    fn live<R: Bytes<'a>>(&mut self, _q: u64, r: R, _long: bool) -> Flow {
+    fn live<R: Bytes<'a>>(&mut self, _q: u64, r: R, cut: &Cut, _long: bool) -> Flow {
         if self.pass == Pass::OolOffsets && self.slot >= self.k {
             return Flow::Stop;
         }
-        match value::<R, K_BYTES>(&r, &self.cut) {
-            Some(V::Bytes(b)) if b.len() as u64 > LONG_VALUE => return Flow::Slow,
-            Some(_) => {}
-            None => return Flow::Slow,
+        match value::<R, K_BYTES>(&r, cut) {
+            Some(v) => self.inline(v),
+            None => Flow::Slow,
+        }
+    }
+
+    #[inline(always)]
+    fn take(&mut self, _q: u64, v: V<'a>) -> Flow {
+        if self.pass == Pass::OolOffsets && self.slot >= self.k {
+            return Flow::Stop;
+        }
+        self.inline(v)
+    }
+}
+
+impl Skip {
+    /// Passes an inline value; a value out of line is the general path's.
+    #[inline(always)]
+    fn inline(&mut self, v: V<'_>) -> Flow {
+        if v.len().is_some_and(|n| n > LONG_VALUE) {
+            return Flow::Slow;
         }
         self.slot = self.slot.wrapping_add(1);
         Flow::Next
     }
 }
 
-fn skip<H: PageHost + ?Sized>(h: &H, rw: &Rw, cut: &Cut, pass: Pass, cur: &mut Cur, k: u64) -> Piece {
+fn skip<H: PageHost + ?Sized>(h: &H, rw: &Rw, leaf: &Leaf, pass: Pass, cur: &mut Cur, k: u64) -> Piece {
     // The callers pass byte string leaves only; any other is the general path's.
-    if cut.kind != Kind::Bytes {
+    if leaf.kind() != Kind::Bytes {
         return Piece { slow: true, ..Piece::default() };
     }
-    let mut v = Skip { cut: *cut, pass, k, slot: cur.slot, pc: Piece::default() };
-    let (q, end) = walk(h, rw, cur.q, &mut v);
+    let mut v = Skip { pass, k, slot: cur.slot, pc: Piece::default() };
+    let (q, end) = drive(h, rw, leaf, cur.q, &mut v);
     let mut pc = v.pc;
     pc.slow = end == End::Slow || (pass == Pass::OolOffsets && end == End::Last && v.slot < k);
     pc.end = end == End::Last;
@@ -1280,13 +1606,12 @@ fn skip<H: PageHost + ?Sized>(h: &H, rw: &Rw, cut: &Cut, pass: Pass, cur: &mut C
 
 /// The out-of-line directory's offsets: the slots whose values lie inline write nothing; a slot out of line
 /// stops the walk (the general path writes its offset).
-pub fn ool_offsets<H: PageHost + ?Sized>(h: &H, rw: &Rw, cut: &Cut, cur: &mut Cur, n: u64) -> Piece {
-    skip(h, rw, cut, Pass::OolOffsets, cur, n)
+pub fn ool_offsets<H: PageHost + ?Sized>(h: &H, rw: &Rw, leaf: &Leaf, cur: &mut Cur, n: u64) -> Piece {
+    skip(h, rw, leaf, Pass::OolOffsets, cur, n)
 }
 
 /// Pass 2's visitor copying a leaf's inline values into its run in the inline data region.
 struct Run<'b> {
-    cut: Cut,
     st: Stage<'b>,
     pc: Piece,
 }
@@ -1303,16 +1628,24 @@ impl<'a> Visit<'a> for Run<'_> {
     }
 
     #[inline(always)]
-    fn live<R: Bytes<'a>>(&mut self, _q: u64, r: R, _long: bool) -> Flow {
-        let Some(v) = value::<R, K_BYTES>(&r, &self.cut) else { return Flow::Slow };
-        if let V::Bytes(b) = v {
-            if b.len() as u64 <= LONG_VALUE {
+    fn live<R: Bytes<'a>>(&mut self, q: u64, r: R, cut: &Cut, _long: bool) -> Flow {
+        let Some(v) = value::<R, K_BYTES>(&r, cut) else { return Flow::Slow };
+        self.take(q, v)
+    }
+
+    #[inline(always)]
+    fn take(&mut self, _q: u64, v: V<'a>) -> Flow {
+        match v {
+            V::Bytes(b) if b.len() as u64 <= LONG_VALUE => {
                 if b.len() > self.st.room() {
                     self.pc.full = true;
                     return Flow::Stop;
                 }
                 self.st.put(b);
             }
+            // A value whose bytes are not lent (a compaction's values are copied by `spans`).
+            V::Span { .. } => return Flow::Slow,
+            _ => {}
         }
         Flow::Next
     }
@@ -1322,17 +1655,18 @@ impl<'a> Visit<'a> for Run<'_> {
 /// stored live value of at most `LONG_VALUE` bytes is copied whole into the stage, or passed in the out-of-line
 /// area; a value out of line stops the out-of-line walk (the general path copies it). The walk ends when the
 /// stage lacks room for the next value, at a position the general path must read, or after the last stored
-/// position (`end`).
-pub fn run<H: PageHost + ?Sized>(h: &H, rw: &Rw, cut: &Cut, cur: &mut Cur, st: &mut Stage<'_>, ool: bool) -> Piece {
+/// position (`end`). A compaction's inline values are copied by runs (`spans`).
+pub fn run<H: PageHost + ?Sized>(h: &H, rw: &Rw, leaf: &Leaf, cur: &mut Cur, st: &mut Stage<'_>, ool: bool) -> Piece {
     if ool {
-        return skip(h, rw, cut, Pass::OolArea, cur, 0);
+        return skip(h, rw, leaf, Pass::OolArea, cur, 0);
     }
     // The callers pass byte string leaves only; any other is the general path's.
+    let Leaf::Rows(cut) = leaf else { return Piece { slow: true, ..Piece::default() } };
     if cut.kind != Kind::Bytes {
         return Piece { slow: true, ..Piece::default() };
     }
-    let mut v = Run { cut: *cut, st: Stage { buf: &mut *st.buf, at: st.at }, pc: Piece::default() };
-    let (q, end) = walk(h, rw, cur.q, &mut v);
+    let mut v = Run { st: Stage { buf: &mut *st.buf, at: st.at }, pc: Piece::default() };
+    let (q, end) = walk(h, rw, cut, cur.q, &mut v);
     let mut pc = v.pc;
     pc.slow = end == End::Slow;
     pc.end = end == End::Last;
@@ -1340,4 +1674,79 @@ pub fn run<H: PageHost + ?Sized>(h: &H, rw: &Rw, cut: &Cut, cur: &mut Cur, st: &
     cur.q = q;
     st.at = at;
     pc
+}
+
+/// Pass 2's visitor finding a compaction's inline values in its source image: runs of values that lie together, each
+/// (image offset, length), in order.
+struct Spans<'s> {
+    out: &'s mut [(u64, u64)],
+    k: usize,
+    pc: Piece,
+}
+
+impl<'a> Visit<'a> for Spans<'_> {
+    #[inline(always)]
+    fn piece(&mut self) -> &mut Piece {
+        &mut self.pc
+    }
+
+    #[inline(always)]
+    fn dead(&mut self, _q: u64) -> Flow {
+        Flow::Next
+    }
+
+    /// A seal's rows are copied by `run`.
+    #[inline(always)]
+    fn live<R: Bytes<'a>>(&mut self, _q: u64, _r: R, _cut: &Cut, _long: bool) -> Flow {
+        Flow::Slow
+    }
+
+    #[inline(always)]
+    fn take(&mut self, _q: u64, v: V<'a>) -> Flow {
+        let (off, len) = match v {
+            V::Span { off, len } => (off, len),
+            V::Null => return Flow::Next,
+            _ => return Flow::Slow,
+        };
+        // A value out of line, or of no bytes, writes nothing inline.
+        if len > LONG_VALUE || len == 0 {
+            return Flow::Next;
+        }
+        if let Some(last) = self.k.checked_sub(1).and_then(|i| self.out.get_mut(i)) {
+            if last.0.wrapping_add(last.1) == off {
+                last.1 = last.1.wrapping_add(len);
+                return Flow::Next;
+            }
+        }
+        let Some(next) = self.out.get_mut(self.k) else {
+            self.pc.full = true;
+            return Flow::Stop;
+        };
+        *next = (off, len);
+        self.k = self.k.wrapping_add(1);
+        Flow::Next
+    }
+}
+
+/// A compaction's inline values of byte-string leaf `leaf` from position `cur.q`, as runs of values that lie together
+/// in its source image: up to `out.len()` runs (image offset, length), in order, for the caller to copy. Returns the
+/// runs found; the walk ends when `out` is full, at a position the general path must read, or after the last stored
+/// position (`end`).
+pub fn spans<H: PageHost + ?Sized>(
+    h: &H,
+    rw: &Rw,
+    leaf: &Leaf,
+    cur: &mut Cur,
+    out: &mut [(u64, u64)],
+) -> (Piece, usize) {
+    if !matches!(leaf, Leaf::Image { kind: Kind::Bytes, .. }) {
+        return (Piece { slow: true, ..Piece::default() }, 0);
+    }
+    let mut v = Spans { out, k: 0, pc: Piece::default() };
+    let (q, end) = drive(h, rw, leaf, cur.q, &mut v);
+    let mut pc = v.pc;
+    pc.slow = end == End::Slow;
+    pc.end = end == End::Last;
+    cur.q = q;
+    (pc, v.k)
 }

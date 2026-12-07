@@ -478,7 +478,7 @@ impl<'h, H: PageHost + ?Sized> GroupView<'h, H> {
     }
 
     /// The leaf's segment of `kind` after its cells (`Seq` part, directory or run), from `t` as `seg_in` reads.
-    fn tail_seg<const T: bool>(&self, t: &Tables<'h>, ld: &LeafDir, kind: u8) -> Result<Seg, Fault> {
+    pub(crate) fn tail_seg<const T: bool>(&self, t: &Tables<'h>, ld: &LeafDir, kind: u8) -> Result<Seg, Fault> {
         let first = u64::from(ld.first_seg).wrapping_add(ld.cell_segs());
         for i in first..u64::from(ld.first_seg).wrapping_add(u64::from(ld.segs)) {
             let s = self.seg_in::<T>(t, i)?;
@@ -491,7 +491,7 @@ impl<'h, H: PageHost + ?Sized> GroupView<'h, H> {
 
     /// The cell segment holding slot s, and s's index in it, from `t` as `seg_in` reads.
     #[inline(always)]
-    fn cell_seg<const T: bool>(&self, t: &Tables<'h>, ld: &LeafDir, s: u64) -> Result<(Seg, u64), Fault> {
+    pub(crate) fn cell_seg<const T: bool>(&self, t: &Tables<'h>, ld: &LeafDir, s: u64) -> Result<(Seg, u64), Fault> {
         let (mut lo, mut hi) = (0u64, ld.cell_segs());
         if hi == 0 {
             return Err(self.bad(Corruption::Link, u64::from(ld.ordinal)));

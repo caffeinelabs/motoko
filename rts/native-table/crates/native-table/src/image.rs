@@ -291,6 +291,43 @@ impl Image {
         Ok(())
     }
 
+    /// Appends bytes [at, at + len) of host region `src`, which holds no block of this image, as `append` appends
+    /// bytes: each piece is read and written in one host call (`PageHost::read_write`), so it is copied once.
+    pub fn append_from<H: PageHost>(
+        &mut self,
+        h: &mut H,
+        tbl: u64,
+        src: Region,
+        at: u64,
+        len: u64,
+    ) -> Result<(), Fault> {
+        let end = self.length.checked_add(len).filter(|&e| e <= IMAGE_MAX);
+        let end = end.ok_or(bad(Corruption::Range, self.length))?;
+        let mut from = at;
+        while self.length < end {
+            let o = self.length % PAGE;
+            let k = self.length / PAGE;
+            if o == 0 {
+                self.add_block(h, tbl, k)?;
+            }
+            // The rest of the 4 KiB block that holds offset o of the page.
+            let n = BLOCK.wrapping_sub(o % BLOCK).min(end.wrapping_sub(self.length));
+            let p = self.entry(h, k)?;
+            if p == 0 {
+                return Err(bad(Corruption::Link, k));
+            }
+            // o < 65,536, so the block index is below 16.
+            let j = u32::try_from(o / BLOCK).map_err(|_| bad(Corruption::Range, o))?;
+            let b = h.block_of(p, j);
+            let (s, d) = h.read_write(src, Region::Block(b))?;
+            put(d, o % BLOCK, sub(s, from, n)?)?;
+            // n ≤ end − length.
+            from = from.wrapping_add(n);
+            self.length = self.length.wrapping_add(n);
+        }
+        Ok(())
+    }
+
     /// Appends `len` bytes that `f` writes straight into the image's pages: `f(at, dst)` fills `dst` with the
     /// bytes [at, at + dst.len()) of the appended run, in order. A piece is a whole lent page when it covers
     /// a whole image block, else the covered part of one 4 KiB block, so a piece never crosses an image block
