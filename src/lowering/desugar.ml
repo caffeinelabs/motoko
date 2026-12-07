@@ -144,8 +144,6 @@ and exp' at note = function
   | S.ObjE (bs, efs) ->
     obj note.Note.typ efs bs
   | S.TagE (c, e) -> (tagE c.it (exp e)).it
-  (* Type-directed choices look at the promoted receiver type, like the type
-     checker: a receiver of type `B <: Blob` must be treated as a `Blob`. *)
   | S.DotE (e, x, _) when T.is_array (promoted e) ->
     (array_dotE (promoted e) x.it (exp e)).it
   | S.DotE (e, x, _) when T.is_prim T.Blob (promoted e) ->
