@@ -15,6 +15,11 @@
     internal method of the same canister such as `__motoko_async_helper` now
     fails with `#call_error` instead of being sent (#6531).
 
+  * bugfix: the Linux release binaries no longer abort at start-up with
+    `Fatal error: Failed to allocate signal stack for domain 0` on CPUs with a
+    large extended state (e.g. Intel AMX, as on some GitHub runners). Affected
+    2.2.6 and 2.2.7. Fixed by building with OCaml 5.5.2 (#6572).
+
 ## 2.2.7 (2026-11-30)
 
 * motoko (`moc`)
