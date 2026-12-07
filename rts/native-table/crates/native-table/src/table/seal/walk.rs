@@ -4,9 +4,10 @@
 //!
 //! A seal's walk takes the group's stored positions block by block: the block that holds a position is found once
 //! per block (the descriptor's binary search, as `buffer::locate_in` makes it), and each of its slots is read from
-//! the slot array in turn. A row image is read where it lies, in its buffer block or, for a row stored as a long
-//! value, in the long value's page, once its length is checked to cover the header, the null byte, the cell and
-//! the item table entry the leaf reads; the leaf's cell and item are then read from it.
+//! the slot array in turn. A row image is read where it lies, in its buffer block, in the buffer block a moved
+//! row's stub names or, for a row stored as a long value, in the long value's page, once its length is checked to
+//! cover the header, the null byte, the cell and the item table entry the leaf reads; the leaf's cell and item are
+//! then read from it.
 //!
 //! A compaction's walk reads the leaf's column of the image: a position's slot is the position itself, or its rank
 //! in a compacted image (the rank map's word, read once per 64 positions, and a count of bits); its cell lies in
@@ -15,7 +16,7 @@
 //! into the new one.
 //!
 //! Every position a walk cannot read this way is left to the general value path, which reads it with the
-//! same checks and faults as before: a slot that is dead or moved; a long row image that is not whole in one
+//! same checks and faults as before: a dead slot; a long row image that is not whole in one
 //! page; a row of another schema version; a row or item that does not lie where its slot and item table say; a
 //! long item; a big Nat or Int; a value out of line; a cell that breaks the image's layout. A walk stops at such a
 //! position, the general path reads it, and a later walk starts after it. So the results are the general path's,
@@ -27,7 +28,7 @@ use crate::fault::ImageId;
 use crate::image::{Image, ImageReader, BELIEVED};
 use crate::mem::{PageHost, Region};
 
-use super::super::buffer::{B_FIRST, B_SLOTS, D_BLOCKS, D_RECORDS, SLOT_LONG};
+use super::super::buffer::{B_FIRST, B_SLOTS, D_BLOCKS, D_RECORDS, SLOT_LONG, SLOT_MOVED};
 use super::super::group::{
     self, form, seg, GroupView, LeafDir, Seg, Tables, GF_COMPACTED, LF_OOL, LF_VALIDITY, RANK_MAP,
 };
@@ -482,10 +483,14 @@ pub fn walk<'a, H: PageHost + ?Sized, V: Visit<'a>>(h: &'a H, rw: &Rw, cut: &Cut
                     let e = b.get(i..).and_then(|x| x.first_chunk::<8>()).map_or(0, |c| u64::from_le_bytes(*c));
                     let off = usize::try_from(e & 0xFFFF).unwrap_or(usize::MAX);
                     let len = usize::try_from((e >> 16) & 0xFFFF).unwrap_or(usize::MAX);
-                    // Flags at byte 4: a row stored as a long value is read from its page; dead and moved
-                    // slots, by the general path.
+                    // Flags at byte 4: a moved row is read from the block its stub names, a row stored as a long
+                    // value from its page; dead slots, by the general path.
                     match (e >> 32) & 0xFF {
                         0 if off.wrapping_add(len) <= 4_096 => v.live(q, InBlock { b, off, len }, cut, false),
+                        x if x == u64::from(SLOT_MOVED) => match moved_row(h, b, off) {
+                            Some(r) => v.live(q, r, cut, false),
+                            None => Flow::Slow,
+                        },
                         x if x == u64::from(SLOT_LONG) => match long_row(h, b, off) {
                             Some(s) => v.live(q, InPage { s }, cut, true),
                             None => Flow::Slow,
@@ -508,6 +513,21 @@ pub fn walk<'a, H: PageHost + ?Sized, V: Visit<'a>>(h: &'a H, rw: &Rw, cut: &Cut
     let pc = v.piece();
     pc.read = pc.read.wrapping_add(taken);
     r
+}
+
+/// A moved row's image, in the buffer block its stub names: the stub at `off` of block b, {block u64, offset u16,
+/// length u16}, read as `buffer::stub_row` reads it, when the image lies within that block.
+#[inline(always)]
+fn moved_row<'a, H: PageHost + ?Sized>(h: &'a H, b: Blk<'a>, off: usize) -> Option<InBlock<'a>> {
+    let s = b.get(off..)?.first_chunk::<12>()?;
+    let to = u64::from_le_bytes(*s.first_chunk::<8>()?);
+    let at = usize::from(u16::from_le_bytes([s[8], s[9]]));
+    let len = usize::from(u16::from_le_bytes([s[10], s[11]]));
+    if at.wrapping_add(len) > 4_096 {
+        return None;
+    }
+    let b: Blk<'a> = h.get(Region::Block(to)).ok()?.try_into().ok()?;
+    Some(InBlock { b, off: at, len })
 }
 
 /// A long row image's content, when it lies whole in one page of its long value: the stub's reference at

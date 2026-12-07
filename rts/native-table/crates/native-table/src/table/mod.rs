@@ -800,7 +800,11 @@ impl<'h, H: PageHost> Table<'h, H> {
             let (h, tbl) = (&mut *self.host, self.root);
             match found {
                 read::Row::Buffered(at) => {
-                    self.filled = write::splice(h, tbl, &self.shape, row, &at, None, plan.len, scratch)?;
+                    let filled = write::splice(h, tbl, &self.shape, row, &at, None, plan.len, scratch)?;
+                    self.filled = match filled {
+                        Some(filled) => filled,
+                        None => self.seal_and_update(rid, row, update::Every)?.1,
+                    };
                 }
                 read::Row::Sealed { page, pos } => {
                     self.filled = update::update_sealed(h, tbl, &self.shape, row, page, pos, update::Every)?;
@@ -997,7 +1001,7 @@ impl<'h, H: PageHost> Table<'h, H> {
             }
         }
         // The entries leave under the stored row's keys, and come back under its new ones.
-        let live = read::Live::open(&*self.host, row)?;
+        let (mut row, live) = (row, read::Live::open(&*self.host, row)?);
         let unique = moved & self.shape.unique;
         if unique != 0 && self.held(&mut indexes::Dyn(src), Some((&live, leaves)), Some(rid), unique, scratch)? != 0 {
             return Err(Fault::Unique);
@@ -1014,11 +1018,33 @@ impl<'h, H: PageHost> Table<'h, H> {
                     scratch.get(usize::try_from(len).map_err(|_| Fault::Scratch { need: len })?)?;
                 }
                 self.index_stored(&live, moved, false, rid, kb, scratch, path)?;
-                self.filled = write::splice(&mut *self.host, tbl, &self.shape, src, &at, Some(leaves), len, scratch)?;
+                match write::splice(&mut *self.host, tbl, &self.shape, src, &at, Some(leaves), len, scratch)? {
+                    Some(filled) => self.filled = filled,
+                    None => (row, self.filled) = self.seal_and_update(rid, src, leaves)?,
+                }
             }
         }
         self.index_stored(&read::Live::open(&*self.host, row)?, moved, true, rid, kb, scratch, path)?;
         Ok((Some(rid), self.settle()?))
+    }
+
+    /// For a buffered row `rid` whose new image would take a page of its own only because the open group has its
+    /// most buffer blocks (`write::splice`, which then writes nothing): seals the open group (`write::freeze`),
+    /// which keeps every row id, and writes the leaves `leaves` of the row from `src` where the seal put it, as an
+    /// update of a sealed row. The row's place and the bytes the host copied from the argument.
+    #[cold]
+    #[inline(never)]
+    fn seal_and_update<R: RowSource + ?Sized, L: update::Leaves>(
+        &mut self,
+        rid: u64,
+        src: &mut R,
+        leaves: L,
+    ) -> Result<(read::Row, u64), Fault> {
+        write::freeze(&mut *self.host, self.root, &self.shape)?;
+        let row = read::find(&*self.host, self.root, rid)?;
+        let Some(read::Row::Sealed { page, pos }) = row else { return Err(rt(Corruption::Link, rid)) };
+        let filled = update::update_sealed(&mut *self.host, self.root, &self.shape, src, page, pos, leaves)?;
+        Ok((read::Row::Sealed { page, pos }, filled))
     }
 
     /// Removes the row with key k; returns its rid.

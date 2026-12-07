@@ -394,7 +394,9 @@ pub fn spliced<H: PageHost + ?Sized, R: RowSource + ?Sized>(
 /// excepted, set to the source's cells, which the caller has checked; `len` is the new image's bytes. The new row
 /// image is the stored one with those leaves' bits, cells and items replaced and every other item copied as it
 /// is, built on the stack, or in the scratch when longer than an inline row image. Returns the bytes the host
-/// copied from the argument.
+/// copied from the argument; `None`, with nothing written, when the image would take a page of its own only
+/// because the open group has its most buffer blocks (it is inline and has room neither in its place nor in the
+/// tail block): the caller then seals the open group and writes the row as a sealed row.
 #[allow(clippy::too_many_arguments)]
 pub fn splice<H: PageHost, R: RowSource + ?Sized, S: crate::host::Scratch>(
     h: &mut H,
@@ -405,10 +407,13 @@ pub fn splice<H: PageHost, R: RowSource + ?Sized, S: crate::host::Scratch>(
     leaves: Option<&[u32]>,
     len: u64,
     scratch: &mut S,
-) -> Result<u64, Fault> {
+) -> Result<Option<u64>, Fault> {
     let tail = root::u64_at(&*h, tbl, root::TAIL)?;
     let old = buffer::slot_row(&*h, at.block, at.slot)?.ok_or(rt(Corruption::Link, at.block))?;
     let to = inline_to(&*h, shape, tail, old, len)?;
+    if to.is_none() && !long_row(shape, len) && buffer::u16_of(&*h, at.desc, D_BLOCKS)? >= BUFFER_BLOCKS_MAX {
+        return Ok(None);
+    }
     let big = if len > row::STAGE as u64 { scratch.get(usize::try_from(len).unwrap_or(usize::MAX))? } else { &mut [] };
     row::staged(len, big, |buf| {
         let (mut filled, totals, longs) = match leaves {
@@ -424,9 +429,7 @@ pub fn splice<H: PageHost, R: RowSource + ?Sized, S: crate::host::Scratch>(
         }
         match to {
             Some(to) => put_inline(h, at, to, buf)?,
-            None if !long_row(shape, len) && buffer::u16_of(&*h, at.desc, D_BLOCKS)? < BUFFER_BLOCKS_MAX => {
-                put_new_tail(h, tbl, shape, at, buf)?
-            }
+            None if !long_row(shape, len) => put_new_tail(h, tbl, shape, at, buf)?,
             None => {
                 let mut lo = long_out(h, tbl, shape, tail, len)?;
                 lo.put(h, buf)?;
@@ -435,6 +438,7 @@ pub fn splice<H: PageHost, R: RowSource + ?Sized, S: crate::host::Scratch>(
         }
         Ok(filled)
     })
+    .map(Some)
 }
 
 /// Writes leaf `$l`'s cell from the source, which the caller has checked, into the row image in `$buf` (layout
@@ -843,7 +847,8 @@ pub fn free_longs<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, loc: RowLoc) 
     Ok(())
 }
 
-/// Deletes a buffered row: its slot's dead flag, the totals and the live count; its long values are freed.
+/// Deletes a buffered row: its slot's dead flag, the totals and the live count; its long values are freed. The
+/// delete that leaves the open group no live row packs it (`pack`).
 pub fn delete_buffered<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, at: &Located) -> Result<(), Fault> {
     let tail = root::u64_at(&*h, tbl, root::TAIL)?;
     let loc = buffer::slot_row(&*h, at.block, at.slot)?.ok_or(rt(Corruption::Link, at.block))?;
@@ -857,5 +862,52 @@ pub fn delete_buffered<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, at: &Loc
     let live = rd_u64(t, H_LIVE)?;
     put_u64(t, H_LIVE, live.wrapping_sub(1))?;
     let buffered = rd_u64(t, buffer::H_BUFFERED)?;
-    put_u64(t, buffer::H_BUFFERED, buffered.wrapping_sub(1))
+    put_u64(t, buffer::H_BUFFERED, buffered.wrapping_sub(1))?;
+    if buffered == 1 {
+        return pack(h, tbl, at.desc, tail);
+    }
+    Ok(())
+}
+
+/// Packs the open group (descriptor `desc`, tail block `tail`), which deletes have left without a live row, in
+/// place when it holds more than one buffer block: every block but the tail block is freed, and the tail block,
+/// emptied of its slots and rows, starts at the group's next position and is the descriptor's one record. The
+/// group keeps its number and its next position, so row ids go on; a position before the tail block's first is
+/// in no block and reads as removed. Each dead row's long values went with its own delete.
+#[cold]
+#[inline(never)]
+fn pack<H: PageHost>(h: &mut H, tbl: u64, desc: u64, tail: u64) -> Result<(), Fault> {
+    let blocks = buffer::u16_of(&*h, desc, D_BLOCKS)?;
+    if blocks <= 1 {
+        return Ok(());
+    }
+    // The blocks but the tail block, linked, then freed at once.
+    let (mut first, mut last, mut n) = (0u64, 0u64, 0u32);
+    for k in 0..blocks.min(BUFFER_BLOCKS_MAX) {
+        let b = buffer::u64_of(&*h, desc, D_RECORDS.wrapping_add(k.wrapping_mul(16)))?;
+        if b != tail {
+            put_u64(h.get_mut(Region::Block(b))?, 0, first)?;
+            last = if first == 0 { b } else { last };
+            (first, n) = (b, n.wrapping_add(1));
+        }
+    }
+    if first != 0 {
+        crate::area::free_chain(h, tbl, 0, first, last, n)?;
+    }
+    let pos = buffer::u16_of(&*h, tail, H_OPEN_POS)?;
+    let hh = buffer::u16_of(&*h, tail, buffer::H_H)?;
+    let w16 = |x: u64| u16::try_from(x).map_err(|_| rt(Corruption::Range, x));
+    {
+        let b = h.get_mut(Region::Block(tail))?;
+        put_u16(b, B_SLOTS, 0)?;
+        put_u16(b, buffer::B_FIRST, w16(pos)?)?;
+        put_u16(b, B_ROWS_END, w16(hh)?)?;
+        put_u16(b, B_SLOTS_START, w16(BLOCK)?)?;
+    }
+    let d = h.get_mut(Region::Block(desc))?;
+    put_u16(d, D_BLOCKS, 1)?;
+    put_u64(d, D_RECORDS, tail)?;
+    put_u16(d, D_RECORDS.wrapping_add(8), w16(pos)?)?;
+    put_u16(d, D_RECORDS.wrapping_add(10), 0)?;
+    put_u32(d, D_RECORDS.wrapping_add(12), 0)
 }

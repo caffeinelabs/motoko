@@ -7,9 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 
-use native_table::area::{AreaRecord, IMAGE_AREA};
-use native_table::consts::{COMPACT_DEAD, GROUP_SLOTS, HUGE_VALUE, LONG_VALUE, PATCH_UNITS_PER_DIR};
+use native_table::area::{AreaRecord, IMAGE_AREA, SWEEP_DUE};
+use native_table::consts::{BUFFER_BLOCKS_MAX, COMPACT_DEAD, GROUP_SLOTS, HUGE_VALUE, LONG_VALUE, PATCH_UNITS_PER_DIR};
 use native_table::fault::Fault;
+use native_table::host::SWEEP;
 use native_table::mem::{put_u16, put_u64, rd_u16, rd_u32, rd_u64};
 use native_table::schema::SchemaView;
 use native_table::table::group::GroupView;
@@ -21,7 +22,7 @@ use native_table::value::ty;
 use native_table::{CorruptAt, Corruption, ImageId, PageHost, Progress, Region, Wake};
 use nt_testhost::big::Big;
 use nt_testhost::rows::{schema, schema_versioned, t, uleb, Sink, Src, VCol, V};
-use nt_testhost::{open_group, Call, TestBudget, VecHost, VecScratch, XorShift, FILLS};
+use nt_testhost::{open_group, used_blocks, Call, TestBudget, VecHost, VecScratch, XorShift, FILLS};
 
 /// Scratch for keys longer than a point operation's stack.
 fn key_scratch() -> VecScratch {
@@ -1237,8 +1238,199 @@ fn update_of_some_leaves_of_a_buffered_row() {
     check_ownership(&tb);
 }
 
+/// The rids a scan hands out, in order.
+#[derive(Default)]
+struct Rids(Vec<u64>);
+
+impl native_table::table::RowSink for Rids {
+    fn cell(&mut self, _: u32, _: CellIn<'_>) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn row_end(&mut self, rid: u64) -> Result<(), Fault> {
+        self.0.push(rid);
+        Ok(())
+    }
+}
+
+/// The open group's buffer blocks.
+fn buffer_blocks(tb: &Table<'_, VecHost>) -> u64 {
+    let (_, d, _) = buffer::open_group(tb.host(), tb.root()).unwrap();
+    buffer::u16_of(tb.host(), d, buffer::D_BLOCKS).unwrap()
+}
+
+/// Every row of the model, read back, found by a scan forward and a scan back, and its totals.
+fn check_rows(tb: &Table<'_, VecHost>, model: &Rows) {
+    check_reads(tb, model);
+    check_running(tb, model);
+    check_ownership(tb);
+    let mut want: Vec<u64> = model.values().map(|x| x.0).collect();
+    want.sort();
+    let mut fwd = Rids::default();
+    assert_eq!(tb.scan_where(None, 0, u64::MAX, &mut fwd).unwrap(), None);
+    assert_eq!(fwd.0, want, "the scan forward");
+    let mut back = Rids::default();
+    assert_eq!(tb.scan_back(None, u64::MAX, u64::MAX, &mut back).unwrap(), None);
+    want.reverse();
+    assert_eq!(back.0, want, "the scan back");
+}
+
+/// Deletes that leave the open group no live row pack it in place when it holds more than one buffer block: the
+/// blocks but the tail block go back, the tail block starts at the group's next position, and the group keeps its
+/// number. A position before it reads as removed; rows added after it go on from that position, read back and
+/// are found by scans; the group is packed again when they are deleted, and its seal takes the rows added last,
+/// its earlier positions dead, once below `COMPACT_DEAD` of them and once past it. A group of one buffer block is
+/// left as it is.
+#[test]
+fn deletes_that_empty_the_open_group_pack_it() {
+    per_fill(|h, lh| {
+        let (mut tb, _) = Table::create(h, 1, &model_schema().img).unwrap();
+        let (tbl, mut r, mut model, mut next) = (tb.root(), XorShift(0x9AC4), Rows::new(), 0u64);
+        let mut packed = Vec::new();
+        for (round, rows) in [(0u64, 150u64), (1, 1_200)] {
+            let g = open_group(tb.host(), tbl);
+            for i in 0..2 {
+                // Rows over several buffer blocks, the last with no long value; then every row deleted, the
+                // last last.
+                for k in next..next + rows {
+                    let mut row = model_row(&mut r, k, true);
+                    if k == next + rows - 1 {
+                        row[1].1 = V::text("last");
+                    }
+                    put_row(&mut tb, &mut model, row);
+                }
+                next += rows;
+                let blocks = buffer_blocks(&tb);
+                assert!(blocks > 1, "round {round}: several buffer blocks");
+                let (_, _, tail) = buffer::open_group(tb.host(), tbl).unwrap();
+                let pos = buffer::u16_of(tb.host(), tail, buffer::H_OPEN_POS).unwrap();
+                let mut keys: Vec<u64> = model.keys().copied().collect();
+                let last = keys.pop().unwrap();
+                for j in (1..keys.len()).rev() {
+                    keys.swap(j, r.below(j as u64 + 1) as usize);
+                }
+                for k in keys {
+                    assert!(tb.remove(&mut key_scratch(), &mut Src::new(&[(id(0), V::U(k))])).unwrap().0.is_some());
+                    model.remove(&k);
+                }
+                assert_eq!(buffer_blocks(&tb), blocks, "no block goes while a row lives");
+                let (used, index) = (used_blocks(tb.host(), tbl, 0), used_blocks(tb.host(), tbl, 1));
+                let freed = |tb: &Table<'_, VecHost>| rd_u32(tb.host().get(Region::Block(tbl)).unwrap(), root::FREED);
+                let was = freed(&tb).unwrap();
+                let gone = tb.remove(&mut key_scratch(), &mut Src::new(&[(id(0), V::U(last))])).unwrap().0;
+                assert_eq!(gone, model.remove(&last).map(|x| x.0));
+                lh.take(tb.host_mut());
+                // Packed: one block, the tail block, empty and starting at the next position.
+                assert_eq!(buffer_blocks(&tb), 1);
+                assert_eq!(used_blocks(tb.host(), tbl, 0), used - (blocks - 1), "every block but the tail goes");
+                // Each block freed counts toward a sweep, the index blocks the delete freed too, and the one that
+                // makes a sweep due starts it.
+                let n = blocks as u32 - 1 + (index - used_blocks(tb.host(), tbl, 1)) as u32;
+                assert_eq!(freed(&tb).unwrap(), was.wrapping_add(n));
+                let sweep = tb.host().get(Region::Block(tbl)).unwrap()[root::FREEING as usize] & SWEEP != 0;
+                assert!(sweep || !(1..=n).any(|i| was.wrapping_add(i) == SWEEP_DUE));
+                assert_eq!(open_group(tb.host(), tbl), g, "the group keeps its number");
+                let (_, d, t) = buffer::open_group(tb.host(), tbl).unwrap();
+                assert_eq!(t, tail, "the tail block stays");
+                assert_eq!(buffer::u16_of(tb.host(), t, buffer::H_OPEN_POS).unwrap(), pos, "and the next position");
+                assert_eq!(buffer::u16_of(tb.host(), t, buffer::B_FIRST).unwrap(), pos);
+                assert_eq!(buffer::u16_of(tb.host(), t, buffer::B_SLOTS).unwrap(), 0);
+                assert_eq!(buffer::u64_of(tb.host(), d, buffer::D_RECORDS).unwrap(), t);
+                assert_eq!(buffer::u16_of(tb.host(), d, buffer::D_RECORDS + 8).unwrap(), pos);
+                for q in [0, pos / 2, pos - 1] {
+                    assert!(buffer::locate(tb.host(), tbl, g * GROUP_SLOTS + q).unwrap().is_none());
+                    assert!(!tb.get_rid(g * GROUP_SLOTS + q, &mut Sink::default()).unwrap(), "position {q}");
+                }
+                check_rows(&tb, &model);
+                packed.push((round, i, blocks, pos));
+            }
+            // Rows added after go on from the next position; the seal takes them.
+            let pos = buffer::u16_of(tb.host(), buffer::open_group(tb.host(), tbl).unwrap().2, buffer::H_OPEN_POS);
+            let pos = pos.unwrap();
+            for k in next..next + 30 {
+                put_row(&mut tb, &mut model, model_row(&mut r, k, true));
+            }
+            next += 30;
+            assert_eq!(model[&(next - 30)].0, g * GROUP_SLOTS + pos, "ids go on");
+            check_rows(&tb, &model);
+            fill_group(&mut tb, &mut r, &mut model, &mut next);
+            assert_eq!(open_group(tb.host(), tbl), g + 1, "sealed");
+            let (_, pg) = *sealed_groups(&tb).last().unwrap();
+            let p = buffer::u16_of(tb.host(), pg, page::P_POSITIONS).unwrap();
+            let dead = p - buffer::u16_of(tb.host(), pg, page::P_LIVE).unwrap();
+            assert_eq!(dead, pos, "round {round}: the positions before the rows added, and only they, are dead");
+            assert_eq!(dead >= COMPACT_DEAD, round == 1, "round {round}: the compacted form");
+            assert_eq!(check_groups(&tb), 1);
+            check_rows(&tb, &model);
+            // The sealed group's rows go, then the rows of the next group, again in place.
+            for k in model.keys().copied().collect::<Vec<_>>() {
+                assert!(tb.remove(&mut key_scratch(), &mut Src::new(&[(id(0), V::U(k))])).unwrap().0.is_some());
+                model.remove(&k);
+            }
+            maintain_all(&mut tb);
+            check_rows(&tb, &model);
+        }
+        // A group of one buffer block is left as it is.
+        put_row(&mut tb, &mut model, model_row(&mut r, next, false));
+        let (_, _, tail) = buffer::open_group(tb.host(), tbl).unwrap();
+        assert_eq!(buffer_blocks(&tb), 1);
+        let slots = buffer::u16_of(tb.host(), tail, buffer::B_SLOTS).unwrap();
+        assert!(tb.remove(&mut key_scratch(), &mut Src::new(&[(id(0), V::U(next))])).unwrap().0.is_some());
+        model.remove(&next);
+        assert_eq!(buffer::u16_of(tb.host(), tail, buffer::B_SLOTS).unwrap(), slots, "its dead slots stay");
+        assert_eq!(buffer::u16_of(tb.host(), tail, buffer::B_FIRST).unwrap(), 0);
+        check_rows(&tb, &model);
+        packed
+    });
+}
+
+/// A seal reads a row an update moved where its stub points: the open group sealed after updates moved a third
+/// of its rows to later buffer blocks gives the image of the same rows written where they first went.
+#[test]
+fn a_seal_reads_moved_rows() {
+    let m = model_schema();
+    per_fill(|h, _| {
+        let mut r = XorShift(0x5EA1);
+        let finals: Vec<Vec<(u32, V)>> = (0..300).map(|k| model_row(&mut r, k, false)).collect();
+        let images: Vec<Vec<u8>> = (0..2)
+            .map(|pass| {
+                // Both tables in the one host, one after the other, with the same uid.
+                let (mut tb, _) = Table::create(&mut *h, 43, &m.img).unwrap();
+                let mut model = Rows::new();
+                for (k, row) in finals.iter().enumerate() {
+                    let mut row = row.clone();
+                    if pass == 1 && k % 3 == 0 {
+                        row[1].1 = V::text("a");
+                    }
+                    put_row(&mut tb, &mut model, row);
+                }
+                if pass == 1 {
+                    for row in finals.iter().step_by(3) {
+                        put_row(&mut tb, &mut model, row.clone());
+                    }
+                    let (_, d, _) = buffer::open_group(tb.host(), tb.root()).unwrap();
+                    let mut moved = 0;
+                    buffer::for_each_slot(tb.host(), d, |_, b, s| {
+                        let flags = buffer::read_slot(tb.host().get(Region::Block(b))?, s)?.flags;
+                        moved += u64::from(flags & buffer::SLOT_MOVED != 0);
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert!(moved > 50, "{moved} rows moved");
+                }
+                let (tbl, shape) = (tb.root(), *tb.shape());
+                native_table::table::write::freeze(tb.host_mut(), tbl, &shape).unwrap();
+                check_reads(&tb, &model);
+                check_groups(&tb);
+                group_image(&tb, root::group(tb.host(), tbl, 0).unwrap())
+            })
+            .collect();
+        assert!(images[0] == images[1], "the seal of moved rows gives the image of the same rows in place");
+    });
+}
+
 /// Writes that grow a buffered row past its place and the tail block's room: the row moves to a new tail block,
-/// and no image page is taken for it.
+/// and no image page is taken for it; once the open group has its most buffer blocks, the group is sealed
+/// instead.
 #[test]
 fn growing_a_buffered_row_past_the_tail_blocks_room() {
     let mut h = VecHost::new(FILLS[0]);
@@ -1270,17 +1462,26 @@ fn growing_a_buffered_row_past_the_tail_blocks_room() {
         assert_eq!(block, root::u64_at(tb.host(), tb.root(), root::TAIL).unwrap());
         assert_eq!(images(&tb), pages, "no image page");
     }
-    // Once the open group has its most buffer blocks, a long row image takes the row.
+    // Once the open group has its most buffer blocks, the update that would give the row a page of its own seals
+    // the group first and writes the row as a sealed row; no row is ever a long row image.
+    let group = open_group(tb.host(), tb.root());
+    let mut most = 0;
     for i in 0..600 {
         let cells = [(id(1), V::Bytes(vec![b'c'; 2_000 + 40 * (i % 2)]))];
         tb.update(&mut key_scratch(), &mut Src::new(&[(id(0), V::U(2))]), &[id(1)], &mut Src::new(&cells), false)
             .unwrap();
         model.get_mut(&2).unwrap().1[1] = cells[0].clone();
+        if let Some(at) = buffer::locate(tb.host(), tb.root(), model[&2].0).unwrap() {
+            most = most.max(buffer::u16_of(tb.host(), at.desc, buffer::D_BLOCKS).unwrap());
+        }
+        assert_eq!(check_ownership(&tb), 0, "update {i}: no long row image");
     }
     check_reads(&tb, &model);
-    check_ownership(&tb);
-    let at = buffer::locate(tb.host(), tb.root(), model[&2].0).unwrap().unwrap();
-    assert!(matches!(buffer::slot_row(tb.host(), at.block, at.slot).unwrap(), Some(buffer::RowLoc::Long(_))));
+    check_running(&tb, &model);
+    assert_eq!(most, BUFFER_BLOCKS_MAX, "the open group reached its most buffer blocks");
+    assert_eq!(open_group(tb.host(), tb.root()), group + 1, "and was sealed");
+    assert!(buffer::locate(tb.host(), tb.root(), model[&2].0).unwrap().is_none(), "the row is sealed");
+    assert_eq!(check_groups(&tb), 1);
 }
 
 /// Scratch of a fixed size, refusing a longer request.

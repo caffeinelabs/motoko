@@ -317,6 +317,11 @@ table's memory since it last looked; `maintain` can go past
 `budget` by the step it started last. Each write already runs one step when work is pending. Call
 `maintain`, from a timer for example, for a table that receives no writes.
 
+The newest rows, up to 4,096 of them, are kept unpacked until a group of rows fills. Once removals
+take every one of them, the write that removes the last frees the memory they took. Once they take
+about 1 MiB, a write that grows one of them packs them into a group first, as the `add` that
+fills a group does, so replacing them over and over does not take more memory.
+
 ## Change the row type at upgrade
 
 With enhanced migration (`moc --enhanced-migration ./migrations`), the table is made by a migration,

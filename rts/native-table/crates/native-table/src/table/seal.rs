@@ -1526,7 +1526,13 @@ fn liveness<H: PageHost + ?Sized>(h: &H, rw: &mut Rw) -> Result<(), Fault> {
         if rd_u32(blk, 0)? != magic::NTBF || rd_u64(blk, buffer::B_GROUP)? != rw.g {
             return Err(rt(Corruption::Header, blk_ref));
         }
-        if u64::from(rd_u16(blk, buffer::B_FIRST)?) != slots {
+        // The first block of a group packed in place by deletes (`write::pack`) starts past position 0, the
+        // positions before it dead.
+        let first = u64::from(rd_u16(blk, buffer::B_FIRST)?);
+        if k == 0 {
+            slots = first;
+        }
+        if first != slots {
             return Err(rt(Corruption::Order, blk_ref));
         }
         // The slot array grows down from the block's end: slot 0 is its last entry.

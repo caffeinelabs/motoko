@@ -13,7 +13,8 @@
 //! large values u16 @32; medium bytes u32 @36; zero u32 @40; extremes block u64 @48 (0: none); zero u64 @56;
 //! 240 block records of 16 bytes from @64 {block u64, first position u16, slots u16, zero u32}; bytes
 //! 3,904–4,095 zero}. Its fields from positions used on, and its flags, are written when the group fills, for
-//! its seal (`write::freeze`).
+//! its seal (`write::freeze`). The first record's block starts at position 0, or past it once deletes have
+//! packed the group (`write::pack`): the positions before it are in no block, and dead.
 
 use crate::consts::{magic, BLOCK, BUFFER_BLOCKS_MAX, FORMAT_TABLE, GROUP_SLOTS};
 use crate::fault::{rt, Corruption, Fault};

@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
-use native_table::consts::{COMPACT_DEAD, FORMAT_TABLE, FORMAT_TABLE_MIN};
+use native_table::consts::{BUFFER_BLOCKS_MAX, COMPACT_DEAD, FORMAT_TABLE, FORMAT_TABLE_MIN};
 use native_table::fault::Fault;
 use native_table::index::area_nodes::KeyLog;
 use native_table::index::secondary::{Secondary, Start};
@@ -25,7 +25,7 @@ use native_table::value::ty;
 use native_table::{PageHost, Progress, Region, Wake};
 use nt_testhost::big::Big;
 use nt_testhost::rows::{schema_indexed, schema_versioned, t, Src, VCol, V};
-use nt_testhost::{Call, TestBudget, VecHost, VecScratch, XorShift, FILLS};
+use nt_testhost::{open_group, Call, TestBudget, VecHost, VecScratch, XorShift, FILLS};
 
 fn id(col: u32) -> u32 {
     col << 16
@@ -561,6 +561,92 @@ fn unique_indexes() {
     assert_eq!(tb.count(&mut key_scratch(), 2, &mut Src::new(&[(id(3), t.clone()), (id(2), V::I(1))])), Ok(1));
     assert_eq!(tb.count(&mut key_scratch(), 2, &mut Src::new(&[(id(3), V::Null), (id(2), V::I(2))])), Ok(1));
     assert_eq!(tb.count(&mut key_scratch(), 3, &mut Src::new(&[(id(1), long(b'x'))])), Ok(1));
+}
+
+/// Updates that grow rows of the open group once it has its most buffer blocks, under a unique index on the Text:
+/// the update that would give a row a page of its own seals the open group first and writes the row as a sealed
+/// row, through `update` of the Text and through `upsert` of the whole row. Every index then finds every row as
+/// written, and the unique index still refuses another row's Text.
+#[test]
+fn updates_past_the_buffers_most_blocks_seal_the_open_group() {
+    let unique = |d: IndexDecl| IndexDecl { flags: 8, ..d };
+    let mut ds = decls();
+    ds[2] = unique(ds[2]);
+    let (img, _) = schema_indexed(&columns(), &ds);
+    let text = |k: u64, i: u64| {
+        let mut t = format!("{k}.{i}.").into_bytes();
+        t.resize(if i % 2 == 0 { 2_000 } else { 2_040 }, b'x');
+        V::Bytes(t)
+    };
+    let row = |k: u64, text: V| {
+        vec![
+            (id(0), V::U(k)),
+            (id(1), text),
+            (id(2), V::I(k as i64 % 5 - 2)),
+            (id(3), if k % 3 == 0 { V::Null } else { V::Bool(k % 2 == 0) }),
+            (id(4), V::U(k % 3)),
+            (id(5), V::Int(sleb(i128::from(k)))),
+            (id(6), V::Unit),
+            (id(7), V::I(k as i64)),
+        ]
+    };
+    per_fill(|h, lh| {
+        let (mut tb, _) = Table::create(h, 1, &img).unwrap();
+        let tbl = tb.root();
+        let mut m = Model::new();
+        let mut grown = Vec::new();
+        for (k, whole) in [(10u64, false), (20, true)] {
+            for j in k..k + 4 {
+                assert_eq!(upsert(&mut tb, &mut m, j, row(j, text(j, 0))), Wrote::Inserted);
+            }
+            let g = open_group(tb.host(), tbl);
+            let (mut i, mut most) = (0u64, 0u64);
+            let wrote = loop {
+                i += 1;
+                assert!(i < 1_000, "the open group is sealed");
+                let wrote = if whole {
+                    upsert(&mut tb, &mut m, k, row(k, text(k, i)))
+                } else {
+                    let (key, cells) = ([(id(0), V::U(k))], [(id(1), text(k, i))]);
+                    let (r, _) = tb
+                        .update(&mut key_scratch(), &mut Src::new(&key), &[id(1)], &mut Src::new(&cells), false)
+                        .unwrap();
+                    assert_eq!(r, Some(m[&k].0));
+                    m.get_mut(&k).unwrap().1[1].1 = cells[0].1.clone();
+                    Wrote::Updated
+                };
+                let Some(at) = buffer::locate(tb.host(), tbl, m[&k].0).unwrap() else { break wrote };
+                assert!(
+                    matches!(
+                        buffer::slot_row(tb.host(), at.block, at.slot).unwrap(),
+                        Some(buffer::RowLoc::Inline { .. })
+                    ),
+                    "update {i}: no long row image"
+                );
+                most = most.max(buffer::u16_of(tb.host(), at.desc, buffer::D_BLOCKS).unwrap());
+            };
+            lh.take(tb.host_mut());
+            assert_eq!(most, BUFFER_BLOCKS_MAX, "the open group reached its most buffer blocks");
+            assert_eq!(open_group(tb.host(), tbl), g + 1, "and was sealed");
+            assert!(matches!(read::find(tb.host(), tbl, m[&k].0).unwrap(), Some(read::Row::Sealed { .. })));
+            check(&tb, &m);
+            // The unique index refuses the Text for another row, with nothing written.
+            let mine = m[&k].1[1].1.clone();
+            assert_eq!(tb.count(&mut key_scratch(), 3, &mut Src::new(&[(id(1), mine.clone())])), Ok(1));
+            tb.host_mut().end_message();
+            let (key, cells) = ([(id(0), V::U(k + 1))], [(id(1), mine.clone())]);
+            let got = tb.update(&mut key_scratch(), &mut Src::new(&key), &[id(1)], &mut Src::new(&cells), false);
+            assert!(matches!(got, Err(Fault::Unique)), "{got:?}");
+            let got = tb.upsert(&mut key_scratch(), &mut Src::new(&row(k + 9, mine)));
+            assert!(matches!(got, Err(Fault::Unique)), "{got:?}");
+            assert_eq!(tb.host_mut().end_message(), 0, "nothing written");
+            // The sealed row takes later updates as a sealed row.
+            assert_eq!(upsert(&mut tb, &mut m, k, row(k, text(k, i + 1))), Wrote::UpdatedSealed);
+            check(&tb, &m);
+            grown.push((i, wrote));
+        }
+        grown
+    });
 }
 
 /// The key logs of the table's primary index and of its secondary index 1.

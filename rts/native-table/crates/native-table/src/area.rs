@@ -208,6 +208,24 @@ pub fn free_block<H: PageHost>(h: &mut H, tbl: u64, a: u32, b: u64) -> Result<()
     Ok(())
 }
 
+/// `free_block(a, b)` for each of `n` blocks linked through their bytes 0..8, from `first` to `last`: the chain
+/// goes onto the free stack at once, in the order the blocks would have been pushed one by one, last first.
+pub fn free_chain<H: PageHost>(h: &mut H, tbl: u64, a: u32, first: u64, last: u64, n: u32) -> Result<(), Fault> {
+    block_area(a)?;
+    let mut rec = AreaRecord::read(h, tbl, a)?;
+    put_u64(h.get_mut(Region::Block(last))?, 0, rec.free_head)?;
+    rec.free_head = first;
+    rec.write(h, tbl, a)?;
+    let r = h.get_mut(Region::Block(tbl))?;
+    let was = rd_u32(r, root::FREED)?;
+    put_u32(r, root::FREED, was.wrapping_add(n))?;
+    // One of the n blocks brings the count to SWEEP_DUE.
+    if SWEEP_DUE.wrapping_sub(was).wrapping_sub(1) < n {
+        put_u8(r, root::FREEING, rd_u8(r, root::FREEING)? | SWEEP)?;
+    }
+    Ok(())
+}
+
 /// push_free(a, b), a ≤ 1: writes the free head into b's bytes 0..8 and makes b the head.
 pub fn push_free<H: PageHost>(h: &mut H, tbl: u64, a: u32, b: u64) -> Result<(), Fault> {
     block_area(a)?;

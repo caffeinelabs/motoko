@@ -19,7 +19,9 @@
     `indexEntriesAt`, `reverseIndexEntriesAt`, `removeIndexRange`, the
     `first…` variants of scans and walks that read only the rows asked for, and
     upkeep that gives back the memory of removed rows, a group of rows rewritten
-    without them once half its rows are removed; table memory goes back
+    without them once half its rows are removed; the newest rows give back
+    their memory once all of them are removed, and are packed into a group when
+    replacing them would take more memory; table memory goes back
     to the heap in steps of 64 MiB once a step holds no table data, and growing
     tables neither start nor put off garbage collection. The compiler
     supplies a table's codec from its key and row types and rejects types a
