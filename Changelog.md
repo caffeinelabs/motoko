@@ -10,6 +10,13 @@
     while an incremental GC was running could leave a dangling pointer
     (#6562).
 
+  * bugfix: `__motoko_stabilize_before_upgrade` now fails, leaving the
+    canister running, while the canister awaits replies to its own calls.
+    Before, it started stabilization anyway: the replies could no longer
+    resume their `await`s, and `finally` blocks of the abandoned `await`s
+    ran on the already stabilized heap, losing or misplacing their writes
+    (#6580).
+
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)

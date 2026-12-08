@@ -9951,14 +9951,19 @@ module FuncDec = struct
   let cleanup_callback env =
     let name = "@cleanup_callback" in
     Func.define_built_in env name ["env", I64Type] [] (fun env ->
-        G.i (LocalGet (nr 0l)) ^^
-        ContinuationTable.recall env ^^
-        Arr.load_field env 2L ^^ (* get the cleanup closure *)
-        let set_closure, get_closure = new_local env "closure" in
-        set_closure ^^ get_closure ^^
-        Closure.prepare_closure_call env ^^
-        get_closure ^^
-        Closure.call_closure env 0 0);
+        (* No user code (`finally`) on a (de)stabilized heap; stabilization
+           does not start with outstanding callbacks, so this is a safeguard *)
+        Lifecycle.during_explicit_upgrade env ^^
+        E.if0 G.nop begin
+          G.i (LocalGet (nr 0l)) ^^
+          ContinuationTable.recall env ^^
+          Arr.load_field env 2L ^^ (* get the cleanup closure *)
+          let set_closure, get_closure = new_local env "closure" in
+          set_closure ^^ get_closure ^^
+          Closure.prepare_closure_call env ^^
+          get_closure ^^
+          Closure.call_closure env 0 0
+        end);
     compile_unboxed_const (Wasm.I64_convert.extend_i32_u (E.add_fun_ptr env (E.built_in env name)))
 
   let ic_call_threaded env purpose get_meth_pair push_continuations
@@ -10336,6 +10341,10 @@ module IncrementalGraphStabilization = struct
         (* Not self: a canister that forwards calls would let anyone block it.
            The stabilization increments are self-calls to `@motoko_async_stabilization`. *)
         IC.assert_caller_controller env ^^
+        (* A reply arriving after this point could not resume its `await`, and
+           its cleanup would run on the stabilized heap. *)
+        ContinuationTable.count env ^^
+        E.then_trap_with env "__motoko_stabilize_before_upgrade attempted with outstanding message callbacks" ^^
         (* All messages are blocked except this method and the upgrade. *)
         Lifecycle.trans env Lifecycle.InStabilization ^^
         start_graph_stabilization env actor_type ^^
