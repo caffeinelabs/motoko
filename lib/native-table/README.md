@@ -31,7 +31,8 @@ import NativeTable "mo:native-table/NativeTable"
   longer holds any table data goes back at once, for the program's other objects.
 - The garbage collector decides when to run by the program's other objects: adding rows starts no
   collection, and large tables do not put off collecting other garbage. Table memory still counts
-  when memory is nearly full, where collections run more often.
+  toward whether memory is more than half or more than 80% full, where collections run more
+  often.
 - Tables survive upgrades that keep main memory. An upgrade by graph copy traps while a table exists,
   that is, while a field holds one (see Traps).
 - A stable table's key type cannot change in an upgrade. Its row type changes through `evolve` in the

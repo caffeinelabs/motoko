@@ -6,15 +6,15 @@
 //! The store records every root block it creates a table at. Bytes 3,968 to 4,031 of a root block
 //! are the host's, and the crate never touches them: the first word holds the codec hash of the
 //! table's layout, the third the table's id, the fourth links the store's list of its tables, and
-//! the fifth marks the table held by a stable field. Every primitive checks that the id's address
+//! the fifth marks the table held by an actor field. Every primitive checks that the id's address
 //! is a root block the store recorded, that the block holds the id itself and that the codec hash
 //! matches before it opens the table. An id of any other block traps, also one whose bytes a
 //! program wrote, for example through a long Text in a row, and so does an id kept from an earlier
 //! table whose root block a later table now has, or from a table freed since. Any fault of the
 //! crate traps.
 //!
-//! A table is freed at the end of the install or upgrade, after the migration, at which no stable
-//! field holds it (`free_unheld_tables`); there is no call that frees one.
+//! A table is freed at the end of the install or upgrade, after the migration, at which no actor
+//! field, stable or transient, holds it (`free_unheld_tables`); there is no call that frees one.
 //!
 //! Once `nt_evolve` has changed a table's row type, the first word holds the new codec hash with
 //! `CHANGED` mixed in, and the second word the address of the table's map page (`Map`): the column
@@ -69,7 +69,7 @@ const ID: u64 = root::HOST_WORDS + 16;
 /// The host word that holds the root block of the table the store made before this one and still
 /// holds, 0 for none: the store's list of its tables.
 const NEXT: u64 = root::HOST_WORDS + 24;
-/// The host word that holds the count of the last check that found a stable field holding the
+/// The host word that holds the count of the last check that found an actor field holding the
 /// table (`free_unheld_tables`), 0 before the first.
 const HELD: u64 = root::HOST_WORDS + 32;
 /// The bits of an id that hold its root block's address. The bits above them, up to bit 59, hold
