@@ -1,0 +1,19 @@
+# The install's migration builds two tables and puts one in a field: the other is freed at the end
+# of the install, and a call through its id traps
+install $ID em-nt-unheld/version1.mo ""
+ingress $ID put "DIDL\x00\x00"
+ingress $ID check "DIDL\x00\x00"
+ingress $ID lost "DIDL\x00\x00"
+# A migration drops the last field that holds a table: the table is freed and the store dropped,
+# its memory goes back to the heap, a call through the table's id traps, and graph copy works
+upgrade $ID em-nt-unheld/version2.mo ""
+ingress $ID check "DIDL\x00\x00"
+ingress $ID kept "DIDL\x00\x00"
+ingress $ID __motoko_stabilize_before_upgrade "DIDL\x00\x00"
+upgrade $ID em-nt-unheld/version2.mo ""
+ingress $ID __motoko_destabilize_after_upgrade "DIDL\x00\x00"
+ingress $ID check "DIDL\x00\x00"
+# An install whose migration puts its table in no field drops the store at once
+reinstall $ID em-nt-unheld/version-none.mo ""
+ingress $ID check "DIDL\x00\x00"
+ingress $ID lost "DIDL\x00\x00"

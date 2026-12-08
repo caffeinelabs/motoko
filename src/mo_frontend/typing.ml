@@ -5950,8 +5950,13 @@ let migration_imports env imports =
     | _ -> []) imports
 
 (* A module of the migration chain: the body of its `migration` function can build native tables,
-   and nothing can use the function (M0283), the module itself included *)
+   and nothing can use the function (M0283), the module itself included. The function may be
+   written with a type annotation, `let migration : T = func …` *)
 let migration_module_env env id_opt fields =
+  let rec func_of exp = match exp.it with
+    | FuncE _ -> MigrationBody exp
+    | AnnotE (exp1, _) -> func_of exp1
+    | _ -> NoTable in
   match List.find_map (fun (df : dec_field) ->
     match df.it.dec.it with
     | LetD ({it = VarP id; _}, exp, None) when is_public df.it.vis && id.it = T.migration_lab -> Some (id, exp)
@@ -5959,7 +5964,7 @@ let migration_module_env env id_opt fields =
   | None -> env
   | Some (id, exp) ->
     { env with
-      table_site = (match exp.it with FuncE _ -> MigrationBody exp | _ -> NoTable);
+      table_site = func_of exp;
       migration_funcs = [id.at];
       migration_modules = Option.to_list (Option.map (fun (m : id) -> m.at) id_opt) }
 

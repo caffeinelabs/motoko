@@ -61,7 +61,7 @@ debug.print: [(0, {amount = 0; city = "Basel"; coupon = ?"r0"; customer = "c0"; 
 debug.print: [([#text("Basel")], 9_998), ([#text("Bern")], 9_998), ([#text("Chur")], 9_997), ([#text("Genf")], 9_997), ([#text("Zug")], 50)]
 debug.print: ([(["city"], 1), (["amount"], 2)], ["tip", "customer", "placed", "city", "paid", "coupon", "amount"])
 ingress Completed: Reply: 0x4449444c0000
-debug.print: evolve cost per row group: true
+debug.print: evolve reads no row: true
 ingress Completed: Reply: 0x4449444c0000
 debug.print: {few = 1_040; names = 2; orders = 40_040; version = 3}
 debug.print: (?{amount = 25; city = "Bern"; customer = "c25"; gift = null; tip = null}, ?{amount = 0; city = "Zug"; customer = "new 0"; gift = null; tip = ?100}, ?{amount = 0; city = "Basel"; customer = "c0"; gift = null; tip = ?0}, null)

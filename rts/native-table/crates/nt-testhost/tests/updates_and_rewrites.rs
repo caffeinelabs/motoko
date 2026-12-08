@@ -1826,6 +1826,99 @@ fn deletes_rewrite_wide_groups() {
     assert!(repacked < 240, "{repacked} rows re-packed for 240 deleted");
 }
 
+/// The bytes a rewrite would leave out of a Text leaf, which decide whether it is skipped, are counted by runs of
+/// marked slots: for marks of every shape (lone slots, runs inside a word and across words, whole words, the first
+/// and the last slot), they equal the sum of the marked slots' value lengths.
+#[test]
+fn removed_bytes_are_counted_by_runs() {
+    let img = schema(&[t::scalar(ty::NAT), t::scalar(ty::TEXT)]).0;
+    let row = |k: u64| vec![(id(0), V::U(k)), (id(1), V::Bytes(vec![b'a' + (k % 26) as u8; (k * 37 % 151) as usize]))];
+    let mut h = VecHost::new(FILLS[0]);
+    let (tb, _) = sealed_table(&mut h, 15, &img, 1, row);
+    let pg = root::group(tb.host(), tb.root(), 0).unwrap();
+    let gv = GroupView::open(tb.host(), pg).unwrap();
+    let ld = gv.leaf(tb.shape().ordinal_of(tb.host(), id(1)).unwrap().unwrap()).unwrap();
+    assert_eq!(gv.n, GROUP_SLOTS);
+    let len = |s: u64| match gv.cell(&ld, s, s).unwrap() {
+        native_table::table::group::GCell::Bytes { len, .. } => len,
+        other => panic!("slot {s}: {other:?}"),
+    };
+    let lens: Vec<u64> = (0..GROUP_SLOTS).map(len).collect();
+    let mut r = XorShift(0x5107_2E);
+    let mut masks: Vec<[u64; 64]> = vec![[u64::MAX; 64], [1; 64], [1 << 63; 64]];
+    let mut edges = [0u64; 64];
+    edges[0] = 1;
+    edges[63] = 1 << 63;
+    masks.push(edges);
+    let mut across = [0u64; 64];
+    for w in 0..64 {
+        across[w] = if w % 2 == 0 { 0xFFFF_0000_0000_0000 } else { 0x0000_0000_0000_FFFF };
+    }
+    masks.push(across);
+    for _ in 0..40 {
+        let mut m = [0u64; 64];
+        for w in m.iter_mut() {
+            *w = match r.below(4) {
+                0 => 0,
+                1 => u64::MAX,
+                2 => r.next_u64(),
+                _ => r.next_u64() & r.next_u64() & r.next_u64(),
+            };
+        }
+        masks.push(m);
+    }
+    for m in &masks {
+        let want: u64 =
+            (0..GROUP_SLOTS).filter(|&s| m[(s / 64) as usize] >> (s % 64) & 1 != 0).map(|s| lens[s as usize]).sum();
+        assert_eq!(gv.bytes_at(&ld, m).unwrap(), want);
+    }
+}
+
+/// A countdown that queues its group into an empty compaction queue takes a block that may hold any bytes: the queue
+/// reads none it did not write. Groups 0 and 1 are rewritten and the queue drains; every free block of the row area
+/// then holds stray bytes; group 2's countdown queues it alone, and the steps rewrite group 2 only.
+#[test]
+fn a_new_queue_block_reads_only_what_it_wrote() {
+    let img = schema(&[t::scalar(ty::NAT), t::scalar(ty::TEXT)]).0;
+    let row = |k: u64| vec![(id(0), V::U(k)), (id(1), V::Bytes(vec![b'a' + (k % 26) as u8; 1_900]))];
+    let half = |tb: &mut Table<'_, VecHost>, model: &mut Rows, g: u64| {
+        let keys: Vec<u64> = model.iter().filter(|(_, (rid, _))| rid / GROUP_SLOTS == g).map(|(k, _)| *k).collect();
+        for key in &keys[..120] {
+            tb.remove(&mut key_scratch(), &mut Src::new(&[(id(0), V::U(*key))])).unwrap();
+            model.remove(key);
+        }
+    };
+    per_fill(|h, _| {
+        let (mut tb, mut model) = sealed_table(h, 14, &img, 3, row);
+        let mut units = Units::default();
+        half(&mut tb, &mut model, 0);
+        half(&mut tb, &mut model, 1);
+        run_all(&mut tb, &mut units);
+        assert_eq!(root::u64_at(tb.host(), tb.root(), root::COMPACT_HEAD).unwrap(), 0, "the queue drained");
+        let mut free = AreaRecord::read(tb.host(), tb.root(), 0).unwrap().free_head;
+        let mut strayed = 0;
+        while free != 0 {
+            let s = tb.host_mut().get_mut(Region::Block(free)).unwrap();
+            free = rd_u64(s, 0).unwrap();
+            s[8..].fill(0xEE);
+            strayed += 1;
+        }
+        assert!(strayed > 0, "the row area has free blocks");
+        let pages: Vec<u64> = (0..3).map(|g| root::group(tb.host(), tb.root(), g).unwrap()).collect();
+        half(&mut tb, &mut model, 2);
+        let q = root::u64_at(tb.host(), tb.root(), root::COMPACT_HEAD).unwrap();
+        let s = tb.host().get(Region::Block(q)).unwrap();
+        let queue = (rd_u16(s, 8).unwrap(), rd_u16(s, 10).unwrap(), rd_u64(s, 16).unwrap(), rd_u64(s, 32).unwrap());
+        assert_eq!(queue, (0, 1, 0, 2), "(head, entries, next block, first group)");
+        run_all(&mut tb, &mut units);
+        let after: Vec<u64> = (0..3).map(|g| root::group(tb.host(), tb.root(), g).unwrap()).collect();
+        assert_eq!((after[0], after[1]), (pages[0], pages[1]), "groups 0 and 1 stay");
+        assert_ne!(after[2], pages[2], "group 2 is rewritten");
+        check_reads(&tb, &model);
+        check_groups(&tb);
+    });
+}
+
 /// Rows of a 120-byte Text, 4,096 to a group: a group thinned to 1,024 live rows is rewritten again after half of
 /// those are deleted, down to the rows one image page holds; then its countdowns skip the rewrite.
 #[test]

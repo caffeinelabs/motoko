@@ -7,11 +7,11 @@
 //! one whole group (`seal`), unless the rewrite would give back no page (`frees_a_page`); a drop frees one group.
 //! The seal of a full group is no job: the write that fills the group runs it (`write::freeze`).
 //!
-//! **Compaction queue** `NTQB` (area 0, zero-filled when allocated): {magic u32 @0; `FORMAT_TABLE` u16 @4;
-//! kind u8 @6 (1 compaction); head u16 @8 (the next entry to pop); entries written u16 @10; next block u64
-//! @16 (towards the tail); 508 group numbers u64 from @32}. The table root names the head block at 112 and
-//! the tail block at 120, and at 128 a group a write recorded for the next step to push (`after_patch`). A
-//! group is queued at most once (its group page's flag bit 1).
+//! **Compaction queue** `NTQB` (area 0; a new block gets its header written, each entry is written when pushed):
+//! {magic u32 @0; `FORMAT_TABLE` u16 @4; kind u8 @6 (1 compaction); head u16 @8 (the next entry to pop); entries
+//! written u16 @10; next block u64 @16 (towards the tail); 508 group numbers u64 from @32}. The table root names
+//! the head block at 112 and the tail block at 120, and at 128 a group a write recorded for the next step to push
+//! (`after_patch`). A group is queued at most once (its group page's flag bit 1).
 
 use crate::consts::{magic, FORMAT_TABLE, PAGE, PATCH_FOLD_BLOCKS, PATCH_UNITS_PER_DIR};
 use crate::fault::{rt, Corruption, Fault};
@@ -41,12 +41,15 @@ fn push<H: PageHost>(h: &mut H, tbl: u64, g: u64) -> Result<(), Fault> {
     let tail = root::u64_at(&*h, tbl, root::COMPACT_TAIL)?;
     let n = if tail == 0 { Q_PER_BLOCK } else { u64::from(rd_u16(h.get(Region::Block(tail))?, Q_ENTRIES)?) };
     let tail = if n >= Q_PER_BLOCK {
-        let b = crate::area::alloc_zeroed(h, tbl, 0)?;
+        let b = crate::area::alloc_block(h, tbl, 0)?;
         {
             let s = h.get_mut(Region::Block(b))?;
             put_u32(s, 0, magic::NTQB)?;
             put_u16(s, 4, FORMAT_TABLE)?;
             put_u8(s, Q_KIND, 1)?;
+            put_u16(s, Q_HEAD, 0)?;
+            put_u16(s, Q_ENTRIES, 0)?;
+            put_u64(s, Q_NEXT, 0)?;
         }
         if tail != 0 {
             put_u64(h.get_mut(Region::Block(tail))?, Q_NEXT, b)?;

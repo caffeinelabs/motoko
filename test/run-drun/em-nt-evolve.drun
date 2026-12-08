@@ -20,8 +20,8 @@ upgrade $ID em-nt-evolve/version-type.mo ""
 upgrade $ID em-nt-evolve/version-nonoption.mo ""
 upgrade $ID em-nt-evolve/version-scalar.mo ""
 ingress $ID check "DIDL\x00\x00"
-# The second change costs more on orders by less than 600 instructions for each row group it
-# holds more than few
+# The second change costs more on orders, which holds more row groups than few, but reads no row:
+# it costs less than two instructions more for each row orders holds more than few
 upgrade $ID em-nt-evolve/version3.mo ""
 ingress $ID check "DIDL\x00\x00"
 ingress $ID write "DIDL\x00\x00"

@@ -640,7 +640,8 @@ impl<'h, H: PageHost + ?Sized> GroupView<'h, H> {
             e.checked_sub(a).map(u64::from).ok_or(self.bad(Corruption::Order, at))
         };
         let mut sum = 0u64;
-        // The inline values: each slot's two offsets in its cell segment.
+        // The inline values: a slot's value lies between its offset and the next slot's in its cell segment, so a
+        // run of marked slots takes the bytes between the offsets of its first slot and of the slot after it.
         for j in 0..ld.cell_segs() {
             let sg = self.seg(u64::from(ld.first_seg).wrapping_add(j))?;
             let (first, k) = (u64::from(sg.first), u64::from(sg.positions));
@@ -652,9 +653,15 @@ impl<'h, H: PageHost + ?Sized> GroupView<'h, H> {
                 let hi = if w.wrapping_add(1).wrapping_mul(64) > end { !(u64::MAX << (end % 64)) } else { u64::MAX };
                 let mut d = word(w) & lo & hi;
                 while d != 0 {
-                    let i = w.wrapping_mul(64).wrapping_add(u64::from(d.trailing_zeros())).wrapping_sub(first);
-                    sum = sum.saturating_add(len(b, body.wrapping_add(i.wrapping_mul(4)))?);
-                    d &= d.wrapping_sub(1);
+                    let s = d.trailing_zeros();
+                    let n = (d >> s).trailing_ones();
+                    let i = w.wrapping_mul(64).wrapping_add(u64::from(s)).wrapping_sub(first);
+                    let a = body.wrapping_add(i.wrapping_mul(4));
+                    let e = a.wrapping_add(u64::from(n).wrapping_mul(4));
+                    let bytes = rd_u32(b, e)?.checked_sub(rd_u32(b, a)?).ok_or(self.bad(Corruption::Order, a))?;
+                    sum = sum.saturating_add(u64::from(bytes));
+                    // The run's bits and those below it cleared; s + n ≤ 64.
+                    d &= u64::MAX.checked_shl(s.wrapping_add(n)).unwrap_or(0);
                 }
             }
         }
