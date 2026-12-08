@@ -42,3 +42,7 @@ error[M0281]: this call takes the argument that builds a native table as a type 
     ┌─ nt-build-place.mo:56:12
  56 │      ignore pass<Prim.NtCreate>();
     │             ^^^^^^^^^^^^^^^^^^^^^ 
+error[M0281]: a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+    ┌─ nt-build-place.mo:67:27
+ 67 │    let derived : Nat = keep()
+    │                            ^^ 

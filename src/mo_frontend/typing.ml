@@ -1734,6 +1734,12 @@ let erase_implicits args =
 let nt_create_msg =
   "a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function"
 
+(* Whether the file [path] lies directly in the directory [dir], however either is spelled: with or
+   without a leading `./` or a trailing slash *)
+let file_in_dir dir path =
+  let norm p = Lib.FilePath.normalise (Filename.concat p ".") in
+  norm (Filename.dirname path) = norm dir
+
 let migration_use_msg =
   "the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value"
 
@@ -2013,11 +2019,12 @@ let nt_codec_candidate hole_typ =
     prim_call_candidate hole_typ "ntCodec" [blob layout; blob labels])
 
 (** The built-in implicit for a hole of type [Prim.NtCreate]: a call of the privileged
-    [Prim.@ntCreate()] where a native table can be built, and nothing anywhere else. [None] when
-    the hole has another type. *)
-let nt_create_candidate env hole_typ =
+    [Prim.@ntCreate()] where a native table can be built, and nothing anywhere else, nor in a
+    function derived for an implicit argument ([depth] > 0), which can be kept and called anywhere.
+    [None] when the hole has another type. *)
+let nt_create_candidate ~depth env hole_typ =
   match T.normalize hole_typ, env.table_site with
-  | T.Prim T.NtCreate, Table -> Some (Ok (prim_call_candidate hole_typ "ntCreate" []))
+  | T.Prim T.NtCreate, Table when depth = 0 -> Some (Ok (prim_call_candidate hole_typ "ntCreate" []))
   | T.Prim T.NtCreate, _ -> Some (Error HoleNtCreate)
   | _ -> None
 
@@ -2107,6 +2114,9 @@ module ImplicitHoles = struct
       | _ -> None)
     | _ -> None
 
+  (* A derivation that needs the argument that builds a native table fails as that argument does *)
+  let needs_nt_create = List.exists (function (_, _, HoleNtCreate) -> true | _ -> false)
+
   let structural_kind_tag = function `Record _ -> `Record | `Tuple _ -> `Tuple | `Variant _ -> `Variant
 
   let is_matching_structural_combiner {kind; ret; _} typ =
@@ -2170,7 +2180,7 @@ module ImplicitHoles = struct
   let rec resolve_hole ~depth ~rec_bindings env at ({hole_name; hole_typ} as hole) =
 
     (* The argument that builds a native table is never taken from scope *)
-    match nt_create_candidate env hole_typ with
+    match nt_create_candidate ~depth env hole_typ with
     | Some r -> r
     | None ->
 
@@ -2243,6 +2253,7 @@ module ImplicitHoles = struct
     let derive sites = derived (try_derive ~depth (matching_with_holes hole sites)) in
     match Search.resolve env hole_name derive with
     | Some (`Committed (Ok term), _) -> Ok term
+    | Some (`Committed (Error (_, InnerErrors errs)), _) when needs_nt_create errs -> Error HoleNtCreate
     | Some (`Committed (Error e), from_lib) ->
       suggest (if from_lib then lib_fields_with_holes else lib_fields) (Some e)
     | Some (`Ambiguous cs, false) -> Error (HoleAmbiguous cs)
@@ -2287,6 +2298,7 @@ module ImplicitHoles = struct
     let structural sites = derived (try_derive_structural info (matching_structural info hole sites) ~depth) in
     match Search.resolve env hole_name structural with
     | Some (`Committed (Ok term), _) -> Ok term
+    | Some (`Committed (Error (_, InnerErrors errs)), _) when needs_nt_create errs -> Error HoleNtCreate
     | Some (`Committed (Error e), from_lib) ->
       suggest (if from_lib then lib_fields_structural else lib_fields) (Some e)
     | Some (`Ambiguous cs, false) -> Error (HoleAmbiguous cs)
@@ -4882,10 +4894,9 @@ and infer_migration_chain env at =
        {left = {file; line = 1; column = 0 };
         right = {file; line = 1; column = 0 } }
      in
-     let norm_path = Lib.FilePath.normalise path in
      let chain =
        T.Env.fold (fun lib info acc ->
-           if Filename.dirname lib <> norm_path
+           if not (file_in_dir path lib)
            then acc else
            match Type.normalize info.lib_typ with
              | T.Obj(T.Module, fields, _) as mod_typ ->
@@ -5920,7 +5931,7 @@ let infer_imports env ds =
 (* Modules of the --enhanced-migration chain: the files of its directory with a `migration` field *)
 let in_migration_dir path =
   match !Flags.enhanced_migration with
-  | Some dir -> Filename.dirname path = Lib.FilePath.normalise dir
+  | Some dir -> file_in_dir dir path
   | None -> false
 
 let is_migration_lib env path =

@@ -17,7 +17,13 @@ actor {
   // keeps in `ids` the ids of the table `swapped` held before and of the table of `none`
   let alias = places;
   var swapped = NativeTable.empty<Nat, Nat>().build();
-  var ids : [Nat64] = [];
+  // The initializer of `ids` gives the transient field `side` a table of its own, which stays until
+  // the next upgrade sets `side` to the table of `places`; `ids` keeps its id until `share`
+  transient var side = places;
+  var ids : [Nat64] = do {
+    side := NativeTable.empty<Text, Text>().build();
+    [side.id]
+  };
 
   func user(i : Nat) : User {
     let city = switch i % 3 { case 0 { "Basel" } case 1 { "Bern" } case _ { "Chur" } };
@@ -61,6 +67,17 @@ actor {
     swapped.add(3, 4);
     ids := [swapped.id, none.id];
     swapped := counts
+  };
+
+  public func addSide() : async () {
+    side.add("Chur", "on the Plessur");
+    Prim.debugPrint(debug_show (side.size(), side.get("Chur"), places.get("Chur")))
+  };
+
+  // A call through the id of the table the initializer of `ids` gave `side`
+  public query func staleSide() : async () {
+    let t = { id = ids[0]; indexes = []; codec = NativeTable.empty<Text, Text>().codec };
+    Prim.debugPrint(debug_show t.size())
   };
 
   public query func held() : async () {

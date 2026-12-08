@@ -13,7 +13,15 @@ ingress $ID __motoko_stabilize_before_upgrade "DIDL\x00\x00"
 upgrade $ID em-nt-unheld/version2.mo ""
 ingress $ID __motoko_destabilize_after_upgrade "DIDL\x00\x00"
 ingress $ID check "DIDL\x00\x00"
-# An install whose migration puts its table in no field drops the store at once
+# Ids stay unique across the graph copy: a table built after it never takes the id of a freed
+# table, so a read or a write through that id traps
+upgrade $ID em-nt-unheld/version3.mo ""
+ingress $ID check "DIDL\x00\x00"
+ingress $ID lost "DIDL\x00\x00"
+ingress $ID lostWrite "DIDL\x00\x00"
+ingress $ID check "DIDL\x00\x00"
+# An install whose migration puts its table in no field drops the store at once. Its migration
+# directory is spelled with a leading `./` and a trailing slash
 reinstall $ID em-nt-unheld/version-none.mo ""
 ingress $ID check "DIDL\x00\x00"
 ingress $ID lost "DIDL\x00\x00"

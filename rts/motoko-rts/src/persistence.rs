@@ -20,6 +20,7 @@ use crate::{
         LEGACY_VERSION_NO_STABLE_MEMORY, LEGACY_VERSION_REGIONS, LEGACY_VERSION_SOME_STABLE_MEMORY,
         VERSION_GRAPH_COPY_NO_REGIONS, VERSION_GRAPH_COPY_REGIONS,
         VERSION_GRAPH_COPY_V1_NO_REGIONS, VERSION_GRAPH_COPY_V1_REGIONS,
+        VERSION_GRAPH_COPY_V2_NO_REGIONS, VERSION_GRAPH_COPY_V2_REGIONS,
         VERSION_STABLE_HEAP_NO_REGIONS, VERSION_STABLE_HEAP_REGIONS,
     },
     rts_trap_with,
@@ -82,7 +83,8 @@ struct PersistentMetadata {
     native_store: usize,
     /// The count of native tables the canister has made. Each table's id holds the count before
     /// it, so no table's id equals an earlier table's, also once the store is gone and built
-    /// again. It is the last field: an upgrade from a runtime without it reads 0, as above.
+    /// again, and after an upgrade by graph copy, which carries the count. It is the last field:
+    /// an upgrade from a runtime without it reads 0, as above.
     native_tables_made: u64,
 }
 
@@ -180,6 +182,8 @@ unsafe fn use_enhanced_orthogonal_persistence() -> bool {
         | VERSION_GRAPH_COPY_REGIONS
         | VERSION_GRAPH_COPY_V1_NO_REGIONS
         | VERSION_GRAPH_COPY_V1_REGIONS
+        | VERSION_GRAPH_COPY_V2_NO_REGIONS
+        | VERSION_GRAPH_COPY_V2_REGIONS
         | LEGACY_VERSION_NO_STABLE_MEMORY
         | LEGACY_VERSION_SOME_STABLE_MEMORY
         | LEGACY_VERSION_REGIONS => false,
@@ -459,8 +463,8 @@ pub unsafe fn drop_native_store(store: &mut usize) {
 }
 
 /// At the end of an install or upgrade, after the migration: drops the native-table store, when
-/// one exists. A program that links this runtime, without native tables, has no stable field
-/// that holds a table; the runtime with native tables frees only the tables no such field holds.
+/// one exists. A program that links this runtime, without native tables, has no field that holds
+/// a table; the runtime with native tables frees only the tables no such field holds.
 #[cfg(not(feature = "native_table"))]
 #[ic_mem_fn]
 pub unsafe fn free_unheld_tables<M: Memory>(_mem: &mut M, _ids: Value) {

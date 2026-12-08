@@ -5860,7 +5860,10 @@ module StableMem = struct
   (* V1 graph-copy: last-page record carries a 16-byte extension with extra GC roots. *)
   let version_graph_copy_v1_no_regions = Int64.of_int 7
   let version_graph_copy_v1_regions = Int64.of_int 8
-  let version_max = version_graph_copy_v1_regions
+  (* V2 graph-copy: the V1 record with the count of native tables made in front of it. *)
+  let version_graph_copy_v2_no_regions = Int64.of_int 9
+  let version_graph_copy_v2_regions = Int64.of_int 10
+  let version_max = version_graph_copy_v2_regions
 
   let register_globals env =
     (* size (in pages) *)
@@ -9431,6 +9434,9 @@ module NewStableMemory = struct
     StableMem.get_version env ^^
     compile_eq_const StableMem.version_graph_copy_v1_no_regions ^^
     G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+    StableMem.get_version env ^^
+    compile_eq_const StableMem.version_graph_copy_v2_no_regions ^^
+    G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
     E.if1 I64Type
     begin
       compile_unboxed_const StableMem.version_stable_heap_no_regions
@@ -9440,6 +9446,9 @@ module NewStableMemory = struct
       compile_eq_const StableMem.version_graph_copy_regions ^^
       StableMem.get_version env ^^
       compile_eq_const StableMem.version_graph_copy_v1_regions ^^
+      G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+      StableMem.get_version env ^^
+      compile_eq_const StableMem.version_graph_copy_v2_regions ^^
       G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
       E.else_trap_with env "Unsupported stable memory version when upgrading from graph-copy-based stabilization" ^^
       compile_unboxed_const StableMem.version_stable_heap_regions
@@ -10479,6 +10488,12 @@ module Persistence = struct
     G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
     get_persistence_version env ^^
     compile_eq_const StableMem.version_graph_copy_v1_regions ^^
+    G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+    get_persistence_version env ^^
+    compile_eq_const StableMem.version_graph_copy_v2_no_regions ^^
+    G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+    get_persistence_version env ^^
+    compile_eq_const StableMem.version_graph_copy_v2_regions ^^
     G.i (Binary (Wasm_exts.Values.I64 I64Op.Or))
 
   let use_enhanced_orthogonal_persistence env =

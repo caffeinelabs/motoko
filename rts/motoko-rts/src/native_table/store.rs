@@ -24,7 +24,7 @@
 //! the root block of every table the store holds. A map page covers 32 partitions; the state
 //! holds one map page reference per 32 partitions, 0 until a root block in them is recorded. It also
 //! holds the head of the list of the store's tables, newest first, which the root blocks link on,
-//! and the count of the checks that free the tables no stable field holds.
+//! and the count of the checks that free the tables no field holds.
 //!
 //! A partition's freed pages form a stack inside it. A stack block is the first block of a free
 //! page: word 0 links to the block below (0 at the bottom) and words 1 to 511 hold page
@@ -75,7 +75,7 @@ struct State {
     records: [Record; MAX_PARTITIONS],
     /// The root block of the newest table the store holds, 0 for none.
     tables: u64,
-    /// The count of the checks for the tables no stable field holds.
+    /// The count of the checks for the tables no field holds.
     checks: u64,
 }
 
@@ -259,7 +259,7 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         unsafe { &mut (*self.state()).tables }
     }
 
-    /// The count of the checks for the tables no stable field holds. Only while the store exists.
+    /// The count of the checks for the tables no field holds. Only while the store exists.
     pub fn checks(&mut self) -> &mut u64 {
         unsafe { &mut (*self.state()).checks }
     }

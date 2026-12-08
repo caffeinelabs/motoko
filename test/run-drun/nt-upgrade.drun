@@ -1,9 +1,14 @@
 # Rows and handles survive an upgrade that keeps main memory, and writes keep working after it.
-# A table no stable field holds at the end of an upgrade is freed, and a call through its id traps
+# A table no field holds at the end of an upgrade is freed, and a call through its id traps
 install $ID nt-upgrade/tables.mo ""
 ingress $ID put "DIDL\x00\x00"
 ingress $ID check "DIDL\x00\x00"
+# A table a stable field's initializer gives a transient field stays while the field holds it, and
+# the next upgrade, which sets the field again, frees it
+ingress $ID addSide "DIDL\x00\x00"
+ingress $ID staleSide "DIDL\x00\x00"
 upgrade $ID nt-upgrade/tables.mo ""
+ingress $ID staleSide "DIDL\x00\x00"
 ingress $ID check "DIDL\x00\x00"
 ingress $ID write "DIDL\x00\x00"
 ingress $ID check "DIDL\x00\x00"

@@ -1,4 +1,4 @@
-//MOC-FLAG --enhanced-orthogonal-persistence --enhanced-migration em-nt-unheld/migrations_none --package native-table ../../lib/native-table
+//MOC-FLAG --enhanced-orthogonal-persistence --enhanced-migration ./em-nt-unheld/migrations_none/ --package native-table ../../lib/native-table
 
 import Prim "mo:⛔";
 import NativeTable "mo:native-table/NativeTable";

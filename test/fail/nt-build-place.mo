@@ -55,5 +55,14 @@ actor {
   let passed = do {
     ignore pass<Prim.NtCreate>();
     0
-  }
+  };
+
+  // A function the compiler derives from `build` for an implicit argument, even where a table can
+  // be built: it can be kept and called anywhere later
+  transient var later : ?(NativeTable.Builder<Nat, User> -> Users) = null;
+  func keep(build : (implicit : NativeTable.Builder<Nat, User> -> Users)) : Nat {
+    later := ?build;
+    0
+  };
+  let derived : Nat = keep()
 }

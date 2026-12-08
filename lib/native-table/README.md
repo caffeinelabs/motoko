@@ -21,11 +21,11 @@ import NativeTable "mo:native-table/NativeTable"
   error M0280.
 - Tables run in compiled code only. The interpreter, `moc -r`, traps on a table call with
   `native tables need compiled code`.
-- At the end of every install and upgrade, a table no stable field holds is freed: its memory goes
-  back for the other tables, and when no stable field holds a table, all table memory goes back to
-  the heap. A table a migration builds and puts in no field is freed then too. There is no call
-  that drops a table: a `var` field given another table keeps the old one until the next upgrade,
-  and a table that two fields hold stays while either holds it.
+- At the end of every install and upgrade, a table no actor field, stable or transient, holds is
+  freed: its memory goes back for the other tables, and when no field holds a table, all table
+  memory goes back to the heap. A table a migration builds and puts in no field is freed then too.
+  There is no call that drops a table: a `var` field given another table keeps the old one until
+  the next upgrade, and a table that two fields hold stays while either holds it.
 - Tables live in their own part of Wasm memory, taken in steps of 64 MiB: the first table takes
   64 MiB at once, and the tables grow by 64 MiB whenever they fill what they have. A step that no
   longer holds any table data goes back at once, for the program's other objects.
@@ -33,7 +33,7 @@ import NativeTable "mo:native-table/NativeTable"
   collection, and large tables do not put off collecting other garbage. Table memory still counts
   when memory is nearly full, where collections run more often.
 - Tables survive upgrades that keep main memory. An upgrade by graph copy traps while a table exists,
-  that is, while a stable field holds one (see Traps).
+  that is, while a field holds one (see Traps).
 - A stable table's key type cannot change in an upgrade. Its row type changes through `evolve` in the
   upgrade's migration function (see Change the row type at upgrade).
 
@@ -435,7 +435,7 @@ Each message starts with `native table: `.
 | `a new field is not an option` | `evolve` | a field the old row type lacks is not of an option type |
 | `a row that is a scalar cannot change` | `evolve` | the old or the new row type is a scalar, and the two differ |
 | `not a table of this key and row type` | every call on a table | a handle that does not name a table this program made with these key and row types, for example a record built by hand, a handle of a table an upgrade freed, or a table value or a view from before an `evolve` that changed the table's row type, unless a later `evolve` returned the table to that row type; and `add`, `insert`, `tryAdd`, `update`, `upsert`, `append` or `evolve` on a view |
-| `graph-copy stabilization is not possible while a table exists` | `__motoko_stabilize_before_upgrade` | the start of an upgrade by graph copy, while a stable field holds a table |
+| `graph-copy stabilization is not possible while a table exists` | `__motoko_stabilize_before_upgrade` | the start of an upgrade by graph copy, while a field holds a table |
 
 ## With OQL
 

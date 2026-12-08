@@ -25,8 +25,8 @@
     with a dropped field at once, and upkeep gives back the dropped field's
     memory; table memory goes back to the heap in steps of 64 MiB once a step
     holds no table data, and growing tables neither start nor put off garbage
-    collection; a table no stable field holds at the end of an install or
-    upgrade is freed, and when no stable field holds a table, all table memory
+    collection; a table no actor field holds at the end of an install or
+    upgrade is freed, and when no field holds a table, all table memory
     goes back to the heap. The compiler
     supplies a table's codec from its key and row types and rejects types a
     table cannot have with the new error M0279; `moc.js` rejects a program
@@ -36,6 +36,10 @@
     holds a table only as the field's own type, not inside another value (new
     error M0282); and only the upgrade calls an enhanced-migration function,
     which no program can call or use as a value (new error M0283) (#6492).
+
+  * bugfix: `--enhanced-migration` accepts its directory also with a leading
+    `./` or a trailing slash, which before found no migration modules
+    (#6492).
 
   * bugfix: `Prim.shiftRight` by 2^31 or more returns 0 instead of a wrong
     value, and `Prim.shiftLeft` of a nonzero value traps with "left shift

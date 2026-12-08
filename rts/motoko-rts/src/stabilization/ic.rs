@@ -8,7 +8,7 @@ use crate::{
     memory::Memory,
     persistence::{
         compatibility::TypeDescriptor, get_dedup_table_ptr, get_migration_functions_ptr,
-        restore_stable_type, set_dedup_table_ptr, set_migration_functions_ptr,
+        native_tables_made, restore_stable_type, set_dedup_table_ptr, set_migration_functions_ptr,
         set_upgrade_instructions,
     },
     rts_trap_with,
@@ -71,8 +71,8 @@ pub unsafe fn start_graph_stabilization<M: Memory>(
     old_candid_data: Value,
     old_type_offsets: Value,
 ) {
-    // Every install and upgrade ends by freeing the tables no stable field holds, and drops the
-    // store when no field holds any, so a table exists exactly while the store does. The runtime
+    // Every install and upgrade ends by freeing the tables no field holds, and drops the store
+    // when no field holds any, so a table exists exactly while the store does. The runtime
     // without native tables checks too: a canister that made tables may have switched to it.
     if *crate::persistence::native_store_location() != 0 {
         rts_trap_with(
@@ -146,6 +146,7 @@ unsafe fn write_metadata() {
         &mut state.instruction_meter,
         state.serialization.dedup_table_address,
         state.serialization.migrations_list_address,
+        *native_tables_made(),
     );
 }
 
@@ -171,6 +172,8 @@ pub unsafe fn start_graph_destabilization<M: Memory>(mem: &mut M) {
     instruction_meter.start();
     let (metadata, last_page_record) = StabilizationMetadata::load(mem);
     restore_stable_type(mem, &metadata.type_descriptor);
+    // Tables made after the upgrade go on counting, so none takes the id of an earlier table.
+    *native_tables_made() = last_page_record.native_tables_made;
     moc_stable_mem_set_size(metadata.serialized_data_start / PAGE_SIZE);
 
     // Stop the GC until the incremental graph destabilization has been completed.

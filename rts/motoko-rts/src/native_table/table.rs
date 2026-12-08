@@ -1571,13 +1571,13 @@ pub unsafe fn nt_maintain<M: Memory>(mem: &mut M, id: u64, codec: Value, budget:
     (or_trap(table.wake()) != Wake::Idle) as u64
 }
 
-/// Frees every table no stable field holds, at the end of an install or upgrade, once every stable
-/// field holds its final value: `ids`, an array of Nat64, holds the id of each stable field whose
-/// type is a table's. A table whose root block one of them names is held, also when the id was kept
-/// from an earlier table at that root block. When they name none, the whole store goes back to the
-/// heap (`drop_native_store`). Otherwise each other table on the store's list is taken off it, its
-/// root block is no longer recorded, so a call through its id traps, and its pages go back
-/// (`Table::free`), its map page among them.
+/// Frees every table no field holds, at the end of an install or upgrade, once every field holds
+/// its final value: `ids`, an array of Nat64, holds the id of each actor field, stable or
+/// transient, whose type is a table's. A table whose root block one of them names is held, also
+/// when the id was kept from an earlier table at that root block. When they name none, the whole
+/// store goes back to the heap (`drop_native_store`). Otherwise each other table on the store's
+/// list is taken off it, its root block is no longer recorded, so a call through its id traps, and
+/// its pages go back (`Table::free`), its map page among them.
 #[ic_mem_fn(ic_only)]
 pub unsafe fn free_unheld_tables<M: Memory>(mem: &mut M, ids: Value) {
     let store = native_store_location();
