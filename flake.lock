@@ -117,11 +117,11 @@
     "motoko-core-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796386939,
-        "narHash": "sha256-v2Vp0/we5G+Ozie1M5IdYD+qOhalFQeJN7M/xZDiPHc=",
+        "lastModified": 1796636373,
+        "narHash": "sha256-bIlzF88L5aKz8U1/3jA9JRguTYskkpRIGwOeuaA6nig=",
         "owner": "caffeinelabs",
         "repo": "motoko-core",
-        "rev": "cd3aabfb6f17c3cf4f473b4f3a789e95d18c43a6",
+        "rev": "41453430e4e55d59ab07b2b0462e0e9a4ca88643",
         "type": "github"
       },
       "original": {
