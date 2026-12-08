@@ -1,5 +1,15 @@
 # Motoko compiler changelog
 
+## Next
+
+* motoko (`moc`)
+
+  * bugfix: storing a `?null` into a mutable location of type `?Null` (a
+    `var`, a `[var ?Null]` element or a `var` field) skipped the garbage
+    collector's write barrier, although `?null` is a heap object. A store
+    while an incremental GC was running could leave a dangling pointer
+    (#6562).
+
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)
