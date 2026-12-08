@@ -322,13 +322,12 @@ options, and `scalar` is the elements' scalar type. A field of an array of recor
 per field of the record, as `"history.amount"`, with that field's scalar type, and
 `array.optional` says whether that field is an option.
 
-A step of upkeep rewrites one group of up to 4,096 rows without its removed rows once removals
-have taken half the rows it held (and before 1,024 removed rows build up), or without the values of
-a field `evolve` dropped, unless that would give back no memory, or once replacements have left it
-with many changed fields; drops a group with no
-row left; gives back part of the memory of the rows `clear()` removed; or gives back pages that
-removed rows left empty, which it looks for once removals have freed about a sixteenth of the
-table's memory since it last looked; `maintain` can go past
+A step of upkeep rewrites one group of up to 4,096 rows without its removed rows once removals have
+taken half the rows it held (and before 1,024 removed rows build up), or without the values of a
+field `evolve` dropped, unless that would give back no memory, or once replacements have left it with
+many changed fields; drops a group with no row left; gives back part of the memory of the rows
+`clear()` removed; or gives back pages that removed rows left empty, which it looks for once removals
+have freed about a sixteenth of the table's memory since it last looked; `maintain` can go past
 `budget` by the step it started last. Each write already runs one step when work is pending. Call
 `maintain`, from a timer for example, for a table that receives no writes.
 

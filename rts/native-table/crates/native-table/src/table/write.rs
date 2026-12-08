@@ -882,18 +882,14 @@ fn pack<H: PageHost>(h: &mut H, tbl: u64, desc: u64, tail: u64) -> Result<(), Fa
         return Ok(());
     }
     // The blocks but the tail block, linked, then freed at once.
-    let (mut first, mut last, mut n) = (0u64, 0u64, 0u32);
+    let mut chain = crate::area::Chain::default();
     for k in 0..blocks.min(BUFFER_BLOCKS_MAX) {
         let b = buffer::u64_of(&*h, desc, D_RECORDS.wrapping_add(k.wrapping_mul(16)))?;
         if b != tail {
-            put_u64(h.get_mut(Region::Block(b))?, 0, first)?;
-            last = if first == 0 { b } else { last };
-            (first, n) = (b, n.wrapping_add(1));
+            chain.link(h, b)?;
         }
     }
-    if first != 0 {
-        crate::area::free_chain(h, tbl, 0, first, last, n)?;
-    }
+    chain.free(h, tbl, 0)?;
     let pos = buffer::u16_of(&*h, tail, H_OPEN_POS)?;
     let hh = buffer::u16_of(&*h, tail, buffer::H_H)?;
     let w16 = |x: u64| u16::try_from(x).map_err(|_| rt(Corruption::Range, x));

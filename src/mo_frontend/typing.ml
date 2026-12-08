@@ -1984,6 +1984,14 @@ let sub_or_bimatch_func tbs args rets req_args req_rets =
       Some inst
     with Bi_match.Bimatch _ -> None
 
+(** A candidate for a hole of type [hole_typ]: a call of the privileged [Prim.@<id>] on [args] *)
+let prim_call_candidate hole_typ id args =
+  let mk e = e @? no_region in
+  let callee = mk (dot_module_exp (ImplicitLibE "@prim") (("@" ^ id) @@ no_region)) in
+  let inst = Source.annotate [] None no_region in
+  let path = mk (CallE (None, callee, inst, (false, ref (mk (TupE args))))) in
+  { path; typ = hole_typ; module_ref_opt = None; desc = "Prim." ^ id; id }
+
 (** The built-in implicit for a hole of type [Prim.NtCodec<(K, R)>]: a call of the privileged
     [Prim.@ntCodec<(K, R)>(layout, labels)], with both Blobs computed from K and R, or why K and R
     are not accepted. For [Prim.NtCodec<(K, P, R)>], the codec of a write that can create a row
@@ -2001,24 +2009,15 @@ let nt_codec_candidate hole_typ =
     | T.Tup [k; p; r; u] when T.eq u T.unit -> Some (Nt_codec.viewed k p r)
     | _ -> None in
   blobs |> Result.map (fun (layout, labels) ->
-    let mk e = e @? no_region in
-    let blob s = mk (LitE (ref (BlobLit s))) in
-    let callee = mk (dot_module_exp (ImplicitLibE "@prim") ("@ntCodec" @@ no_region)) in
-    let inst = Source.annotate [] None no_region in
-    let path = mk (CallE (None, callee, inst, (false, ref (mk (TupE [blob layout; blob labels]))))) in
-    { path; typ = hole_typ; module_ref_opt = None; desc = "Prim.ntCodec"; id = "ntCodec" })
+    let blob s = LitE (ref (BlobLit s)) @? no_region in
+    prim_call_candidate hole_typ "ntCodec" [blob layout; blob labels])
 
 (** The built-in implicit for a hole of type [Prim.NtCreate]: a call of the privileged
     [Prim.@ntCreate()] where a native table can be built, and nothing anywhere else. [None] when
     the hole has another type. *)
 let nt_create_candidate env hole_typ =
   match T.normalize hole_typ, env.table_site with
-  | T.Prim T.NtCreate, Table ->
-    let mk e = e @? no_region in
-    let callee = mk (dot_module_exp (ImplicitLibE "@prim") ("@ntCreate" @@ no_region)) in
-    let inst = Source.annotate [] None no_region in
-    let path = mk (CallE (None, callee, inst, (false, ref (mk (TupE []))))) in
-    Some (Ok { path; typ = hole_typ; module_ref_opt = None; desc = "Prim.ntCreate"; id = "ntCreate" })
+  | T.Prim T.NtCreate, Table -> Some (Ok (prim_call_candidate hole_typ "ntCreate" []))
   | T.Prim T.NtCreate, _ -> Some (Error HoleNtCreate)
   | _ -> None
 

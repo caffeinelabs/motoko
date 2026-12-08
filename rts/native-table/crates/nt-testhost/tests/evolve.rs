@@ -437,6 +437,14 @@ fn group_pages(tb: &Table<'_, VecHost>) -> Vec<u64> {
     (0..open_group(tb)).map(|g| root::group(tb.host(), tb.root(), g).unwrap()).collect()
 }
 
+/// Versions 1 and 2 of a row type whose fields have the types `tys`, the key first: version 2 drops field 1.
+fn dropping_field_1(tys: [Vec<u8>; 3]) -> (Vec<VCol>, Vec<VCol>) {
+    let v1: Vec<VCol> = tys.into_iter().map(|ty| VCol { ty, added: 1, dropped: 0, default: None }).collect();
+    let mut v2 = v1.clone();
+    v2[1].dropped = 2;
+    (v1, v2)
+}
+
 /// 40,960 rows of a 200-byte Text: dropping the Text queues every sealed group, the open group the change seals
 /// among them; upkeep rewrites each without it, its image down to one page, and every row reads back without it.
 /// Dropping a Bool from rows of a short Text also queues every group, but no rewrite would give back a page, so
@@ -444,10 +452,7 @@ fn group_pages(tb: &Table<'_, VecHost>) -> Vec<u64> {
 #[test]
 fn a_dropped_field_queues_every_sealed_group_and_upkeep_rewrites_those_that_free_a_page() {
     for fill in FILLS {
-        let col = |ty: Vec<u8>| VCol { ty, added: 1, dropped: 0, default: None };
-        let v1 = [col(t::scalar(ty::NAT)), col(t::scalar(ty::TEXT)), col(t::scalar(ty::NAT))];
-        let mut v2 = v1.to_vec();
-        v2[1].dropped = 2;
+        let (v1, v2) = dropping_field_1([t::scalar(ty::NAT), t::scalar(ty::TEXT), t::scalar(ty::NAT)]);
         let text = |k: u64| V::text(&format!("{k:0>200}"));
         let mut h = VecHost::new(fill);
         let (mut tb, _) = Table::create(&mut h, 1, &schema_versioned(1, &v1, &[]).0).unwrap();
@@ -478,9 +483,7 @@ fn a_dropped_field_queues_every_sealed_group_and_upkeep_rewrites_those_that_free
         }
 
         // A dropped Bool.
-        let v1 = [col(t::scalar(ty::NAT)), col(t::scalar(ty::BOOL)), col(t::scalar(ty::TEXT))];
-        let mut v2 = v1.to_vec();
-        v2[1].dropped = 2;
+        let (v1, v2) = dropping_field_1([t::scalar(ty::NAT), t::scalar(ty::BOOL), t::scalar(ty::TEXT)]);
         let mut h = VecHost::new(fill);
         let (mut tb, _) = Table::create(&mut h, 1, &schema_versioned(1, &v1, &[]).0).unwrap();
         for k in 0..3 * GROUP_SLOTS {
@@ -505,10 +508,7 @@ fn a_dropped_field_queues_every_sealed_group_and_upkeep_rewrites_those_that_free
 #[test]
 fn a_table_freed_after_a_dropped_field_gives_back_every_page() {
     for fill in FILLS {
-        let col = |ty: Vec<u8>| VCol { ty, added: 1, dropped: 0, default: None };
-        let v1 = [col(t::scalar(ty::NAT)), col(t::scalar(ty::TEXT)), col(t::scalar(ty::NAT))];
-        let mut v2 = v1.to_vec();
-        v2[1].dropped = 2;
+        let (v1, v2) = dropping_field_1([t::scalar(ty::NAT), t::scalar(ty::TEXT), t::scalar(ty::NAT)]);
         let (by_text, by_n) = (decl(1, 16, &[(id(1), false)]), decl(2, 8, &[(id(2), false)]));
         let mut h = VecHost::new(fill);
         let (mut tb, _) = Table::create(&mut h, 1, &schema_versioned(1, &v1, &[by_text, by_n]).0).unwrap();
@@ -530,10 +530,7 @@ fn a_table_freed_after_a_dropped_field_gives_back_every_page() {
 #[test]
 fn an_index_the_change_removes_has_its_tree_and_key_log_freed_at_once() {
     for fill in FILLS {
-        let col = |ty: Vec<u8>| VCol { ty, added: 1, dropped: 0, default: None };
-        let v1 = [col(t::scalar(ty::NAT)), col(t::scalar(ty::TEXT)), col(t::scalar(ty::NAT))];
-        let mut v2 = v1.to_vec();
-        v2[1].dropped = 2;
+        let (v1, v2) = dropping_field_1([t::scalar(ty::NAT), t::scalar(ty::TEXT), t::scalar(ty::NAT)]);
         let (by_text, by_n) = (decl(1, 16, &[(id(1), false)]), decl(2, 8, &[(id(2), false)]));
         let text = |k: u64| V::text(&format!("{:0>40}", k % 5_000));
         let mut h = VecHost::new(fill);

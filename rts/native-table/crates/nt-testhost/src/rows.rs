@@ -193,6 +193,8 @@ impl RowSource for Src<'_> {
 pub struct Sink {
     pub cells: Vec<(u32, V)>,
     pub rid: Option<u64>,
+    /// Every row's rid, in order.
+    pub rids: Vec<u64>,
 }
 
 impl RowSink for Sink {
@@ -218,6 +220,7 @@ impl RowSink for Sink {
 
     fn row_end(&mut self, rid: u64) -> Result<(), Fault> {
         self.rid = Some(rid);
+        self.rids.push(rid);
         Ok(())
     }
 }

@@ -19,15 +19,15 @@
     `indexEntriesAt`, `reverseIndexEntriesAt`, `removeIndexRange`, the
     `first…` variants of scans and walks that read only the rows asked for, and
     upkeep that gives back the memory of removed rows, a group of rows rewritten
-    without them once half its rows are removed; the newest rows give back
-    their memory once all of them are removed, and are packed into a group when
+    without them once half its rows are removed; the newest rows give back their
+    memory once all of them are removed, and are packed into a group when
     replacing them would take more memory; `evolve` frees an index that goes
     with a dropped field at once, and upkeep gives back the dropped field's
-    memory; table memory goes back
-    to the heap in steps of 64 MiB once a step holds no table data, and growing
-    tables neither start nor put off garbage collection; a table no stable
-    field holds at the end of an install or upgrade is freed, and when no
-    stable field holds a table, all table memory goes back to the heap. The compiler
+    memory; table memory goes back to the heap in steps of 64 MiB once a step
+    holds no table data, and growing tables neither start nor put off garbage
+    collection; a table no stable field holds at the end of an install or
+    upgrade is freed, and when no stable field holds a table, all table memory
+    goes back to the heap. The compiler
     supplies a table's codec from its key and row types and rejects types a
     table cannot have with the new error M0279; `moc.js` rejects a program
     that uses native tables with the new error M0280. A table is built only in

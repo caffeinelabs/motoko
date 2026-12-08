@@ -1238,20 +1238,6 @@ fn update_of_some_leaves_of_a_buffered_row() {
     check_ownership(&tb);
 }
 
-/// The rids a scan hands out, in order.
-#[derive(Default)]
-struct Rids(Vec<u64>);
-
-impl native_table::table::RowSink for Rids {
-    fn cell(&mut self, _: u32, _: CellIn<'_>) -> Result<(), Fault> {
-        Ok(())
-    }
-    fn row_end(&mut self, rid: u64) -> Result<(), Fault> {
-        self.0.push(rid);
-        Ok(())
-    }
-}
-
 /// The open group's buffer blocks.
 fn buffer_blocks(tb: &Table<'_, VecHost>) -> u64 {
     let (_, d, _) = buffer::open_group(tb.host(), tb.root()).unwrap();
@@ -1265,13 +1251,13 @@ fn check_rows(tb: &Table<'_, VecHost>, model: &Rows) {
     check_ownership(tb);
     let mut want: Vec<u64> = model.values().map(|x| x.0).collect();
     want.sort();
-    let mut fwd = Rids::default();
+    let mut fwd = Sink::default();
     assert_eq!(tb.scan_where(None, 0, u64::MAX, &mut fwd).unwrap(), None);
-    assert_eq!(fwd.0, want, "the scan forward");
-    let mut back = Rids::default();
+    assert_eq!(fwd.rids, want, "the scan forward");
+    let mut back = Sink::default();
     assert_eq!(tb.scan_back(None, u64::MAX, u64::MAX, &mut back).unwrap(), None);
     want.reverse();
-    assert_eq!(back.0, want, "the scan back");
+    assert_eq!(back.rids, want, "the scan back");
 }
 
 /// Deletes that leave the open group no live row pack it in place when it holds more than one buffer block: the
@@ -1800,6 +1786,24 @@ fn delete_group(tb: &mut Table<'_, VecHost>, model: &mut Rows, g: u64, keep: usi
     events
 }
 
+/// A table of schema `img` and its model, `row(0)`, `row(1)`, … added until `groups` groups are sealed.
+fn sealed_table<'h>(
+    h: &'h mut VecHost,
+    uid: u64,
+    img: &[u8],
+    groups: u64,
+    row: impl Fn(u64) -> Vec<(u32, V)>,
+) -> (Table<'h, VecHost>, Rows) {
+    let (mut tb, _) = Table::create(h, uid, img).unwrap();
+    let mut model = Rows::new();
+    let mut k = 0;
+    while seals(&tb) < groups {
+        put_row(&mut tb, &mut model, row(k));
+        k += 1;
+    }
+    (tb, model)
+}
+
 /// Rows of a 1,900-byte Text, 240 to a group: deleting a group's rows one at a time rewrites it once half its live
 /// rows are deleted, while a rewrite frees a page (at 120, 60 and 30 live rows); later countdowns find the image at
 /// one page and skip the rewrite; the delete of the last row drops the group. The rewrites re-pack fewer rows than
@@ -1809,13 +1813,7 @@ fn deletes_rewrite_wide_groups() {
     let img = schema(&[t::scalar(ty::NAT), t::scalar(ty::TEXT)]).0;
     let row = |k: u64| vec![(id(0), V::U(k)), (id(1), V::Bytes(vec![b'a' + (k % 26) as u8; 1_900]))];
     let events = per_fill(|h, _| {
-        let (mut tb, _) = Table::create(h, 5, &img).unwrap();
-        let mut model = Rows::new();
-        let mut k = 0;
-        while seals(&tb) < 2 {
-            put_row(&mut tb, &mut model, row(k));
-            k += 1;
-        }
+        let (mut tb, mut model) = sealed_table(h, 5, &img, 2, row);
         let pg = root::group(tb.host(), tb.root(), 0).unwrap();
         assert_eq!(buffer::u16_of(tb.host(), pg, page::P_POSITIONS).unwrap(), 240);
         assert_eq!((countdown_of(&tb, pg), image_blocks(&tb, pg)), (120, 7));
@@ -1835,13 +1833,7 @@ fn deletes_rewrite_thinned_groups() {
     let img = schema(&[t::scalar(ty::NAT), t::scalar(ty::TEXT)]).0;
     let row = |k: u64| vec![(id(0), V::U(k)), (id(1), V::Bytes(vec![b'a' + (k % 26) as u8; 120]))];
     let events = per_fill(|h, _| {
-        let (mut tb, _) = Table::create(h, 6, &img).unwrap();
-        let mut model = Rows::new();
-        let mut k = 0;
-        while seals(&tb) < 1 {
-            put_row(&mut tb, &mut model, row(k));
-            k += 1;
-        }
+        let (mut tb, mut model) = sealed_table(h, 6, &img, 1, row);
         let pg = root::group(tb.host(), tb.root(), 0).unwrap();
         assert_eq!(buffer::u16_of(tb.host(), pg, page::P_POSITIONS).unwrap(), GROUP_SLOTS);
         assert_eq!(countdown_of(&tb, pg), COMPACT_DEAD, "a full group's first rewrite at 1,024 deletes");
@@ -1863,13 +1855,7 @@ fn rewrites_that_free_no_page_are_skipped() {
     let row =
         |k: u64, text: &str| vec![(id(0), V::U(k)), (id(1), V::Bytes(vec![k as u8; 1_000])), (id(2), V::text(text))];
     let events = per_fill(|h, _| {
-        let (mut tb, _) = Table::create(h, 8, &img).unwrap();
-        let mut model = Rows::new();
-        let mut k = 0;
-        while seals(&tb) < 3 {
-            put_row(&mut tb, &mut model, row(k, "abcd"));
-            k += 1;
-        }
+        let (mut tb, mut model) = sealed_table(h, 8, &img, 3, |k| row(k, "abcd"));
         let pg = root::group(tb.host(), tb.root(), 0).unwrap();
         let blocks = image_blocks(&tb, pg);
         let skipped = delete_group(&mut tb, &mut model, 0, 10);
@@ -1902,13 +1888,7 @@ fn a_dropped_fields_bytes_count_toward_a_rewrite() {
     v2[2].dropped = 2;
     let row = |k: u64| vec![(id(0), V::U(k)), (id(1), V::Bytes(vec![k as u8; 1_000])), (id(2), V::Bytes(vec![7; 400]))];
     let events = per_fill(|h, _| {
-        let (mut tb, _) = Table::create(h, 9, &schema_versioned(1, &v1, &[]).0).unwrap();
-        let mut model = Rows::new();
-        let mut k = 0;
-        while seals(&tb) < 2 {
-            put_row(&mut tb, &mut model, row(k));
-            k += 1;
-        }
+        let (mut tb, mut model) = sealed_table(h, 9, &schema_versioned(1, &v1, &[]).0, 2, row);
         tb.evolve(&schema_versioned(2, &v2, &[]).0).unwrap();
         // The dropped field reads as null once its group is rewritten: the steps after the first delete rewrite
         // groups 0 and 1, and skip group 2, whose one row the change sealed in a one-page image.

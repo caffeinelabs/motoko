@@ -31,6 +31,7 @@
 use core::cmp::Ordering;
 use core::ops::Bound;
 
+use crate::area::Chain;
 use crate::consts::PATH_STACK;
 use crate::fault::{rt, Corruption, Fault, ImageId};
 use crate::host::NodeRead;
@@ -300,28 +301,8 @@ impl Secondary {
     }
 }
 
-/// Blocks linked through their bytes 0..8, the last linked first, for one `area::free_chain`.
-#[derive(Default)]
-struct Chain {
-    first: u64,
-    last: u64,
-    n: u32,
-}
-
-impl Chain {
-    fn link<H: PageHost>(&mut self, h: &mut H, b: u64) -> Result<(), Fault> {
-        put_u64(h.get_mut(Region::Block(b))?, 0, self.first)?;
-        if self.first == 0 {
-            self.last = b;
-        }
-        self.first = b;
-        self.n = self.n.checked_add(1).ok_or(rt(Corruption::Count, b))?;
-        Ok(())
-    }
-}
-
 /// Frees the tree whose root is `root` (0: empty) and the key log `log`: every node, then every log block, goes
-/// onto the index area's free stack, all as one chain counted toward the next sweep (`area::free_chain`); the
+/// onto the index area's free stack, all as one chain counted toward the next sweep (`area::Chain`); the
 /// log's radix blocks go back as `Radix::release` gives them. The nodes are walked from the root, children before
 /// their parent; the walk fails with `PathOverflow` past `PATH_STACK` levels.
 fn free_tree<H: PageHost>(h: &mut H, tbl: u64, s: IndexShape, root: u64, log: KeyLog) -> Result<(), Fault> {
@@ -356,10 +337,7 @@ fn free_tree<H: PageHost>(h: &mut H, tbl: u64, s: IndexShape, root: u64, log: Ke
         }
     }
     log.radix.release(h, tbl, |h, b| chain.link(h, b))?;
-    if chain.n > 0 {
-        crate::area::free_chain(h, tbl, AREA, chain.first, chain.last, chain.n)?;
-    }
-    Ok(())
+    chain.free(h, tbl, AREA)
 }
 
 /// `Secondary::insert` on the tree `m` with root `root`. `None` when the tree holds the row; else whether the
