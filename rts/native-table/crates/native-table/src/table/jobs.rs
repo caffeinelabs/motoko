@@ -251,17 +251,12 @@ fn compaction<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape) -> Result<Ran, Fa
 /// values at the deleted rows' slots, every byte of a dropped leaf, and the cells of the slots a compacted form
 /// leaves out, less the rank map it adds. Its other parts are taken as they are.
 fn frees_a_page<H: PageHost + ?Sized>(h: &H, shape: &Shape, pg: u64) -> Result<bool, Fault> {
-    let (live, bits) = {
-        let b = h.get(Region::Block(pg))?;
-        if rd_u16(b, page::P_FLAGS)? & page::PF_PATCHES != 0 {
-            return Ok(true);
-        }
-        let mut bits = [0u64; 64];
-        for (i, w) in (0u64..).zip(bits.iter_mut()) {
-            *w = rd_u64(b, page::P_BITMAP.wrapping_add(i.wrapping_mul(8)))?;
-        }
-        (u64::from(rd_u16(b, page::P_LIVE)?), bits)
-    };
+    // The live bitmap is read in place, only its words of stored positions.
+    let b = h.get(Region::Block(pg))?;
+    if rd_u16(b, page::P_FLAGS)? & page::PF_PATCHES != 0 {
+        return Ok(true);
+    }
+    let live = u64::from(rd_u16(b, page::P_LIVE)?);
     let gv = GroupView::open(h, pg)?;
     let r = gv.reader();
     let compacted = gv.flags & GF_COMPACTED != 0;
@@ -275,7 +270,8 @@ fn frees_a_page<H: PageHost + ?Sized>(h: &H, shape: &Shape, pg: u64) -> Result<b
     };
     // The deleted rows' slots, a bit a slot: the positions stored and no longer live.
     let mut gone = [0u64; 64];
-    for (w, &lv) in (0u64..gv.p.div_ceil(64)).zip(bits.iter()) {
+    for w in 0..gv.p.div_ceil(64) {
+        let lv = rd_u64(b, page::P_BITMAP.wrapping_add(w.wrapping_mul(8)))?;
         if !compacted {
             // Every position is stored, at its own slot.
             let end = gv.p.saturating_sub(w.wrapping_mul(64));

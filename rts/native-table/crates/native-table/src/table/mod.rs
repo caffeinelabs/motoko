@@ -1048,8 +1048,10 @@ impl<'h, H: PageHost> Table<'h, H> {
         leaves: L,
     ) -> Result<(read::Row, u64), Fault> {
         write::freeze(&mut *self.host, self.root, &self.shape)?;
-        let row = read::find(&*self.host, self.root, rid)?;
-        let Some(read::Row::Sealed { page, pos }) = row else { return Err(rt(Corruption::Link, rid)) };
+        let Some(read::Live::Sealed(s, pos)) = read::live(&*self.host, self.root, rid)? else {
+            return Err(rt(Corruption::Link, rid));
+        };
+        let page = s.page;
         let filled = update::update_sealed(&mut *self.host, self.root, &self.shape, src, page, pos, leaves)?;
         Ok((read::Row::Sealed { page, pos }, filled))
     }
