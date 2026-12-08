@@ -10,6 +10,13 @@
     while an incremental GC was running could leave a dangling pointer
     (#6562).
 
+  * bugfix: a value whose type is a type parameter bounded by `Blob`, `Text`
+    or an array type (e.g. `b : B` with `B <: Blob`) is now indexed and
+    iterated like a value of the bound. Before, `b[i]` was compiled as
+    array indexing (rejected as ill-typed, or, with IR checking off as in
+    `moc.js`, reading the wrong memory), and `.size()`, `.values()` or
+    `.chars()` on it crashed `moc` (#6563).
+
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)
