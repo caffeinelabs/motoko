@@ -10063,22 +10063,35 @@ module FuncDec = struct
 
     | _ -> assert false
 
-  (* Internal methods that change state and trust this canister (or a
-     controller, which it may be) as caller. Only generated code may call them;
-     a user call (e.g. through a caller-supplied function reference) could
-     start a pending future or a stabilization. *)
-  let internal_self_methods = [
+  (* Internal methods that change state and trust this canister, or a
+     controller, as caller. A canister controls the canisters it creates, so
+     these include its children's. Only generated code may call them; a user
+     call (e.g. through a caller-supplied function reference) could start a
+     pending future or a stabilization. *)
+  let internal_methods = [
     IC.async_method_name;
     "__motoko_stabilize_before_upgrade"; "__motoko_destabilize_after_upgrade";
     "@motoko_async_stabilization"; "@motoko_async_destabilization" ]
 
-  (* Fails a user call to an internal method of this canister like a call
-     that could not be performed (`#call_error`, code 3) *)
-  let refuse_internal_self_call env get_meth_pair reset_cycles send =
-    if E.mode env <> Flags.ICMode then send else
+  (* The method of a callee that names it in the source (`a.m`), if any *)
+  let static_method e = match e.it with
+    | Ir.PrimE (Ir.ActorDotPrim name, _) -> Some name
+    | _ -> None
+
+  (* Fails a user call to an internal method like a call that could not be
+     performed (`#call_error`, code 3). A call naming the method in the source
+     (`meth`) is deliberate and refused only if it goes to this canister.
+     Otherwise the method name may come from message data, and whether this
+     canister controls the callee cannot be known at the send, so the call is
+     refused whatever the callee. *)
+  let refuse_internal_call env meth get_meth_pair reset_cycles send =
+    match meth with
+    | _ when E.mode env <> Flags.ICMode -> send
+    | Some name when not (List.mem name internal_methods) -> send
+    | _ ->
     let (set_first, get_first) = new_local env "first_byte" in
     let first_bytes = List.sort_uniq compare
-      (List.map (fun name -> Char.code name.[0]) internal_self_methods) in
+      (List.map (fun name -> Char.code name.[0]) internal_methods) in
     (* cheap pre-check on the first byte of the method name *)
     get_meth_pair ^^ Arr.load_field env 1L ^^ Blob.len env ^^
     compile_unboxed_const 0L ^^ compile_comparison I64Op.Ne ^^
@@ -10098,13 +10111,14 @@ module FuncDec = struct
            (get_meth_pair ^^ Arr.load_field env 1L ^^
             Blob.lit env Tagged.T name ^^
             Blob.compare env (Some Operator.EqOp)))
-         (Bool.lit false) internal_self_methods)
+         (Bool.lit false) internal_methods)
       (Bool.lit false) ^^
-    E.if1 I64Type
-      (get_meth_pair ^^ Arr.load_field env 0L ^^
-       IC.get_self_reference env ^^
-       Blob.compare env (Some Operator.EqOp))
-      (Bool.lit false) ^^
+    (if meth = None then G.nop else
+     E.if1 I64Type
+       (get_meth_pair ^^ Arr.load_field env 0L ^^
+        IC.get_self_reference env ^^
+        Blob.compare env (Some Operator.EqOp))
+       (Bool.lit false)) ^^
     E.if0
       begin
         reset_cycles ^^
@@ -10473,7 +10487,7 @@ module IncrementalGraphStabilization = struct
         (* Unlike `__motoko_stabilize_before_upgrade`, self-calls stay accepted:
            outside an upgrade the destabilized actor is already set, so the
            increment this triggers does nothing, and user sends to this method
-           are refused by `FuncDec.refuse_internal_self_call`. *)
+           are refused by `FuncDec.refuse_internal_call`. *)
         IC.assert_caller_self_or_controller env ^^
         (* Skip argument deserialization to avoid allocations. *)
         call_async_destabilization env
@@ -11730,7 +11744,7 @@ and compile_prim_invocation (env : E.t) ae p es at =
          set_meth_pair ^^
          compile_exp_vanilla env ae e2 ^^ set_arg ^^
 
-         FuncDec.refuse_internal_self_call env get_meth_pair (Internals.reset_cycles env ae)
+         FuncDec.refuse_internal_call env (FuncDec.static_method e1) get_meth_pair (Internals.reset_cycles env ae)
            (FuncDec.ic_call_one_shot env ts get_meth_pair get_arg add_cycles)
     end
 
@@ -12961,7 +12975,7 @@ and compile_prim_invocation (env : E.t) ae p es at =
     compile_exp_vanilla env ae k ^^ set_k ^^
     compile_exp_vanilla env ae r ^^ set_r ^^
     compile_exp_vanilla env ae c ^^ set_c ^^
-    FuncDec.refuse_internal_self_call env get_meth_pair (Internals.reset_cycles env ae)
+    FuncDec.refuse_internal_call env (FuncDec.static_method f) get_meth_pair (Internals.reset_cycles env ae)
       (FuncDec.ic_call env ts1 ts2 get_meth_pair get_arg get_k get_r get_c add_cycles)
     end
 
@@ -12981,7 +12995,7 @@ and compile_prim_invocation (env : E.t) ae p es at =
     compile_exp_vanilla env ae k ^^ set_k ^^
     compile_exp_vanilla env ae r ^^ set_r ^^
     compile_exp_vanilla env ae c ^^ set_c ^^
-    FuncDec.refuse_internal_self_call env get_meth_pair (Internals.reset_cycles env ae)
+    FuncDec.refuse_internal_call env None get_meth_pair (Internals.reset_cycles env ae)
       (FuncDec.ic_call_raw env get_meth_pair get_arg get_k get_r get_c add_cycles)
     end
 

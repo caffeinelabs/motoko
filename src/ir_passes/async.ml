@@ -101,6 +101,15 @@ let let_eta e scope =
     let f = fresh_var "x" (typ e) in
     letD f e :: (scope (varE f)) (* maybe impure; sequence *)
 
+(* Like `let_eta`, but keeps an actor method projection `a.m` (binding only
+   `a`, as the projection is pure), so that codegen sees which method is
+   called (cf. `FuncDec.refuse_internal_call`) *)
+let let_eta_callee e scope =
+  match e.it with
+  | PrimE (ActorDotPrim m, [a]) ->
+    let_eta a (fun v -> scope { e with it = PrimE (ActorDotPrim m, [v]) })
+  | _ -> let_eta e scope
+
 let is_awaitable_func exp =
   match typ exp with
   | Func (Shared _, Promises, _, _, _) -> true
@@ -319,7 +328,7 @@ let transform prog =
       in
       (blockE (
         letP (tupP [varP async; varP nary_reply; varP reject; varP clean]) def ::
-        let_eta exp1' (fun v1 ->
+        let_eta_callee exp1' (fun v1 ->
           let_seq ts1 exp2' (fun vs ->
             [expD (ic_callE v1 (seqE (List.map varE vs)) (varE nary_reply) (varE reject) (varE clean))]
            )
