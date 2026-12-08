@@ -24,6 +24,10 @@ pub const AREA_RECORDS: u64 = 160;
 pub const AREA_RECORD: u64 = 48;
 /// The image-storage area.
 pub const IMAGE_AREA: u32 = 15;
+/// The offsets in an area record of the fields a block allocation or free changes alone.
+const NEWEST: u64 = 8;
+const FREE_HEAD: u64 = 16;
+const BUMP: u64 = 32;
 
 const _: () = assert!(AREA_RECORDS + AREAS * AREA_RECORD == 928);
 
@@ -138,23 +142,26 @@ pub fn new_root<H: PageHost>(h: &mut H) -> Result<u64, Fault> {
 /// free stack has its stale link overwritten with the host's fill pattern.
 pub fn alloc_block<H: PageHost>(h: &mut H, tbl: u64, a: u32) -> Result<u64, Fault> {
     block_area(a)?;
-    let mut rec = AreaRecord::read(h, tbl, a)?;
-    if rec.free_head != 0 {
-        let b = rec.free_head;
-        rec.free_head = rd_u64(h.get(Region::Block(b))?, 0)?;
-        rec.write(h, tbl, a)?;
+    // The free stack's top or the newest page's bump changes alone, in place; a new page rewrites the record.
+    // off ≤ 880, so every field offset below is at most 912.
+    let off = record_offset(a)?;
+    let r = h.get(Region::Block(tbl))?;
+    let b = rd_u64(r, off.wrapping_add(FREE_HEAD))?;
+    if b != 0 {
+        let next = rd_u64(h.get(Region::Block(b))?, 0)?;
+        put_u64(h.get_mut(Region::Block(tbl))?, off.wrapping_add(FREE_HEAD), next)?;
         if let Some(p) = h.test_fill() {
             fill(h.get_mut(Region::Block(b))?, 0, 8, p)?;
         }
         return Ok(b);
     }
-    if rec.newest != 0 && u64::from(rec.bump) < BLOCKS_PER_PAGE {
-        let b = h.block_of(rec.newest, u32::from(rec.bump));
+    let (newest, bump) = (rd_u64(r, off.wrapping_add(NEWEST))?, rd_u8(r, off.wrapping_add(BUMP))?);
+    if newest != 0 && u64::from(bump) < BLOCKS_PER_PAGE {
         // bump < 16.
-        rec.bump = rec.bump.wrapping_add(1);
-        rec.write(h, tbl, a)?;
-        return Ok(b);
+        put_u8(h.get_mut(Region::Block(tbl))?, off.wrapping_add(BUMP), bump.wrapping_add(1))?;
+        return Ok(h.block_of(newest, u32::from(bump)));
     }
+    let mut rec = AreaRecord::read(h, tbl, a)?;
     let p = h.page_alloc()?;
     let index = match rec.reuse.checked_sub(1) {
         Some(i) => {
@@ -235,11 +242,12 @@ impl Chain {
             return Ok(());
         }
         block_area(a)?;
-        let mut rec = AreaRecord::read(h, tbl, a)?;
-        put_u64(h.get_mut(Region::Block(last))?, 0, rec.free_head)?;
-        rec.free_head = first;
-        rec.write(h, tbl, a)?;
+        // off ≤ 880.
+        let off = record_offset(a)?.wrapping_add(FREE_HEAD);
+        let head = rd_u64(h.get(Region::Block(tbl))?, off)?;
+        put_u64(h.get_mut(Region::Block(last))?, 0, head)?;
         let r = h.get_mut(Region::Block(tbl))?;
+        put_u64(r, off, first)?;
         let was = rd_u32(r, root::FREED)?;
         put_u32(r, root::FREED, was.wrapping_add(n))?;
         // One of the n blocks brings the count to SWEEP_DUE.
@@ -250,13 +258,14 @@ impl Chain {
     }
 }
 
-/// push_free(a, b), a ≤ 1: writes the free head into b's bytes 0..8 and makes b the head.
+/// push_free(a, b), a ≤ 1: writes the free head into b's bytes 0..8 and makes b the head, in place.
 pub fn push_free<H: PageHost>(h: &mut H, tbl: u64, a: u32, b: u64) -> Result<(), Fault> {
     block_area(a)?;
-    let mut rec = AreaRecord::read(h, tbl, a)?;
-    put_u64(h.get_mut(Region::Block(b))?, 0, rec.free_head)?;
-    rec.free_head = b;
-    rec.write(h, tbl, a)
+    // off ≤ 880.
+    let off = record_offset(a)?.wrapping_add(FREE_HEAD);
+    let head = rd_u64(h.get(Region::Block(tbl))?, off)?;
+    put_u64(h.get_mut(Region::Block(b))?, 0, head)?;
+    put_u64(h.get_mut(Region::Block(tbl))?, off, b)
 }
 
 /// A page for image storage: `page_alloc()`, counted in area 15's record.

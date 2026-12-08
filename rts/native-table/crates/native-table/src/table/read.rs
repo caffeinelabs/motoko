@@ -115,7 +115,8 @@ impl Live {
     }
 }
 
-/// The live row with rid `rid`, or `None`.
+/// The live row with rid `rid`, or `None`. Inlined into each caller, so a read of a row's long value takes no call.
+#[inline(always)]
 pub fn find<H: PageHost + ?Sized>(h: &H, tbl: u64, rid: u64) -> Result<Option<Row>, Fault> {
     Ok(live(h, tbl, rid)?.map(|x| x.row()))
 }

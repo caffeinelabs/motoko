@@ -16,7 +16,7 @@
 use crate::consts::{magic, FORMAT_TABLE, PAGE, PATCH_FOLD_BLOCKS, PATCH_UNITS_PER_DIR};
 use crate::fault::{rt, Corruption, Fault};
 use crate::host::{wake_from_state, Wake, STATE_PENDING, SWEEP};
-use crate::mem::{put_u16, put_u32, put_u64, put_u8, rd_u16, rd_u32, rd_u64, PageHost, Region};
+use crate::mem::{put_u16, put_u32, put_u64, put_u8, rd_u16, rd_u32, rd_u64, sub, PageHost, Region};
 
 use super::buffer::{self, DESC_BIT};
 use super::drain;
@@ -265,6 +265,14 @@ fn frees_a_page<H: PageHost + ?Sized>(h: &H, shape: &Shape, pg: u64) -> Result<b
     let gv = GroupView::open(h, pg)?;
     let r = gv.reader();
     let compacted = gv.flags & GF_COMPACTED != 0;
+    // A compacted image's rank map, in one read when it lies in one image block, as it does unless the leaf
+    // directory before it is long.
+    let one_block = (gv.rank_at % PAGE).wrapping_add(RANK_MAP) <= PAGE;
+    let map = if compacted && one_block { Some(r.bytes(gv.rank_at, RANK_MAP)?) } else { None };
+    let rank_map = |at: u64, len: u64| match map {
+        Some(m) => sub(m, at, len),
+        None => r.bytes(gv.rank_at.wrapping_add(at), len),
+    };
     // The deleted rows' slots, a bit a slot: the positions stored and no longer live.
     let mut gone = [0u64; 64];
     for (w, &lv) in (0u64..gv.p.div_ceil(64)).zip(bits.iter()) {
@@ -277,19 +285,17 @@ fn frees_a_page<H: PageHost + ?Sized>(h: &H, shape: &Shape, pg: u64) -> Result<b
             }
             continue;
         }
-        let kept = r.u64_at(gv.rank_at.wrapping_add(w.wrapping_mul(8)))?;
-        let mut d = kept & !lv;
+        // A word whose positions all live holds no deleted row; its rank map is not read.
+        if lv == u64::MAX {
+            continue;
+        }
+        let kept = rd_u64(rank_map(w.wrapping_mul(8), 8)?, 0)?;
+        let d = kept & !lv;
         if d == 0 {
             continue;
         }
-        let rank = u64::from(rd_u16(r.bytes(gv.rank_at.wrapping_add(512).wrapping_add(w.wrapping_mul(2)), 2)?, 0)?);
-        while d != 0 {
-            let s = rank.wrapping_add(u64::from((kept & (d & d.wrapping_neg()).wrapping_sub(1)).count_ones()));
-            if let Some(x) = usize::try_from(s / 64).ok().and_then(|i| gone.get_mut(i)) {
-                *x |= 1 << (s % 64);
-            }
-            d &= d.wrapping_sub(1);
-        }
+        let rank = u64::from(rd_u16(rank_map(w.wrapping_mul(2).wrapping_add(512), 2)?, 0)?);
+        group::mark_slots(&mut gone, kept, rank, d);
     }
     // The slots the rewrite stores: every position, or the live ones in the compacted form.
     let after = if seal::compacted_form(gv.p, live) { live } else { gv.p };

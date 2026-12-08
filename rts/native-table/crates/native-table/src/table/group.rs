@@ -90,6 +90,30 @@ pub const fn align8(x: u64) -> u64 {
     x.wrapping_add(7) & !7
 }
 
+/// Marks in `slots`, a bit a stored slot, the slots of the positions `dead` marks in one 64-position word of a
+/// compacted image's rank map: `kept` is the word's kept bitmap, which holds `dead`, and `rank` the slot of its
+/// first kept position. Each run of kept positions is placed at once, not each position.
+pub fn mark_slots(slots: &mut [u64; 64], kept: u64, rank: u64, dead: u64) {
+    // The bits of `dead` at the kept positions, packed from bit 0 in order: each one's slot less `rank`.
+    let (mut packed, mut at, mut k) = (0u64, 0u32, kept);
+    while k != 0 {
+        let s = k.trailing_zeros();
+        let n = (k >> s).trailing_ones();
+        let run = u64::MAX.checked_shr(64u32.wrapping_sub(n)).unwrap_or(0);
+        // at + n ≤ 64, the kept positions in the word.
+        packed |= ((dead >> s) & run).checked_shl(at).unwrap_or(0);
+        at = at.wrapping_add(n);
+        k &= !(run << s);
+    }
+    let (i, b) = (usize::try_from(rank / 64).unwrap_or(usize::MAX), u32::try_from(rank % 64).unwrap_or(0));
+    if let Some(w) = slots.get_mut(i) {
+        *w |= packed << b;
+    }
+    if let Some(w) = slots.get_mut(i.wrapping_add(1)).filter(|_| b != 0) {
+        *w |= packed >> 64u32.wrapping_sub(b);
+    }
+}
+
 /// Whether a form stores its values in the inline data region.
 pub fn variable(f: u8) -> bool {
     matches!(f, form::UTF8 | form::BINARY | form::LEB | form::ENC)

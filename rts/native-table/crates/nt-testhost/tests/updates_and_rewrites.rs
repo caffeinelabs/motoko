@@ -1874,6 +1874,37 @@ fn removed_bytes_are_counted_by_runs() {
     }
 }
 
+/// The slots of a compacted image's deleted rows, which decide with their bytes whether a rewrite is skipped, are
+/// placed by runs of kept positions: for kept words of every shape and ranks that place the word's slots inside one
+/// word of slots or across two, they equal the slots counted one position at a time.
+#[test]
+fn deleted_slots_are_placed_by_runs() {
+    let mut r = XorShift(0x6A7E_5107);
+    let mut words = vec![0, u64::MAX, 1, 1 << 63, 0x0F0F_0F0F_0F0F_0F0F, 0xFFFF_0000_0000_FFFF, u64::MAX >> 1];
+    for _ in 0..100 {
+        words.push(r.next_u64());
+        words.push(r.next_u64() & r.next_u64() & r.next_u64());
+    }
+    for &kept in &words {
+        let n = u64::from(kept.count_ones());
+        for rank in [0, 1, 63, 64, 100, 4_000, GROUP_SLOTS - n] {
+            for dead in [kept, kept & r.next_u64(), 0] {
+                let mut want = [0u64; 64];
+                let mut s = rank;
+                for i in (0..64).filter(|i| kept >> i & 1 != 0) {
+                    if dead >> i & 1 != 0 {
+                        want[(s / 64) as usize] |= 1 << (s % 64);
+                    }
+                    s += 1;
+                }
+                let mut got = [0u64; 64];
+                native_table::table::group::mark_slots(&mut got, kept, rank, dead);
+                assert_eq!(got, want, "kept {kept:#x}, rank {rank}, dead {dead:#x}");
+            }
+        }
+    }
+}
+
 /// A countdown that queues its group into an empty compaction queue takes a block that may hold any bytes: the queue
 /// reads none it did not write. Groups 0 and 1 are rewritten and the queue drains; every free block of the row area
 /// then holds stray bytes; group 2's countdown queues it alone, and the steps rewrite group 2 only.
