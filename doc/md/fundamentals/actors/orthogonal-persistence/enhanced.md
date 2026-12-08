@@ -87,6 +87,7 @@ dfx canister call CANISTER_ID __motoko_destabilize_after_upgrade "()"
 Remarks:
 * When receiving the `dfx` error "The request timed out." during explicit stabilization, upgrade, or destabilization, one can simply repeat the call until it completes.
 * Step 3 (explicit destabilization) may not be needed if the corresponding operation fits into the upgrade message.
+* Step 1 fails with `__motoko_stabilize_before_upgrade attempted with outstanding message callbacks` while the canister awaits replies to its own calls. The canister keeps running; repeat step 1 once those calls have completed.
 
 ### Old stable memory
 The old stable memory remains equally accessible as secondary (legacy) memory with the new support. Therefore, stable regions can be combined with orthogonal persistence.
