@@ -48,6 +48,7 @@ type prim =
   | Error
   | Principal
   | Region
+  | NtCreate (* the argument of a native table's build, made only by the compiler *)
 
 type t = typ
 and typ =
@@ -113,7 +114,8 @@ let tag_prim = function
   | Error -> 16
   | Principal -> 17
   | Region -> 18
-  (* next free: 20 *)
+  | NtCreate -> 20
+  (* next free: 21 *)
 
 let tag_func_sort = function
   | Local -> 0
@@ -423,6 +425,7 @@ let prim = function
   | "Error" -> Error
   | "Principal" -> Principal
   | "Region" -> Region
+  | "NtCreate" -> NtCreate
   | s -> raise (Invalid_argument ("Type.prim: " ^ s))
 
 let seq = function [t] -> t | ts -> Tup ts
@@ -779,7 +782,7 @@ let rec span = function
   | Con _ as t -> span (promote t)
   | Prim Null -> Some 1
   | Prim Bool -> Some 2
-  | Prim (Nat | Int | Float | Float32 | Text | Blob | Error | Principal | Region) -> None
+  | Prim (Nat | Int | Float | Float32 | Text | Blob | Error | Principal | Region | NtCreate) -> None
   | Prim (Nat8 | Int8) -> Some 0x100
   | Prim (Nat16 | Int16) -> Some 0x10000
   | Prim (Nat32 | Int32 | Nat64 | Int64 | Char) -> None  (* for all practical purposes *)
@@ -949,6 +952,7 @@ let serializable allow_mut t =
       | Var _ | Pre -> assert false
       | Prim Error -> false
       | Prim Region -> allow_mut (* stable, but not shared *)
+      | Prim NtCreate -> false
       | Any | Non | Prim _ -> true
       | Async _ -> false
       | Weak t ->
@@ -983,7 +987,7 @@ let find_unshared t =
       seen := S.add t !seen;
       match t with
       | Var _ | Pre -> assert false
-      | Prim Error -> Some t
+      | Prim (Error | NtCreate) -> Some t
       | Any | Non | Prim _ -> None
       | Async _ | Mut _ | Weak _ | NtCodec _ -> Some t
       | Con (c, ts) ->
@@ -1027,6 +1031,50 @@ let is_local_async_func typ =
 
 let shared t = serializable false t
 let stable t = serializable true t
+
+(* A native table: a record with a field `id : Nat64` and a field `codec : NtCodec<(K, R)>`, as a
+   table of the native-table library is, a view of one, or a record that adds fields to them *)
+let nt_table t =
+  match normalize t with
+  | Obj (Object, fs, _) ->
+    (match lookup_val_field_opt "id" fs, lookup_val_field_opt "codec" fs with
+     | Some id, Some codec ->
+       (match normalize id, normalize codec with
+        | Prim Nat64, NtCodec t1 -> (match normalize t1 with Tup [_; _] -> true | _ -> false)
+        | _ -> false)
+     | _ -> false)
+  | _ -> false
+
+(* Whether a value of type [t] can hold a native table below its top: in a record, array, option,
+   tuple, variant, mutable or weak reference, also through type definitions. Function types, and
+   objects with a non-shared function, are not entered, nor are actors and modules *)
+let nt_table_inside t =
+  let seen = ref S.empty in
+  let local_func f =
+    match normalize (as_immut f.typ) with
+    | Func (s, _, _, _, _) -> not (is_shared_sort s)
+    | _ -> false
+  in
+  let rec go t =
+    not (S.mem t !seen) &&
+    begin
+      seen := S.add t !seen;
+      nt_table t || inside t
+    end
+  and inside t =
+    match t with
+    | Var _ | Pre | Any | Non | Prim _ | Async _ | Func _ | NtCodec _ -> false
+    | Con (c, ts) ->
+      (match Cons.kind c with
+      | Abs _ -> false
+      | Def (_, t) -> inside (open_ ts t))
+    | Named (_, t) -> inside t
+    | Mut t | Weak t | Array t | Opt t -> go t
+    | Tup ts -> List.exists go ts
+    | Variant fs -> List.exists (fun f -> go f.typ) fs
+    | Obj (Object, fs, _) -> not (List.exists local_func fs) && List.exists (fun f -> go f.typ) fs
+    | Obj ((Actor | Module | Mixin | Memory), _, _) -> false
+  in inside t
 
 (* Forward declare
    TODO: haul string_of_typ before the lub/glb business, if possible *)
@@ -1599,6 +1647,7 @@ let rec has_no_subtypes_or_supertypes m co = function
     | Error
     | Principal
     | Region
+    | NtCreate
     ) -> true
   (* Null <: ?T so Null has no proper subtypes and ?T has no proper supertypes. *)
   | Opt t -> m = NoSupertypes && has_no_subtypes_or_supertypes m co t
@@ -1928,6 +1977,7 @@ let string_of_prim = function
   | Error -> "Error"
   | Principal -> "Principal"
   | Region -> "Region"
+  | NtCreate -> "NtCreate"
 
 let string_of_obj_sort = function
   | Object -> ""

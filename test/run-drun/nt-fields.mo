@@ -43,7 +43,8 @@ actor {
   type New = { name : Text; age : Nat; email : ?Text };
   let people = NativeTable.empty<Nat, Old>().build();
   let oldNames : NativeTable.NativeTable<Nat, { name : Text }> = people.view();
-  var changed : ?NativeTable.NativeTable<Nat, New> = null;
+  // The table under the row type New once `change` has run, an empty table of that type before
+  var changed : NativeTable.NativeTable<Nat, New> = NativeTable.empty<Nat, New>().build();
 
   // A Text of 131,072 bytes with two-byte characters, built by concatenation
   func long() : Text {
@@ -205,20 +206,15 @@ actor {
   public func change() : async () {
     let t : NativeTable.NativeTable<Nat, New> = people.evolve();
     t.add(3, { name = "Cy"; age = 20; email = ?"cy@example.org" });
-    changed := ?t
+    changed := t
   };
 
   public query func getChanged() : async () {
-    switch changed {
-      case ?t {
-        let v : NativeTable.NativeTable<Nat, { email : ?Text; name : Text }> = t.view();
-        Prim.debugPrint(debug_show (v.get(1), v.get(3), v.get(4)));
-        let rows = v.entries();
-        Prim.debugPrint(debug_show (rows.next(), rows.next(), rows.next(), rows.next()));
-        Prim.debugPrint(debug_show (v.cells(false, ["age"], null).next(), v.sum("age"), v.size()))
-      }
-      case null {}
-    }
+    let v : NativeTable.NativeTable<Nat, { email : ?Text; name : Text }> = changed.view();
+    Prim.debugPrint(debug_show (v.get(1), v.get(3), v.get(4)));
+    let rows = v.entries();
+    Prim.debugPrint(debug_show (rows.next(), rows.next(), rows.next(), rows.next()));
+    Prim.debugPrint(debug_show (v.cells(false, ["age"], null).next(), v.sum("age"), v.size()))
   };
 
   // A view made before the row type changed
@@ -290,13 +286,9 @@ actor {
     );
     let more : NativeTable.NativeTable<Text, { role : ?Text; note : ?Text }> = facts.evolve();
     Prim.debugPrint(debug_show (more.update("d", { note = null : ?Text }), more.get("d"), more.size()));
-    switch changed {
-      case ?t {
-        Prim.debugPrint(debug_show (t.update(1, { email = ?"ana@example.org" }), t.update(2, { age = 31 }), t.get(1), t.get(2)));
-        Prim.debugPrint(debug_show (t.upsert(5, { name = "Di"; age = 22 }), t.get(5), t.upsert(5, { age = 23; name = "Di"; email = ?"di@example.org" }), t.get(5)))
-      }
-      case null {}
-    }
+    let t = changed;
+    Prim.debugPrint(debug_show (t.update(1, { email = ?"ana@example.org" }), t.update(2, { age = 31 }), t.get(1), t.get(2)));
+    Prim.debugPrint(debug_show (t.upsert(5, { name = "Di"; age = 22 }), t.get(5), t.upsert(5, { age = 23; name = "Di"; email = ?"di@example.org" }), t.get(5)))
   };
 
   // The updated rows read whole, each against the row it was given with the updated fields

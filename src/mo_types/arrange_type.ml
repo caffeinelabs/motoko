@@ -52,6 +52,7 @@ module Make (Cfg : Config) = struct
     | Error -> Atom "Error"
     | Principal -> Atom "Principal"
     | Region -> Atom "Region"
+    | NtCreate -> Atom "NtCreate"
 
   let con c = Atom (Type.string_of_con c)
 

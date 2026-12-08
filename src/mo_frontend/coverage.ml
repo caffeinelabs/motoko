@@ -96,6 +96,7 @@ let pick_val vs = function
   | T.Error
   | T.Principal
   | T.Region
+  | T.NtCreate
   | T.Float
   | T.Float32 -> Any
 

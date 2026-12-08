@@ -99,8 +99,10 @@ module {
   };
 
   /// Creates the table with its indexes, so that each index holds every row from the start.
-  /// Indexes cannot be added to the table afterwards.
-  public func build<K, R>(self : Builder<K, R>) : NativeTable<K, R> {
+  /// Indexes cannot be added to the table afterwards. A table can be built only in the initializer
+  /// of a stable actor field or in an enhanced-migration function; anywhere else the call does not
+  /// compile. The compiler supplies `create` there.
+  public func build<K, R>(self : Builder<K, R>, create : (implicit : Prim.NtCreate)) : NativeTable<K, R> {
     let (id, ids) = Prim.ntCreate(self.codec, self.indexes, self.noNullRows);
     // Index ids count up from 1 in the order of each field list's first declaration.
     let indexes = Prim.Array_init<([Text], Nat)>(ids.size(), ([], 0));

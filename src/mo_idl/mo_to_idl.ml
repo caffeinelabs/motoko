@@ -94,6 +94,7 @@ module MakeState() = struct
     | Blob -> BlobT
     | Principal -> PrincipalT
     | Region
+    | NtCreate
     | Error -> assert false
 
   let rec typ t =

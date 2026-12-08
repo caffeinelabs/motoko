@@ -1,0 +1,20 @@
+error[M0283]: the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+    ┌─ enhanced-migration/nt-uses/2.mo:10:15
+ 10 │      ignore M1.migration({});
+    │                ^^^^^^^^^ 
+error[M0281]: a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+    ┌─ enhanced-migration/nt-uses/2.mo:11:68
+ 11 │      func nested() : Users = NativeTable.empty<Nat, M1.User>().build();
+    │                                                                     ^^ 
+error[M0283]: the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+    ┌─ enhanced-migration/nt-uses/2.mo:15:72
+ 15 │    public func again(users : Users) : { users : Users; more : Users } = migration({ users });
+    │                                                                         ^^^^^^^^^ 
+error[M0283]: the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+    ┌─ enhanced-migration/nt-uses/2.mo:17:21
+ 17 │    public let step = migration;
+    │                      ^^^^^^^^^ 
+error[M0281]: a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+    ┌─ enhanced-migration/nt-uses/2.mo:19:73
+ 19 │    public func helper() : Users = NativeTable.empty<Nat, M1.User>().build()
+    │                                                                          ^^ 

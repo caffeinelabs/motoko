@@ -1,0 +1,4 @@
+em-nt-migration-actor.mo:6.10-6.19: type error [M0283], the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+em-nt-migration-actor.mo:16.46-16.55: type error [M0283], the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+em-nt-migration-actor.mo:17.27-17.36: type error [M0283], the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+em-nt-migration-actor.mo:18.25-18.27: type error [M0283], migration module M1 can be used only to reach its fields other than `migration`

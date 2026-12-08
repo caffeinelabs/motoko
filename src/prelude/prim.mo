@@ -115,6 +115,14 @@ func ntCodecLayout<T>(codec : NtCodec<T>) : Blob {
   (prim "nt_codec_layout" : NtCodec<T> -> Blob)(codec)
 };
 
+// The argument of a native table's `build`. Only the compiler makes one, as an implicit argument,
+// and only where a table may be built: in the initializer of a stable actor field or in an
+// enhanced-migration function. A program cannot write one, take one from a variable or pass the
+// type as a type argument.
+type NtCreate = prim "NtCreate";
+
+func @ntCreate() : NtCreate = (prim "cast" : () -> NtCreate)();
+
 // Creates a table with an index on each list of fields of R, in key order, unique when its Bool
 // is true, and returns its id and the id of each list's index; equal lists share one index,
 // unique when one of them is. With `nulls`, its updates and upserts remove a row they leave with

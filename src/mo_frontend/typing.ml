@@ -82,7 +82,19 @@ type env =
        Their fields are all directly in scope there, so nested implicit search
        must not reach the same bindings again through `M.` *)
     enclosing_modules : string list;
+    table_site : table_site;
+    (* The bindings, by the region where they are declared, that name a module of the
+       --enhanced-migration chain, and the one of the chain module being checked that names its own
+       `migration` function: no program uses the function, which only the upgrade calls *)
+    migration_modules : Source.region list;
+    migration_funcs : Source.region list;
   }
+(* Where a native table can be built, through the compiler-made argument of `build` *)
+and table_site =
+  | NoTable
+  | Table (* in the initializer of a stable actor field or the body of an enhanced-migration function *)
+  | StableFields of dec list (* in an actor or mixin body: in these declarations of stable fields *)
+  | MigrationBody of exp (* in a module of the migration chain: in the body of this function *)
 and ret_env =
   | NoRet
   | Ret of T.typ
@@ -118,6 +130,9 @@ let env_of_scope msgs scope =
     stable_baseline_sig = None;
     enclosing_removal = false;
     enclosing_modules = [];
+    table_site = NoTable;
+    migration_modules = [];
+    migration_funcs = [];
   }
 
 let is_implicit_package pkg =
@@ -1716,10 +1731,17 @@ let erase_implicits args =
     | None -> Either.Left arg
   ) args
 
+let nt_create_msg =
+  "a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function"
+
+let migration_use_msg =
+  "the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value"
+
 type hole_error =
   | HoleSuggestions of hole_candidate list * derivation_note option
   | HoleAmbiguous of hole_candidate list
   | HoleNtCodec of string (* why a native table's key or row type is not accepted *)
+  | HoleNtCreate (* a native table cannot be built here *)
 
 and derivation_note = hole_candidate * derivation_error
 
@@ -1752,6 +1774,7 @@ let render_derivation_leaves env = function
         name display_typ_oneline typ
         (String.concat ", " (List.map desc_of_candidate ambiguous_candidates)) :: acc
     | HoleNtCodec msg -> Printf.sprintf "`%s` not found: %s" name msg :: acc
+    | HoleNtCreate -> Printf.sprintf "`%s` not found: %s" name nt_create_msg :: acc
   in
   let leaves = collect_note note [] |> List.rev in
   if leaves = [] then [] else
@@ -1985,6 +2008,20 @@ let nt_codec_candidate hole_typ =
     let path = mk (CallE (None, callee, inst, (false, ref (mk (TupE [blob layout; blob labels]))))) in
     { path; typ = hole_typ; module_ref_opt = None; desc = "Prim.ntCodec"; id = "ntCodec" })
 
+(** The built-in implicit for a hole of type [Prim.NtCreate]: a call of the privileged
+    [Prim.@ntCreate()] where a native table can be built, and nothing anywhere else. [None] when
+    the hole has another type. *)
+let nt_create_candidate env hole_typ =
+  match T.normalize hole_typ, env.table_site with
+  | T.Prim T.NtCreate, Table ->
+    let mk e = e @? no_region in
+    let callee = mk (dot_module_exp (ImplicitLibE "@prim") ("@ntCreate" @@ no_region)) in
+    let inst = Source.annotate [] None no_region in
+    let path = mk (CallE (None, callee, inst, (false, ref (mk (TupE []))))) in
+    Some (Ok { path; typ = hole_typ; module_ref_opt = None; desc = "Prim.ntCreate"; id = "ntCreate" })
+  | T.Prim T.NtCreate, _ -> Some (Error HoleNtCreate)
+  | _ -> None
+
 module ImplicitHoles = struct
   type hole = {
     hole_name : string;
@@ -2132,6 +2169,11 @@ module ImplicitHoles = struct
       self-referential wrapper functions.
   *)
   let rec resolve_hole ~depth ~rec_bindings env at ({hole_name; hole_typ} as hole) =
+
+    (* The argument that builds a native table is never taken from scope *)
+    match nt_create_candidate env hole_typ with
+    | Some r -> r
+    | None ->
 
     match find_matching_entry rec_bindings hole with
     | Some entry ->
@@ -2518,7 +2560,10 @@ and infer_exp'' env exp : T.typ =
       if !Flags.compiled then
         error env id.at "M0056" "variable %s is in scope but not available in compiled code" id.it
       else t
-    | Some (t, _, _, Available) -> id.note <- (if T.is_mut t then (Var, None) else (Const, None)); t
+    | Some (t, at, _, Available) ->
+      id.note <- (if T.is_mut t then (Var, None) else (Const, None));
+      if not env.pre then check_var_use env id at t;
+      t
     | None ->
       let candidate_libs =
         if Option.is_some(!Flags.implicit_package) then
@@ -2786,6 +2831,7 @@ and infer_exp'' env exp : T.typ =
         { env' with
           labs = T.Env.empty;
           rets = Ret codom;
+          table_site = func_table_site env exp;
           (* async = None; *) }
       in
       let initial_usage = enter_scope env'' in
@@ -2977,7 +3023,8 @@ and infer_exp'' env exp : T.typ =
         labs = T.Env.empty;
         rets = Ret T.Pre;
         async = next_cap c;
-        scopes = T.ConEnv.add c exp.at env.scopes } in
+        scopes = T.ConEnv.add c exp.at env.scopes;
+        table_site = NoTable } in
     let t = infer_exp env' exp1 in
     let t' = T.open_ [t1] (T.close [c] t)  in
     if s = T.Fut && not (T.shared t') then
@@ -3056,7 +3103,7 @@ and infer_bin_exp env exp1 exp2 =
 (* Returns `Ok` on an object with a matching field, `Error` with the message to report.
    Dot callees take a different path: [infer_callee] resolves them via [resolve_dot_callee], where contextual dot may apply. *)
 and try_infer_dot_exp env at exp id =
-  let t0, t1 = infer_exp_and_promote env exp in
+  let t0, t1 = infer_exp_and_promote (dot_head_env env exp id) exp in
   match dot_field_view id.it t1 with
   | None -> Error (fun () -> dot_error_not_obj env exp.at t0)
   | Some fs -> begin
@@ -3074,6 +3121,33 @@ and try_infer_dot_exp env at exp id =
     | None ->
       Error (fun () -> dot_error_missing_field env id t0 fs)
     end
+
+(* A variable cannot give the argument that builds a native table (M0281), nor name a module of the
+   migration chain, or its `migration` function, but to reach the module's other fields (M0283) *)
+and check_var_use env id at t =
+  (match T.promote (T.as_immut t) with
+  | T.Prim T.NtCreate ->
+    local_error env id.at "M0281" "variable %s cannot give the argument that builds a native table: %s"
+      id.it nt_create_msg
+  | _ -> ());
+  if List.mem at env.migration_funcs then
+    local_error env id.at "M0283" "%s" migration_use_msg
+  else if List.mem at env.migration_modules then
+    local_error env id.at "M0283" "migration module %s can be used only to reach its fields other than `%s`"
+      id.it T.migration_lab
+
+(* The environment to infer the object of `exp.id` in: there a module of the migration chain can
+   be named, to reach its fields other than `migration` (M0283) *)
+and dot_head_env env exp id =
+  match exp.it with
+  | VarE x ->
+    (match T.Env.find_opt x.it env.vals with
+    | Some (_, at, _, _) when List.mem at env.migration_modules ->
+      if not env.pre && id.it = T.migration_lab then
+        local_error env id.at "M0283" "%s" migration_use_msg;
+      { env with migration_modules = [] }
+    | _ -> env)
+  | _ -> env
 
 and infer_exp_field env rf =
   let { mut; id; exp } = rf.it in
@@ -3268,6 +3342,7 @@ and check_exp' env0 t exp : T.typ =
         rets = Ret t';
         async = next_cap c;
         scopes = T.ConEnv.add c exp.at env.scopes;
+        table_site = NoTable;
       } in
     check_exp env' t' exp1;
     if not env.pre then check_parenthetical env None par;
@@ -3311,7 +3386,7 @@ and check_exp' env0 t exp : T.typ =
           display_typ_expand t2
           display_typ_expand codom
           (display_explanation t2 codom) explanation);
-      check_exp_strong env' t2 body;
+      check_exp_strong { env' with table_site = func_table_site env exp } t2 body;
       t
     end
   | CallE (par_opt, exp1, inst, exp2), _ ->
@@ -3377,6 +3452,9 @@ and check_hole env at hole_name hole_typ exp_ref =
   | Error (HoleNtCodec msg) ->
     if env.pre then () else
     local_error env at "M0279" "%s" msg
+  | Error HoleNtCreate ->
+    if env.pre then () else
+    local_error env at "M0281" "%s" nt_create_msg
 
 and check_inferred env0 env t t' exp =
   (match sub_explained env exp.at t' t with
@@ -3513,7 +3591,7 @@ and detect_lost_fields env t = function
 and infer_callee env exp =
   match exp.it with
   | DotE(exp1, id, note) -> begin
-    let t0, t1 = infer_exp_and_promote env exp1 in
+    let t0, t1 = infer_exp_and_promote (dot_head_env env exp1 id) exp1 in
     match resolve_dot_callee env id exp1.at t0 t1 with
     | DotField (T.Pre, _) ->
       error env exp.at "M0071" "cannot infer type of forward field reference %s" id.it
@@ -3768,6 +3846,9 @@ and infer_call env exp1 inst (parenthesized, ref_exp2) at t_expect_opt =
   in
   inst.note <- ts;
   if not env.pre then begin
+    if List.exists (fun t -> match T.promote t with T.Prim T.NtCreate -> true | _ -> false) ts then
+      local_error env at "M0281" "this call takes the argument that builds a native table as a type argument: %s"
+        nt_create_msg;
     if Type.is_shared_sort sort then begin
       if not (T.concrete t_arg') then
         error env exp1.at "M0099"
@@ -4656,12 +4737,22 @@ and infer_obj env obj_sort exp_opt dec_fields at : T.typ =
   in
   let env =
     if s <> T.Actor && s <> T.Mixin then
-      { env with in_actor = false }
+      { env with
+        in_actor = false;
+        (* An object block runs once where it stands, a module only in a migration module *)
+        table_site = (match s, env.table_site with
+          | T.Object, site | T.Module, (MigrationBody _ as site) -> site
+          | _ -> NoTable);
+      }
     else
       { env with
         in_actor = true;
         labs = T.Env.empty;
         rets = NoRet;
+        table_site = StableFields (List.filter_map (fun (df : dec_field) ->
+          match df.it.stab, df.it.dec.it with
+          | Some {it = Stable; _}, (LetD _ | VarD _) -> Some df.it.dec
+          | _ -> None) dec_fields);
       }
   in
   let decs = List.map (fun (df : dec_field) -> df.it.dec) dec_fields in
@@ -5127,6 +5218,14 @@ and check_stable_defaults env sort dec_fields =
   end
 
 and check_stab env sort scope dec_fields =
+  let check_table id at =
+    match T.Env.find_opt id scope.Scope.val_env with
+    | Some (t, _, _) when T.nt_table_inside (T.as_immut t) ->
+      local_error env at "M0282"
+        "field %s has type%a\nbut a native table can be held by an actor field only as the field's own type, not inside a record, array, option, tuple, variant or other value"
+        id display_typ (T.as_immut t)
+    | _ -> ()
+  in
   let check_stable id at =
     match T.Env.find_opt id scope.Scope.val_env with
     | None -> assert false
@@ -5136,6 +5235,7 @@ and check_stab env sort scope dec_fields =
         local_error env at "M0131"
           "variable %s is declared stable but has non-stable type%a" id
           display_typ t1;
+      check_table id at
   in
   let idss = List.map (fun df ->
     match sort.it, df.it.stab, df.it.dec.it with
@@ -5155,7 +5255,12 @@ and check_stab env sort scope dec_fields =
       let ids = T.Env.keys (gather_pat env Scope.empty pat).Scope.val_env in
       List.iter (fun id -> check_stable id pat.at) ids;
       List.map (fun id -> {it = id; at = pat.at; note = ()}) ids;
-    | (T.Actor | T.Mixin), Some {it = Flexible; _} , (VarD _ | LetD _) -> []
+    | (T.Actor | T.Mixin), Some {it = Flexible; _} , VarD (id, _) ->
+      check_table id.it id.at;
+      []
+    | (T.Actor | T.Mixin), Some {it = Flexible; _} , LetD (pat, _, _) ->
+      T.Env.iter (fun id (_, at, _) -> check_table id at) (gather_pat env Scope.empty pat).Scope.val_env;
+      []
     | (T.Actor | T.Mixin), Some stab, _ ->
       let at, desc =
         if stab.at = no_region
@@ -5217,10 +5322,22 @@ and infer_block_decs env decs at : Scope.t =
 and infer_block_exps env decs : T.typ =
   match decs with
   | [] -> T.unit
-  | [dec] -> infer_dec env dec
+  | [dec] -> infer_dec (dec_table_site env dec) dec
   | dec::decs' ->
-    if not env.pre then recover (check_dec env T.unit) dec;
+    if not env.pre then recover (check_dec (dec_table_site env dec) T.unit) dec;
     infer_block_exps env decs'
+
+(* In an actor or mixin body, a native table can be built in the initializer of a stable field only *)
+and dec_table_site env dec =
+  match env.table_site with
+  | StableFields decs -> { env with table_site = if List.memq dec decs then Table else NoTable }
+  | _ -> env
+
+(* In a function body, a native table can be built only if it is an enhanced-migration function *)
+and func_table_site env exp =
+  match env.table_site with
+  | MigrationBody f when f == exp -> Table
+  | _ -> NoTable
 
 and warn_unit_binding binder env (dec : dec) (exp : exp) =
   let binder = match binder with
@@ -5333,6 +5450,7 @@ and infer_dec env dec : T.typ =
           rets = NoRet;
           async = async_cap;
           in_actor;
+          table_site = NoTable;
         }
       in
       let initial_usage = enter_scope env''' in
@@ -5800,9 +5918,56 @@ let infer_imports env ds =
       }
     ) Scope.empty ds
 
+(* Modules of the --enhanced-migration chain: the files of its directory with a `migration` field *)
+let in_migration_dir path =
+  match !Flags.enhanced_migration with
+  | Some dir -> Filename.dirname path = Lib.FilePath.normalise dir
+  | None -> false
+
+let is_migration_lib env path =
+  in_migration_dir path &&
+  match T.Env.find_opt path env.libs with
+  | Some {lib_typ; _} ->
+    (match T.normalize lib_typ with
+    | T.Obj (T.Module, fs, _) -> T.lookup_val_field_opt T.migration_lab fs <> None
+    | _ -> false)
+  | None -> false
+
+(* The bindings of the imports of migration modules; an import cannot bind their `migration` (M0283) *)
+let migration_imports env imports =
+  List.concat_map (fun d ->
+    match d.it with
+    | LetD (pat, {it = ImportE (_, ri); _}, None) when is_migration_lib env (lib_key_of_resolved_import !ri) ->
+      (match pat.it with
+      | VarP id -> [id.at]
+      | ObjP pfs ->
+        List.iter (fun pf ->
+          match pf.it with
+          | ValPF (id, _) when id.it = T.migration_lab ->
+            local_error env id.at "M0283" "%s" migration_use_msg
+          | _ -> ()) pfs;
+        []
+      | _ -> [])
+    | _ -> []) imports
+
+(* A module of the migration chain: the body of its `migration` function can build native tables,
+   and nothing can use the function (M0283), the module itself included *)
+let migration_module_env env id_opt fields =
+  match List.find_map (fun (df : dec_field) ->
+    match df.it.dec.it with
+    | LetD ({it = VarP id; _}, exp, None) when is_public df.it.vis && id.it = T.migration_lab -> Some (id, exp)
+    | _ -> None) fields with
+  | None -> env
+  | Some (id, exp) ->
+    { env with
+      table_site = (match exp.it with FuncE _ -> MigrationBody exp | _ -> NoTable);
+      migration_funcs = [id.at];
+      migration_modules = Option.to_list (Option.map (fun (m : id) -> m.at) id_opt) }
+
 let infer_split_prog env at check_unused imports decls =
   let iscope = infer_imports env imports in
   let env = adjoin env iscope in
+  let env = { env with migration_modules = migration_imports env imports @ env.migration_modules } in
   let t, sscope = infer_block env decls at check_unused in
   if check_unused then leave_scope env iscope.Scope.val_env T.Env.empty;
   t, Scope.adjoin iscope sscope
@@ -5890,6 +6055,10 @@ let check_lib ~stable_baseline_sig scope pkg_opt lib : Scope.t Diag.result =
                 | _ -> None);
               stable_baseline_sig;
             } in
+          let env = match cub.it with
+            | ModuleU (id_opt, fields) when in_migration_dir lib.note.filename ->
+              migration_module_env env id_opt fields
+            | _ -> env in
           let (imp_ds, ds) = match cub.it with
             | ProgU _ ->
               let r = {

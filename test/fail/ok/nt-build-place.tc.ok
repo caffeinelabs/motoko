@@ -1,0 +1,11 @@
+nt-build-place.mo:12.82-12.84: type error [M0281], a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+nt-build-place.mo:27.61-27.63: type error [M0281], a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+nt-build-place.mo:30.83-30.85: type error [M0281], a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+nt-build-place.mo:33.61-33.63: type error [M0281], a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+nt-build-place.mo:37.65-37.67: type error [M0281], a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+nt-build-place.mo:42.75-42.77: type error [M0281], a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+nt-build-place.mo:45.74-45.76: type error [M0281], a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+nt-build-place.mo:45.38-45.76: type error [M0014], non-static expression in library, module or migration expression
+nt-build-place.mo:48.91-48.97: type error [M0281], variable create cannot give the argument that builds a native table: a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+nt-build-place.mo:51.99-51.101: type error [M0281], a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+nt-build-place.mo:56.12-56.33: type error [M0281], this call takes the argument that builds a native table as a type argument: a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function

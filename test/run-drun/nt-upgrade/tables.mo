@@ -12,8 +12,7 @@ actor {
   let users = NativeTable.empty<Nat, User>().createIndex(["city"]).build();
   let places = NativeTable.empty<Text, Text>().build();
   let none = NativeTable.empty<Text, Bool>().build();
-  // A handle made by a message and kept in a variable
-  var counts : ?NativeTable.NativeTable<Nat, Nat> = null;
+  let counts = NativeTable.empty<Nat, Nat>().build();
 
   func user(i : Nat) : User {
     let city = switch i % 3 { case 0 { "Basel" } case 1 { "Bern" } case _ { "Chur" } };
@@ -34,9 +33,7 @@ actor {
     users.add(5_000, { name = "Gil"; city = long(); amount = 2 ** 20_000 });
     places.add("Zürich", "on the Limmat");
     places.add("", "");
-    let c = NativeTable.empty<Nat, Nat>().build();
-    c.add(1, 2 ** 64);
-    counts := ?c
+    counts.add(1, 2 ** 64)
   };
 
   public func write() : async () {
@@ -52,10 +49,7 @@ actor {
       i += 1
     };
     places.add("Genève", "on the Rhône");
-    switch counts {
-      case ?c { c.add(2, 2 ** 65) }
-      case null { assert false }
-    }
+    counts.add(2, 2 ** 65)
   };
 
   public query func check() : async () {
@@ -81,10 +75,7 @@ actor {
     };
     let gil = users.get(5_000) == ?{ name = "Gil"; city = long(); amount = 2 ** 20_000 };
     Prim.debugPrint(debug_show { size = users.size(); same; next; missing; walked; gil; indexes = users.indexes; Basel = users.count(city, [#text "Basel"]); Bern = users.count(city, [#text "Bern"]); Chur = users.count(city, [#text "Chur"]) });
-    let c = switch counts {
-      case ?c { (c.size(), c.get(1), c.get(2)) }
-      case null { Prim.trap("no counts table") }
-    };
+    let c = (counts.size(), counts.get(1), counts.get(2));
     Prim.debugPrint(debug_show (users.get(1), users.get(2_999), places.size(), places.get("Zürich"), places.get(""), places.get("Genève"), c, none.size(), none.isEmpty()))
   }
 }

@@ -9,6 +9,9 @@ actor {
 
   var users : [(Nat, User)] = [];
   var kept : ?{ id : Nat64; indexes : [([Text], Nat)] } = null;
+  // The table, built when this field first appears; its type shows no codec, so that `plain.mo`
+  // can drop the field without linking the runtime with native tables
+  let made : { id : Nat64; indexes : [([Text], Nat)] } = NativeTable.empty<Nat, User>().createIndex(["city"]).build();
 
   func table() : NativeTable.NativeTable<Nat, User> {
     switch kept {
@@ -18,13 +21,13 @@ actor {
   };
 
   public func makeTable() : async () {
-    let t = NativeTable.empty<Nat, User>().createIndex(["city"]).build();
+    kept := ?made;
+    let t = table();
     var i = 0;
     while i < 1_000 {
       t.add(i, { name = "user " # debug_show i; city = if i % 2 == 0 { "Basel" } else { "Bern" }; amount = i });
       i += 1
-    };
-    kept := ?{ id = t.id; indexes = t.indexes }
+    }
   };
 
   public func write() : async () {

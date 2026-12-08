@@ -31,6 +31,7 @@ no-timer-canc.mo:3.10-3.21: type error [M0119], object field cancelTimer is not 
         #text : Text
       };
     type NtCodec<T> = NtCodec<T>;
+    type NtCreate = NtCreate;
     type NtFilter =
       {#eq : NtCell; #range : {high : ?NtBound; low : ?NtBound}};
     type __List =
@@ -42,6 +43,7 @@ no-timer-canc.mo:3.10-3.21: type error [M0119], object field cancelTimer is not 
       };
     type __WeakRef = {ref : weak Blob};
     @ntCodec : <T>(layout : Blob, labels : Blob) -> NtCodec<T>;
+    @ntCreate : () -> NtCreate;
     Array_init : <T>(len : Nat, x : T) -> [var T];
     Array_tabulate : <T>(len : Nat, gen : Nat -> T) -> [T];
     Array_tabulateVar : <T>(len : Nat, gen : Nat -> T) -> [var T];

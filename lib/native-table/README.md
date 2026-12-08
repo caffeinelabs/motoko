@@ -36,6 +36,13 @@ import NativeTable "mo:native-table/NativeTable"
 
 ## Create
 
+A table is built in the initializer of a stable actor field, which runs once, when the field first
+appears, or in an enhanced-migration function, which runs once, at the upgrade that brings it (see
+Change the row type at upgrade). Anywhere else, `build` does not compile (error M0281): in a method,
+a function, a transient field, a class body, a module, or the `(with migration = …)` function of an
+actor, which runs at every upgrade. A `do` block or a record literal inside a stable field's
+initializer can build tables too.
+
 Indexes are declared when the table is built and cannot be added later.
 
 ```motoko no-repl
@@ -68,6 +75,10 @@ let i = items.get(("doc-7", 3))
   and an `upsert` of nulls only to a key with no row insert nothing and give false. A row with a
   field that is not an option is never removed. `clear` and `evolve` keep this.
 - Every index holds every row from the start, and every write keeps it current.
+- An actor field, stable or transient, holds a table only as the field's own type: a table, a view
+  of one, or a record that adds fields to them. A field whose type holds a table inside an array,
+  option, tuple, record, variant or other value does not compile (error M0282). Values inside a
+  method can hold tables in any form, such as an array of tables.
 - A key that is a tuple is written and read whole: scans and walks give it as the tuple. To find
   the rows of one part of it, index a field that holds that part.
 
@@ -396,6 +407,9 @@ actor {
 - Indexes cannot be added at upgrade.
 - After `evolve`, use only the table it returns.
 - Without `evolve`, a change of the row type does not compile.
+- Only the upgrade calls a migration's `migration` function, once, so the tables it builds are built
+  once. No other call of it compiles, nor any other use of it, in its own file included (error
+  M0283). A program can import a migration file by its path for its types and its other fields.
 
 ## Traps
 

@@ -10,8 +10,8 @@ import NativeTableCells "mo:native-table/NativeTableCells";
 // Arrays of every scalar type, at the ends of each type's range, empty arrays and options of
 // arrays read back equal to what was written: by get, scans, index walks and views, in packed
 // rows and rows of the open group, an array far past a row's inline limit too, in a table whose
-// row type changed, and after update sets an array field or another field of the row. An index,
-// a filter, a total and a cell scan on an array field trap
+// row type changed, and after update sets an array field or another field of the row. A filter, a
+// total and a cell scan on an array field trap
 actor {
   type Person = {
     name : Text;
@@ -97,7 +97,8 @@ actor {
   type Old = { name : Text; age : Nat };
   type New = { name : Text; age : Nat; codes : ?[Text]; history : ?[{ amount : Nat }] };
   let old = NativeTable.empty<Nat, Old>().build();
-  var changed : ?NativeTable.NativeTable<Nat, New> = null;
+  // The table under the row type New once `change` has run, an empty table of that type before
+  var changed : NativeTable.NativeTable<Nat, New> = NativeTable.empty<Nat, New>().build();
 
   // 10,000 codes: an array far past a row's inline limit, which a read gets in pieces
   func longCodes() : [Text] = Prim.Array_tabulate<Text>(10_000, func(i) = "code-" # debug_show i);
@@ -214,44 +215,28 @@ actor {
     old.add(1, { name = "Ana"; age = 30 });
     old.add(2, { name = "Bo"; age = 41 });
     let t : NativeTable.NativeTable<Nat, New> = old.evolve();
-    changed := ?t;
+    changed := t;
     Prim.debugPrint(debug_show (t.size(), t.sum("age"), t.fieldTypes()))
   };
 
   // The added array fields hold null in the rows from before, and arrays once written or added to
   public func changedRows() : async () {
-    switch changed {
-      case ?t {
-        ignore t.update(1, { codes = ?["a"] });
-        ignore t.append(1, { codes = ?["b"] });
-        t.add(3, { name = "Cy"; age = 7; codes = null; history = ?[{ amount = 5 }, { amount = 6 }] });
-        let v : NativeTable.NativeTable<Nat, { codes : ?[Text]; history : ?[{ amount : Nat }] }> = t.view();
-        for e in t.entries() { Prim.debugPrint(debug_show e) };
-        Prim.debugPrint(debug_show (v.get(1), v.get(2), v.get(3)))
-      }
-      case null {}
-    }
+    let t = changed;
+    ignore t.update(1, { codes = ?["a"] });
+    ignore t.append(1, { codes = ?["b"] });
+    t.add(3, { name = "Cy"; age = 7; codes = null; history = ?[{ amount = 5 }, { amount = 6 }] });
+    let v : NativeTable.NativeTable<Nat, { codes : ?[Text]; history : ?[{ amount : Nat }] }> = t.view();
+    for e in t.entries() { Prim.debugPrint(debug_show e) };
+    Prim.debugPrint(debug_show (v.get(1), v.get(2), v.get(3)))
   };
 
   public func otherElement() : async () {
-    switch changed {
-      case ?t {
-        let u : NativeTable.NativeTable<Nat, { name : Text; age : Nat; codes : ?[Nat] }> = t.evolve();
-        ignore u
-      }
-      case null {}
-    }
+    let u : NativeTable.NativeTable<Nat, { name : Text; age : Nat; codes : ?[Nat] }> = changed.evolve();
+    ignore u
   };
 
   public func size() : async () {
-    switch changed {
-      case ?t { Prim.debugPrint(debug_show (t.size(), t.sum("age"))) }
-      case null {}
-    }
-  };
-
-  public func indexOnArray() : async () {
-    ignore NativeTable.empty<Nat, Person>().createIndex(["codes"]).build()
+    Prim.debugPrint(debug_show (changed.size(), changed.sum("age")))
   };
 
   public func filterOnArray() : async () {
@@ -286,7 +271,6 @@ actor {
 //CALL ingress changedRows "DIDL\x00\x00"
 //CALL ingress otherElement "DIDL\x00\x00"
 //CALL ingress size "DIDL\x00\x00"
-//CALL ingress indexOnArray "DIDL\x00\x00"
 //CALL ingress filterOnArray "DIDL\x00\x00"
 //CALL ingress sumOfArray "DIDL\x00\x00"
 //CALL ingress minOfArray "DIDL\x00\x00"

@@ -94,6 +94,7 @@ let prim = function
   | Error -> "E"
   | Principal -> "P"
   | Region -> "R"
+  | NtCreate -> "X"
 
 let rec go = function
   | Prim p -> ((Nullary, prim p), [])

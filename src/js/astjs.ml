@@ -67,7 +67,8 @@ module Make (Cfg : Config) = struct
     | Blob -> "Blob"
     | Error -> "Error"
     | Principal -> "Principal"
-    | Region -> "Region")
+    | Region -> "Region"
+    | NtCreate -> "NtCreate")
     |> js_string
 
   let obj_sort_js o =

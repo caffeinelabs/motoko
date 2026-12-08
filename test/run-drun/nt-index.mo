@@ -17,9 +17,8 @@ import NativeTable "mo:native-table/NativeTable";
 // twice is one index. A walk of the groups resumed after writes goes on in order and hands back
 // the keys the writes added past it. Rows are removed by ranges of an index's keys, each call
 // giving the number of rows the walk of its range gives. maintain has no work on an empty table.
-// Unique indexes refuse a second row's value. A field the row does not have, an empty field list,
-// fields the table has no index on, and keys with a cell of the wrong kind, the wrong number of
-// cells, no cell or a cell out of range trap
+// Unique indexes refuse a second row's value. Fields the table has no index on, and keys with a cell
+// of the wrong kind, the wrong number of cells, no cell or a cell out of range trap
 //
 // Emptying a table: after `clear` the table has no row, its index and its sums, counts and
 // extremes start again from no rows, and rows written after it read back, while and after the
@@ -62,13 +61,11 @@ actor {
   ];
 
   // The table, with the index on s declared twice
-  func table() : NativeTable.NativeTable<Nat, Row> {
+  let rows = do {
     var b = NativeTable.empty<Nat, Row>();
     for index in indexes.values() { b := b.createIndex(index) };
     b.createIndex(["s"]).build()
   };
-
-  let rows = table();
 
   let m = 3_000;
 
@@ -628,10 +625,6 @@ actor {
     Prim.debugPrint(debug_show { tried; size = p.size(); three = p.get(3) })
   };
 
-  public func unknownField() : async () {
-    ignore NativeTable.empty<Nat, Row>().createIndex(["nope"]).build()
-  };
-  public func noFields() : async () { ignore NativeTable.empty<Nat, Row>().createIndex([]).build() };
   // The fields of an index in another order are another index
   public func noIndex() : async () { ignore rows.count(["s", "c"], [#text("a"), #int(3)]) };
   public func wrongKind() : async () { ignore rows.count(["s"], [#nat(3)]) };
@@ -669,8 +662,6 @@ actor {
 //CALL ingress uniqueAdd "DIDL\x00\x00"
 //CALL ingress uniqueUpdate "DIDL\x00\x00"
 //CALL ingress uniqueAfter "DIDL\x00\x00"
-//CALL ingress unknownField "DIDL\x00\x00"
-//CALL ingress noFields "DIDL\x00\x00"
 //CALL ingress noIndex "DIDL\x00\x00"
 //CALL ingress wrongKind "DIDL\x00\x00"
 //CALL ingress wrongLength "DIDL\x00\x00"

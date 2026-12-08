@@ -28,7 +28,12 @@
     tables neither start nor put off garbage collection. The compiler
     supplies a table's codec from its key and row types and rejects types a
     table cannot have with the new error M0279; `moc.js` rejects a program
-    that uses native tables with the new error M0280 (#6492).
+    that uses native tables with the new error M0280. A table is built only in
+    the initializer of a stable actor field or in an enhanced-migration
+    function, so each table is built once (new error M0281); an actor field
+    holds a table only as the field's own type, not inside another value (new
+    error M0282); and only the upgrade calls an enhanced-migration function,
+    which no program can call or use as a value (new error M0283) (#6492).
 
   * bugfix: `Prim.shiftRight` by 2^31 or more returns 0 instead of a wrong
     value, and `Prim.shiftLeft` of a nonzero value traps with "left shift
