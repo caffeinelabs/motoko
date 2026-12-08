@@ -74,9 +74,13 @@ struct PersistentMetadata {
     former_native_store: usize,
     /// Address of the native-table store's state page, 0 while no store exists. Every runtime
     /// has this field, also one without native tables, so a canister keeps its tables when it
-    /// switches runtimes across upgrades. It is the last field and the version is unchanged: an
-    /// upgrade from a runtime without the field reads 0, since the metadata reserve is zero there.
+    /// switches runtimes across upgrades. The version is unchanged: an upgrade from a runtime
+    /// without the field reads 0, since the metadata reserve is zero there.
     native_store: usize,
+    /// The count of native tables the canister has made. Each table's id holds the count before
+    /// it, so no table's id equals an earlier table's, also once the store is gone and built
+    /// again. It is the last field: an upgrade from a runtime without it reads 0, as above.
+    native_tables_made: u64,
 }
 
 /// Location of the persistent metadata. Prereserved and fixed forever.
@@ -131,6 +135,7 @@ impl PersistentMetadata {
         (*self).migration_functions = NULL_POINTER;
         (*self).former_native_store = 0;
         (*self).native_store = 0;
+        (*self).native_tables_made = 0;
     }
 }
 
@@ -421,4 +426,10 @@ pub(crate) unsafe fn set_migration_functions_ptr<M: Memory>(
 pub unsafe fn native_store_location() -> &'static mut usize {
     let metadata = PersistentMetadata::get();
     &mut (*metadata).native_store
+}
+
+/// The persistent count of native tables the canister has made.
+pub unsafe fn native_tables_made() -> &'static mut u64 {
+    let metadata = PersistentMetadata::get();
+    &mut (*metadata).native_tables_made
 }

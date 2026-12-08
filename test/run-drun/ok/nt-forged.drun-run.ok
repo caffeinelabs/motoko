@@ -22,5 +22,7 @@ Consider gracefully handling failures from this canister or altering the caniste
 ingress Completed: Reply: 0x4449444c0000
 debug.print: {notTable = 1_024; other = 0}
 ingress Completed: Reply: 0x4449444c0000
+debug.print: {counts = (0, 3, 4); notTable = 10; other = 0}
+ingress Completed: Reply: 0x4449444c0000
 debug.print: (?{amount = 40; city = "Basel"; name = "Ana"}, 1, 0, 0, 0)
 ingress Completed: Reply: 0x4449444c0000

@@ -2,7 +2,8 @@ import Prim "mo:⛔";
 import NativeTable "mo:native-table/NativeTable";
 
 // A handle that pairs a table's id with the codec of other key and row types traps on every
-// write and read, and writes nothing; so does a handle whose id is not a table's
+// write and read, and writes nothing; so does a handle whose id is not a table's, also one whose
+// id names a table's root block but not that table
 actor {
   type User = { name : Text; city : Text; amount : Nat };
 
@@ -103,6 +104,46 @@ actor {
       i += 1
     };
     Prim.debugPrint(debug_show { notTable; other })
+  };
+
+  // A call through `id` with the codec of `users`, or of `texts` when `op` is 4
+  public func callAt(id : Nat64, op : Nat) : async () {
+    let t = { users with id };
+    let u = { texts with id };
+    switch op {
+      case 0 { ignore t.size() }
+      case 1 { ignore t.get(1) }
+      case 2 { t.add(2, { name = "Bo"; city = "Bern"; amount = 1 }) }
+      case 3 { t.remove(1) }
+      case _ { ignore u.size() }
+    }
+  };
+
+  // A table's id holds the count of tables made before it above the address of its root block.
+  // Ids of a table's root block with another count, which name a table that had the block before
+  // or will have it, trap on every call as not a table, and write nothing
+  public func staleIds() : async () {
+    let calls = [
+      (users.id ^ (1 << 36), [0, 1, 2, 3]),
+      (users.id | (0xFF_FFFF << 36), [0, 1, 2, 3]),
+      (texts.id & 0xF_FFFF_FFFF, [4]),
+      (texts.id ^ (1 << 40), [4])
+    ];
+    var notTable = 0;
+    var other = 0;
+    for (id, ops) in calls.values() {
+      for op in ops.values() {
+        try {
+          await callAt(id, op);
+          other += 1
+        } catch e {
+          if contains(Prim.errorMessage(e), "native table: not a table of this key and row type") { notTable += 1 } else {
+            other += 1
+          }
+        }
+      }
+    };
+    Prim.debugPrint(debug_show { counts = (users.id >> 36, texts.id >> 36, longs.id >> 36); notTable; other })
   }
 }
 
@@ -123,4 +164,5 @@ actor {
 //CALL ingress otherLabels "DIDL\x00\x00"
 //CALL ingress putForgery "DIDL\x00\x00"
 //CALL ingress forgedAtBytes "DIDL\x00\x00"
+//CALL ingress staleIds "DIDL\x00\x00"
 //CALL ingress check "DIDL\x00\x00"

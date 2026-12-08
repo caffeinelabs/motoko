@@ -220,9 +220,9 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         Some((slot, address / BLOCK % MAP_BLOCKS))
     }
 
-    /// Records `id`, the root block of a table the store has just created.
-    pub fn add_root(&mut self, id: u64) -> Result<(), Fault> {
-        let (slot, bit) = self.map_bit(id).ok_or(Fault::BadRef)?;
+    /// Records `block`, the root block of a table the store has just created.
+    pub fn add_root(&mut self, block: u64) -> Result<(), Fault> {
+        let (slot, bit) = self.map_bit(block).ok_or(Fault::BadRef)?;
         unsafe {
             let mut map = (*self.state()).roots[slot];
             if map == 0 {
@@ -235,16 +235,16 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         Ok(())
     }
 
-    /// The root block `id` of a table the store has created, or `None` when `id` is not one. The
-    /// store records only blocks of its own pages, so the block is not checked again.
-    pub fn root(&self, id: u64) -> Option<&[u8]> {
-        if id % BLOCK != 0 {
+    /// The block at `block`, the root block of a table the store has created, or `None` when it is
+    /// not one. The store records only blocks of its own pages, so the block is not checked again.
+    pub fn root(&self, block: u64) -> Option<&[u8]> {
+        if block % BLOCK != 0 {
             return None;
         }
-        let (slot, bit) = self.map_bit(id)?;
+        let (slot, bit) = self.map_bit(block)?;
         let map = unsafe { (*self.state()).roots[slot] };
         let set = map != 0 && (unsafe { *((map + bit / 8) as *const u8) } >> (bit % 8)) & 1 == 1;
-        set.then(|| unsafe { core::slice::from_raw_parts(id as *const u8, BLOCK as usize) })
+        set.then(|| unsafe { core::slice::from_raw_parts(block as *const u8, BLOCK as usize) })
     }
 }
 

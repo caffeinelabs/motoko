@@ -424,6 +424,7 @@ Each message starts with `native table: `.
 | `a field of an array type has no index, filter or total` | `build`; `entriesWhere`, `countWhere`, `sumWhere`; `sum`, `sumCount`, `avg`, `min`, `max` | an array field in a field list given to `createIndex`, or given to the call |
 | `an index has 1 to 7 fields` | `build` | a field list given to `createIndex` that is empty or has more than 7 fields |
 | `a table has at most 63 indexes` | `build` | a 64th distinct field list given to `createIndex` |
+| `a canister makes at most 16,777,216 tables` | `build` | the canister's 16,777,217th table, counting every table it has made |
 | `a unique index already has this value` | `add`, `insert`, `update`, `upsert` | a write that would give a second row the value a unique index has for another row; it writes nothing |
 | `no index on these fields` | `count`, `indexEntries`, `reverseIndexEntries`, `indexEntriesAt`, `reverseIndexEntriesAt`, `removeIndexRange`, `minEntry`, `maxEntry`, `groupCounts` | a field list the table was not built with an index on |
 | `index key does not match the index's fields` | the index reads; `entriesWhere`, `countWhere`, `sumWhere` | a key with the wrong number of cells, or a cell of the wrong kind; in a filter, a cell of the wrong kind, `#null_` for a field that is not an option, or `#null_` as a range end |

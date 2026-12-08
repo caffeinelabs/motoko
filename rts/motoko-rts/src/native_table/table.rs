@@ -1,12 +1,14 @@
 //! The table primitives compiled code calls.
 //!
-//! A table is named by its root block, the reference `Table::create` returns, and the store
-//! records every root block it creates a table at. Bytes 3,968 to 4,031 of a root block are the
-//! host's, and the crate never touches them: the first word holds the codec hash of the table's
-//! layout. Every primitive checks that the reference is a root block the store recorded and that
-//! the word matches before it opens the table. A reference to any other block traps, also one
-//! whose bytes a program wrote, for example through a long Text in a row. Any fault of the crate
-//! traps.
+//! A table is named by its id: the address of its root block, the reference `Table::create`
+//! returns, in the low 36 bits, and above them the count of tables the canister made before it.
+//! The store records every root block it creates a table at. Bytes 3,968 to 4,031 of a root block
+//! are the host's, and the crate never touches them: the first word holds the codec hash of the
+//! table's layout, and the third the table's id. Every primitive checks that the id's address is a
+//! root block the store recorded, that the block holds the id itself and that the codec hash
+//! matches before it opens the table. An id of any other block traps, also one whose bytes a
+//! program wrote, for example through a long Text in a row, and so does an id kept from an earlier
+//! table whose root block a later table now has. Any fault of the crate traps.
 //!
 //! Once `nt_evolve` has changed a table's row type, the first word holds the new codec hash with
 //! `CHANGED` mixed in, and the second word the address of the table's map page (`Map`): the column
@@ -43,7 +45,7 @@ use super::row::{
 use super::store::StoreHost;
 use crate::barriers::allocation_barrier;
 use crate::memory::{Memory, alloc_array, alloc_blob};
-use crate::persistence::native_store_location;
+use crate::persistence::{native_store_location, native_tables_made};
 use crate::rts_trap_with;
 use crate::text::text_compare;
 use crate::types::{Bytes, NULL_POINTER, TAG_ARRAY_I, TAG_ARRAY_T, TAG_BLOB_B, TRUE_VALUE, Value};
@@ -56,6 +58,14 @@ const CODEC_HASH: u64 = root::HOST_WORDS;
 const MAP_PAGE: u64 = root::HOST_WORDS + 8;
 /// The mark mixed into the codec hash word of a table whose row type has changed.
 const CHANGED: u64 = 0x6E74_5F65_766F_6C76;
+/// The host word that holds the table's id.
+const ID: u64 = root::HOST_WORDS + 16;
+/// The bits of an id that hold its root block's address. The bits above them, up to bit 59, hold
+/// the count of tables made before it, so an id is a Nat64 the compiler keeps unboxed.
+const ADDRESS: u64 = (1 << 36) - 1;
+/// The most tables a canister makes: as many as the 24 bits of an id's count tell apart.
+const MAX_TABLES: u64 = 1 << 24;
+const _: () = assert!(crate::memory::MAXIMUM_MEMORY_SIZE.0 <= ADDRESS + 1);
 /// The most rows one scan or walk call hands back.
 const BATCH_LIMIT: u64 = 64;
 /// The bytes of the buffers a walk's keys start in: three keys of up to 256 bytes.
@@ -178,12 +188,21 @@ unsafe fn labels_of(codec: Value) -> Value {
     codec.as_array().get(1)
 }
 
-/// Checks that the root block `id` is one the store recorded, of a table of `layout`. Returns the
-/// map of the table's columns when its row type has changed, else `None`. Inlined, so a call
-/// takes a table whose row type never changed on the path it took before tables could change.
+/// The root block of the table `id` names: a root block the store recorded at the address in
+/// `id`'s low bits, which holds `id` itself. `None` for any other id; the block is read only when
+/// the store recorded it.
+#[inline(always)]
+fn root_of<'h, M: Memory>(host: &'h StoreHost<'_, M>, id: u64) -> Option<&'h [u8]> {
+    host.root(id & ADDRESS)
+        .filter(|block| rd_u64(block, ID) == Ok(id))
+}
+
+/// Checks that `id` names a table (`root_of`) of `layout`. Returns the map of the table's columns
+/// when its row type has changed, else `None`. Inlined, so a call takes a table whose row type
+/// never changed on the path it took before tables could change.
 #[inline(always)]
 unsafe fn root_block<M: Memory>(host: &StoreHost<'_, M>, id: u64, layout: &Layout) -> Option<Map> {
-    let Some(block) = host.root(id) else {
+    let Some(block) = root_of(host, id) else {
         rts_trap_with("native table: not a table of this key and row type");
     };
     if rd_u64(block, CODEC_HASH) != Ok(layout.hash) {
@@ -205,17 +224,17 @@ unsafe fn changed<M: Memory>(host: &StoreHost<'_, M>, block: &[u8], hash: u64) -
     Map::of(page).unwrap_or_else(|| rts_trap_with(Fault::BadRef.text()))
 }
 
-/// The table whose root block is `id`, checked by `root_block`. Out of line and the only call of
-/// `Table::open`, so the table is built in its caller's place, not copied there.
+/// The table `id` names, checked by `root_block`. Out of line and the only call of `Table::open`,
+/// so the table is built in its caller's place, not copied there.
 #[inline(never)]
 unsafe fn table_at<'h, 'a, M: Memory>(
     host: &'h mut StoreHost<'a, M>,
     id: u64,
 ) -> Table<'h, StoreHost<'a, M>> {
-    or_trap(Table::open(host, id))
+    or_trap(Table::open(host, id & ADDRESS))
 }
 
-/// The table whose root block is `id`, of `layout`, for a call that looks up no field.
+/// The table `id` names, of `layout`, for a call that looks up no field.
 #[inline(always)]
 unsafe fn open<'h, 'a, M: Memory>(
     host: &'h mut StoreHost<'a, M>,
@@ -229,9 +248,9 @@ unsafe fn open<'h, 'a, M: Memory>(
 /// Creates an empty table of the codec's key and row types with a secondary index on each list of
 /// the array `indexes`, an array of pairs of an array of Texts that name fields of the row, in key
 /// order, and whether the index is unique; with `nulls` true, a table whose updates and upserts
-/// remove a row they leave with every field null (`Table::without_null_rows`). Returns its root
-/// block and the id of each list's index, from 1, in a pair; equal lists share one index, unique
-/// when one of them is.
+/// remove a row they leave with every field null (`Table::without_null_rows`). Returns its id and
+/// the id of each list's index, from 1, in a pair; equal lists share one index, unique when one of
+/// them is. Traps once the canister has made `MAX_TABLES` tables.
 #[ic_mem_fn(ic_only)]
 pub unsafe fn nt_create<M: Memory>(
     mem: &mut M,
@@ -281,31 +300,39 @@ pub unsafe fn nt_create<M: Memory>(
         };
         ids.add(i).write(nat_of_u64(k as u64 + 1));
     }
+    let made = native_tables_made();
+    if *made == MAX_TABLES {
+        rts_trap_with("native table: a canister makes at most 16,777,216 tables");
+    }
     let image = or_trap(schema_image(mem, &layout, 0, SCHEMA_VERSION, &decls[..n]));
     let id = {
         let mut host = StoreHost::new(mem, native_store_location());
-        let (mut table, id) = or_trap(Table::create(&mut host, 0, image));
+        let (mut table, root) = or_trap(Table::create(&mut host, 0, image));
         if nulls.get_raw() == TRUE_VALUE {
             or_trap(table.without_null_rows());
         }
-        let block = or_trap(host.get_mut(Region::Block(id)));
+        let id = root | *made << 36;
+        *made += 1;
+        let block = or_trap(host.get_mut(Region::Block(root)));
         or_trap(put_u64(block, CODEC_HASH, layout.hash));
-        or_trap(host.add_root(id));
+        or_trap(put_u64(block, ID, id));
+        or_trap(host.add_root(root));
         nat64_of(mem, id)
     };
     let ids = array_of(mem, ids, lists.len());
     pair(mem, id, ids)
 }
 
-/// The number of rows of the table whose root block is `id`: the count of its live rows the table
+/// The number of rows of the table `id` names: the count of its live rows the table
 /// keeps, read without opening the table, which only its other reads and its writes need.
 #[ic_mem_fn(ic_only)]
 pub unsafe fn nt_size<M: Memory>(mem: &mut M, id: u64, codec: Value) -> u64 {
     let layout = header_of(codec);
     let host = StoreHost::new(mem, native_store_location());
     root_block(&host, id, &layout);
-    or_trap(root::check(&host, id));
-    let tail = or_trap(root::u64_at(&host, id, root::TAIL));
+    let root = id & ADDRESS;
+    or_trap(root::check(&host, root));
+    let tail = or_trap(root::u64_at(&host, root, root::TAIL));
     or_trap(buffer::u64_of(&host, tail, buffer::H_LIVE))
 }
 
@@ -536,7 +563,7 @@ pub unsafe fn nt_get<M: Memory>(mem: &mut M, id: u64, codec: Value, k: Value) ->
     }
 }
 
-/// The row key `k` has in the table whose root block is `id`, built by `row`, or null.
+/// The row key `k` has in the table `id` names, built by `row`, or null.
 #[inline(always)]
 unsafe fn get<'a, M: Memory, F: Places<'a>>(
     mem: *mut M,
@@ -586,7 +613,7 @@ unsafe fn get_planned<M: Memory>(mem: &mut M, id: u64, codec: Value, k: Value) -
     let mut k = Cells::new(&one);
     let mem: *mut M = mem;
     let mut host = StoreHost::new(&mut *mem, native_store_location());
-    let Some(block) = host.root(id) else {
+    let Some(block) = root_of(&host, id) else {
         rts_trap_with("native table: not a table of this key and row type");
     };
     if rd_u64(block, CODEC_HASH) != Ok(head.hash) {
@@ -620,7 +647,7 @@ pub unsafe fn nt_remove<M: Memory>(mem: &mut M, id: u64, codec: Value, k: Value)
     removed.is_some() as u64
 }
 
-/// Removes the rows of the table whose root block is `id` that the walk of the secondary index on
+/// Removes the rows of the table `id` names that the walk of the secondary index on
 /// `fields`, found in `indexes` (`index_of`), hands out from the key the cells of the array `from`
 /// give, or from the index's first key when `from` is null, to the last row of the key the cells of
 /// `to` give, or to its last key when `to` is null; returns how many. A step of maintenance runs
@@ -722,7 +749,7 @@ unsafe fn index_cells<'c, M: Memory, H: PageHost>(
     )
 }
 
-/// The number of rows of the table whose root block is `id` whose key under the secondary index
+/// The number of rows of the table `id` names whose key under the secondary index
 /// on `fields`, found in `indexes` (`index_of`), starts with the one the cells of the array `key`
 /// give, one per part of the index in key order, for all its parts or its first ones.
 #[ic_mem_fn(ic_only)]
@@ -806,7 +833,7 @@ unsafe fn blob_of_parts<M: Memory>(mem: &mut M, a: &[u8], b: &[u8]) -> Value {
     allocation_barrier(v)
 }
 
-/// Up to `limit` rows, 1 to 64, of the table whose root block is `id`, in the order of the
+/// Up to `limit` rows, 1 to 64, of the table `id` names, in the order of the
 /// secondary index on `fields`, found in `indexes` (`index_of`), as pairs of their key and their
 /// row, and the token to go on from, empty when no row is left: an array and a Blob in a pair.
 /// Keys rise, or fall when `reverse` is 1; the rows of one key come in row id order either way.
@@ -999,7 +1026,7 @@ unsafe fn rows_of<'a, M: Memory, F: Places<'a>>(
 }
 
 /// Up to `limit` keys, 1 to 64, of the secondary index on `fields`, found in `indexes`
-/// (`index_of`), of the table whose root block is `id`, in the index's order, each with the number of rows that have it, as pairs of the array of its
+/// (`index_of`), of the table `id` names, in the index's order, each with the number of rows that have it, as pairs of the array of its
 /// cells, one `NtCell` per part of the index, and a Nat; and the key to go on after, empty when no
 /// key is left: an array and a Blob in a pair. From the index's first key, null first, when
 /// `after` is empty, else from the first key past `after`, the last key the call that gave it
@@ -1108,7 +1135,7 @@ unsafe fn with_buffer<M: Memory, T>(
 }
 
 /// The sum and the number of the non-null values of the field of the row the Text `column` names,
-/// as an Int and a Nat in a pair, over every row of the table whose root block is `id` when
+/// as an Int and a Nat in a pair, over every row of the table `id` names when
 /// `filter` is null, else over the rows whose field the Text `filter.0` names meets `filter.1`, a
 /// value of type `NtFilter`; null when the summed field is not of an integer type. Over every row,
 /// one read of the field's running total, at any table size.
@@ -1147,7 +1174,7 @@ pub unsafe fn nt_sum<M: Memory>(
 }
 
 /// The smallest non-null value of the field of the row the Text `column` names over every row of
-/// the table whose root block is `id`, or the largest when `largest` is 1, as an Int; null when no
+/// the table `id` names, or the largest when `largest` is 1, as an Int; null when no
 /// row holds one, or when the field is not of an integer type. Each row group keeps its own
 /// smallest and largest value; a group whose value may have left with a removed or replaced row
 /// is read from its rows.
@@ -1246,7 +1273,7 @@ impl<'a, M: Memory, H: PageHost, F: Places<'a>> RowSink for Matches<'_, '_, 'a, 
     }
 }
 
-/// Up to `limit` rows, at most 64, of the table whose root block is `id`, from row id `next` on
+/// Up to `limit` rows, at most 64, of the table `id` names, from row id `next` on
 /// in row id order: every row when `filter` is null, else the rows whose field the Text
 /// `filter.0` names meets `filter.1`, a value of type `NtFilter`; and the row id to go on from, or
 /// null when no row is left: an array and an option in a pair. `what` says what is built of each
@@ -1348,7 +1375,7 @@ unsafe fn scan_planned<M: Memory>(
     let layout = Layout::header(bytes)?;
     let mem: *mut M = mem;
     let mut host = StoreHost::new(&mut *mem, native_store_location());
-    if rd_u64(host.root(id)?, CODEC_HASH) != Ok(head.hash) {
+    if rd_u64(root_of(&host, id)?, CODEC_HASH) != Ok(head.hash) {
         return None;
     }
     let limit = limit.min(BATCH_LIMIT) as usize;
@@ -1393,7 +1420,7 @@ unsafe fn batch<M: Memory>(mem: &mut M, rows: *const Value, n: usize, rest: Opti
     pair(mem, array, rest)
 }
 
-/// `nt_scan`'s scan of the table whose root block is `id`, its rows built by `row` at the start
+/// `nt_scan`'s scan of the table `id` names, its rows built by `row` at the start
 /// of `rows`: the row id to go on from, and the number of rows.
 #[inline(always)]
 unsafe fn scan<'a, M: Memory, F: Places<'a>>(
@@ -1421,7 +1448,7 @@ unsafe fn scan<'a, M: Memory, F: Places<'a>>(
     (or_trap(rest), out.n)
 }
 
-/// Up to `limit` rows, at most 64, of the table whose root block is `id`, from row id `next` on
+/// Up to `limit` rows, at most 64, of the table `id` names, from row id `next` on
 /// in row id order: every row when `filter` is null, else the rows whose field the Text
 /// `filter.0` names meets `filter.1`, a value of type `NtFilter`. Each row comes as an array of
 /// `NtCell` values: its key's when `key` is 1, then those of the fields of the row the Texts of
@@ -1477,7 +1504,7 @@ pub unsafe fn nt_scan_cells<M: Memory>(
     batch(&mut *mem, rows, out.len(), rest)
 }
 
-/// The number of rows of the table whose root block is `id` whose field the Text `column` names
+/// The number of rows of the table `id` names whose field the Text `column` names
 /// meets `filter`, a value of type `NtFilter`.
 #[ic_mem_fn(ic_only)]
 pub unsafe fn nt_count_where<M: Memory>(
@@ -1497,7 +1524,7 @@ pub unsafe fn nt_count_where<M: Memory>(
     or_trap(table_at(&mut host, id).count_where(&filter))
 }
 
-/// Removes every row of the table whose root block is `id`, with its index entries, at a cost
+/// Removes every row of the table `id` names, with its index entries, at a cost
 /// that does not grow with the table; 1 when work is then pending, as it is until the memory the
 /// rows used is back, which the steps of maintenance give back.
 #[ic_mem_fn(ic_only)]
@@ -1508,7 +1535,7 @@ pub unsafe fn nt_clear<M: Memory>(mem: &mut M, id: u64, codec: Value) -> u64 {
     (or_trap(table.clear()) != Wake::Idle) as u64
 }
 
-/// Runs steps of maintenance on the table whose root block is `id`, starting each only while
+/// Runs steps of maintenance on the table `id` names, starting each only while
 /// performance counter 0 is below its value at the start of the call plus `budget`, so a call can
 /// go past its budget by the step it started last; 1 when work is still pending, else 0. A step
 /// compacts or drops one whole row group, gives back part of the memory of the rows `nt_clear`
@@ -1528,7 +1555,7 @@ pub unsafe fn nt_maintain<M: Memory>(mem: &mut M, id: u64, codec: Value, budget:
     (or_trap(table.wake()) != Wake::Idle) as u64
 }
 
-/// Changes the row type of the table whose root block is `id` from the one of `codec` to the one
+/// Changes the row type of the table `id` names from the one of `codec` to the one
 /// of `next`, in place, for a migration: 1 when the two differ, else 0, changing nothing. The
 /// fields of `next` are found by name among the table's columns (`evolved_image`): a field of the
 /// same name and type keeps its column, a new field of an option type is a new column that the
@@ -1563,15 +1590,16 @@ pub unsafe fn nt_evolve<M: Memory>(mem: &mut M, id: u64, codec: Value, next: Val
     let map = core::slice::from_raw_parts_mut(scratch::<u8, M>(&mut *mem, size), size);
     Map::write(columns, m, map);
     let h = table.host_mut();
-    let page = or_trap(area::image_page_alloc(h, id));
+    let root = id & ADDRESS;
+    let page = or_trap(area::image_page_alloc(h, root));
     or_trap(put(or_trap(h.get_mut(Region::Page(page))), 0, map));
-    let block = or_trap(h.get_mut(Region::Block(id)));
+    let block = or_trap(h.get_mut(Region::Block(root)));
     let old = or_trap(rd_u64(block, MAP_PAGE));
     or_trap(put_u64(block, MAP_PAGE, page));
     if had_map {
-        or_trap(area::image_page_free(h, id, old));
+        or_trap(area::image_page_free(h, root, old));
     }
-    let block = or_trap(h.get_mut(Region::Block(id)));
+    let block = or_trap(h.get_mut(Region::Block(root)));
     or_trap(put_u64(block, CODEC_HASH, new.hash ^ CHANGED));
     1
 }
