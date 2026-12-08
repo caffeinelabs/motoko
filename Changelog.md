@@ -4,6 +4,12 @@
 
 * motoko (`moc`)
 
+  * bugfix: storing a `?null` into a mutable location of type `?Null` (a
+    `var`, a `[var ?Null]` element or a `var` field) skipped the garbage
+    collector's write barrier, although `?null` is a heap object. A store
+    while an incremental GC was running could leave a dangling pointer
+    (#6562).
+
   * bugfix: a value whose type is a type parameter bounded by `Blob`, `Text`
     or an array type (e.g. `b : B` with `B <: Blob`) is now indexed and
     iterated like a value of the bound. Before, `b[i]` was compiled as
