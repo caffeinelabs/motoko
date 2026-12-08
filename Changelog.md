@@ -17,6 +17,13 @@
     `moc.js`, reading the wrong memory), and `.size()`, `.values()` or
     `.chars()` on it crashed `moc` (#6563).
 
+  * bugfix: calling a function whose type is a type parameter bounded by a
+    shared function type (e.g. `f : F` with `F <: shared () -> async Nat`)
+    no longer crashes `moc` or produces ill-typed code, and a parenthetical
+    on such a call (`(with cycles = …) f()`) is now honoured. A parenthetical
+    on a callee bounded by a non-sending function type is now reported as
+    misplaced (M0210) (#6565).
+
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)

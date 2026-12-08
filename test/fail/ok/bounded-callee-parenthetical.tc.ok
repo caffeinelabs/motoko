@@ -1,0 +1,1 @@
+bounded-callee-parenthetical.mo:5.5-5.26: type error [M0210], misplaced parenthetical (this call does not send a message)

@@ -1,0 +1,4 @@
+error[M0210]: misplaced parenthetical (this call does not send a message)
+    ┌─ bounded-callee-parenthetical.mo:5:5
+  5 │      (with cycles = 1_000) f()
+    │      ^^^^^^^^^^^^^^^^^^^^^ 

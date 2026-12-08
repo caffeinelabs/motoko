@@ -11722,7 +11722,7 @@ and compile_prim_invocation (env : E.t) ae p es at =
 
          let (set_meth_pair, get_meth_pair) = new_local env "meth_pair" in
          let (set_arg, get_arg) = new_local env "arg" in
-         let _, _, _, ts, _ = Type.as_func e1.note.Note.typ in
+         let _, _, _, ts, _ = Type.(as_func (promote e1.note.Note.typ)) in
          let add_cycles = Internals.add_cycles env ae in
 
          StackRep.of_arity return_arity,
@@ -12948,7 +12948,7 @@ and compile_prim_invocation (env : E.t) ae p es at =
   | ICCallPrim, [f;e;k;r;c] ->
     SR.unit, begin
     (* TBR: Can we do better than using the notes? *)
-    let _, _, _, ts1, _ = Type.as_func f.note.Note.typ in
+    let _, _, _, ts1, _ = Type.(as_func (promote f.note.Note.typ)) in
     let _, _, _, ts2, _ = Type.as_func k.note.Note.typ in
     let (set_meth_pair, get_meth_pair) = new_local env "meth_pair" in
     let (set_arg, get_arg) = new_local env "arg" in
