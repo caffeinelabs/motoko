@@ -591,6 +591,10 @@ fn pass1<H: PageHost>(h: &mut H, shape: &Shape, rw: &Rw, src: &Source, cx: &mut 
 fn scan<H: PageHost>(h: &mut H, shape: &Shape, rw: &Rw, src: &Source, cx: &mut Cx, l: &LeafInfo) -> Result<Acc, Fault> {
     let t = l.ty;
     let mut acc = Acc::new();
+    if t == Ty::Dropped {
+        // Its plan stores no value (`plan_of`), so none is read.
+        return Ok(acc);
+    }
     let leaf = leaf_of(h, shape, src, rw, cx, l)?;
     let int = matches!(t, Ty::U(_) | Ty::I(_) | Ty::Nat | Ty::Int);
     let mut back = Back::default();

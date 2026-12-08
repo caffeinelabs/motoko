@@ -309,8 +309,9 @@ per field of the record, as `"history.amount"`, with that field's scalar type, a
 `array.optional` says whether that field is an option.
 
 A step of upkeep rewrites one group of up to 4,096 rows without its removed rows once removals
-have taken half the rows it held (and before 1,024 removed rows build up), unless that would give
-back no memory, or once replacements have left it with many changed fields; drops a group with no
+have taken half the rows it held (and before 1,024 removed rows build up), or without the values of
+a field `evolve` dropped, unless that would give back no memory, or once replacements have left it
+with many changed fields; drops a group with no
 row left; gives back part of the memory of the rows `clear()` removed; or gives back pages that
 removed rows left empty, which it looks for once removals have freed about a sixteenth of the
 table's memory since it last looked; `maintain` can go past
@@ -379,16 +380,19 @@ actor {
 
 - `evolve` may add fields of an option type. Rows stored before read them as null.
 - It may drop fields. An index on a dropped field goes with it; the other indexes stay as they are.
-- Memory a dropped field used is not given back: an index that goes with it keeps its memory, and
-  the field's values stay in the row groups packed before, until a group is rewritten (for example
-  once 1,024 of its rows are removed).
+- The memory of an index that goes with a dropped field is free at once, for the table's rows and
+  indexes. A dropped field's memory comes back in the upkeep of the writes after the upgrade, one
+  group of up to 4,096 rows a write, or sooner through `maintain`; until the groups are done, each
+  such write costs more than usual. A group where it would give back no memory keeps the field's
+  values, for example a dropped `Bool`.
 - `evolve` only adds and drops fields: it does not rename a field or change a field's type.
 - It traps, changing nothing, when a field keeps its name but changes its type, when a new field is
   not an option, or when the row type is a scalar or becomes one. The key type cannot change.
 - `evolve` takes the new row type from the migration's declared result type, as in the example:
   `let t = old.orders.evolve()` alone does not compile. To write the types out, give all three:
   `old.orders.evolve<Nat, OldOrder, Order>()`.
-- Its cost does not grow with the table: at most one group of 4,096 rows is packed.
+- Its cost grows with the table: it packs at most one group of 4,096 rows, and when it drops a
+  field it marks every group of rows for that upkeep and frees the index that goes with the field.
 - Indexes cannot be added at upgrade.
 - After `evolve`, use only the table it returns.
 - Without `evolve`, a change of the row type does not compile.

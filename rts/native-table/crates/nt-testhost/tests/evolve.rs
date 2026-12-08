@@ -5,22 +5,25 @@
 //! their extremes records, without a row read; on a table that had no integer field, whose groups have no
 //! extremes record, min, max and filters on an added one skip those groups; after a drop that shrinks the
 //! integer fields' totals, rows that fit a block only under the smaller totals area are stored in place and
-//! read back, and the sums hold.
+//! read back, and the sums hold. A dropped field queues every sealed group, and upkeep rewrites those whose
+//! rewrite gives back a page; a removed index's tree and key log are freed at once.
 
 use std::ops::Bound;
 
-use native_table::consts::{BLOCK, PAGE};
+use native_table::area::{AreaRecord, IMAGE_AREA};
+use native_table::consts::{BLOCK, GROUP_SLOTS, PAGE};
+use native_table::index::secondary::Secondary;
 use native_table::mem::{rd_u32, PageHost, Region};
 use native_table::schema::IndexDecl;
 use native_table::table::buffer::{RowLoc, DESC_BIT, SLOT};
 use native_table::table::extremes::{self, Rec, HAS};
 use native_table::table::filter::{Cond, Filter};
 use native_table::table::totals::Total;
-use native_table::table::{buffer, root, write, CellIn, Table, Upsert};
+use native_table::table::{buffer, page, root, write, CellIn, Table, Upsert};
 use native_table::value::ty;
 use native_table::{Fault, Progress, SchemaError, Wake};
 use nt_testhost::rows::{schema_indexed, schema_versioned, t, Sink, Src, VCol, V};
-use nt_testhost::{TestBudget, VecHost, VecScratch, FILLS};
+use nt_testhost::{held_pages, used_blocks, TestBudget, VecHost, VecScratch, FILLS};
 
 fn id(col: u32) -> u32 {
     col << 16
@@ -425,6 +428,119 @@ fn after_a_drop_shrinks_the_totals_rows_that_fit_only_under_the_smaller_area_are
         let mut buf = [0u8; 64];
         for (c, s) in (0..21u32).zip(sums) {
             assert_eq!(tb.sum(id(c), &mut buf).unwrap(), (Total::Small(s), 5_300), "field {c}");
+        }
+    }
+}
+
+/// The group page of each group below the open one.
+fn group_pages(tb: &Table<'_, VecHost>) -> Vec<u64> {
+    (0..open_group(tb)).map(|g| root::group(tb.host(), tb.root(), g).unwrap()).collect()
+}
+
+/// 40,960 rows of a 200-byte Text: dropping the Text queues every sealed group, the open group the change seals
+/// among them; upkeep rewrites each without it, its image down to one page, and every row reads back without it.
+/// Dropping a Bool from rows of a short Text also queues every group, but no rewrite would give back a page, so
+/// upkeep rewrites none.
+#[test]
+fn a_dropped_field_queues_every_sealed_group_and_upkeep_rewrites_those_that_free_a_page() {
+    for fill in FILLS {
+        let col = |ty: Vec<u8>| VCol { ty, added: 1, dropped: 0, default: None };
+        let v1 = [col(t::scalar(ty::NAT)), col(t::scalar(ty::TEXT)), col(t::scalar(ty::NAT))];
+        let mut v2 = v1.to_vec();
+        v2[1].dropped = 2;
+        let text = |k: u64| V::text(&format!("{k:0>200}"));
+        let mut h = VecHost::new(fill);
+        let (mut tb, _) = Table::create(&mut h, 1, &schema_versioned(1, &v1, &[]).0).unwrap();
+        for k in 0..40_960u64 {
+            tb.upsert(&mut scratch(), &mut Src::new(&[(id(0), V::U(k)), (id(1), text(k)), (id(2), V::U(3 * k))]))
+                .unwrap();
+        }
+        assert!(open_positions(&tb) > 0 && tb.wake().unwrap() == Wake::Idle);
+        let pages = tb.host().live_pages();
+        tb.evolve(&schema_versioned(2, &v2, &[]).0).unwrap();
+        let before = (group_pages(&tb), pages);
+        assert_eq!(tb.wake().unwrap(), Wake::Later);
+        for &pg in &before.0 {
+            let flags = buffer::u16_of(tb.host(), pg, page::P_FLAGS).unwrap();
+            assert_ne!(flags & u64::from(page::PF_QUEUED), 0, "group page {pg} queued");
+        }
+        assert_eq!(tb.maintain(&TestBudget::new(u64::MAX)).unwrap(), Progress::Done);
+        let after = (group_pages(&tb), tb.host().live_pages());
+        assert!(after.0.iter().zip(&before.0).all(|(a, b)| a != b), "every group rewritten");
+
+        // Each group's image is one page, the schema's another: the dropped field's bytes are gone.
+        let images = AreaRecord::read(tb.host(), tb.root(), IMAGE_AREA).unwrap().pages;
+        assert!(images == after.0.len() as u64 + 1 && after.1 * 2 < before.1, "{before:?} → {after:?}");
+        for k in (0..40_960u64).step_by(997) {
+            let mut s = Sink::default();
+            assert!(tb.get(&mut scratch(), &mut Src::new(&[(id(0), V::U(k))]), &mut s).unwrap());
+            assert_eq!(s.cells, [(id(0), V::U(k)), (id(1), V::Null), (id(2), V::U(3 * k))], "row {k}");
+        }
+
+        // A dropped Bool.
+        let v1 = [col(t::scalar(ty::NAT)), col(t::scalar(ty::BOOL)), col(t::scalar(ty::TEXT))];
+        let mut v2 = v1.to_vec();
+        v2[1].dropped = 2;
+        let mut h = VecHost::new(fill);
+        let (mut tb, _) = Table::create(&mut h, 1, &schema_versioned(1, &v1, &[]).0).unwrap();
+        for k in 0..3 * GROUP_SLOTS {
+            let row = [(id(0), V::U(k)), (id(1), V::Bool(k % 3 == 0)), (id(2), V::text("ab"))];
+            tb.upsert(&mut scratch(), &mut Src::new(&row)).unwrap();
+        }
+        tb.evolve(&schema_versioned(2, &v2, &[]).0).unwrap();
+        let before = (group_pages(&tb), tb.host().live_pages());
+        assert_eq!((before.0.len(), tb.wake().unwrap()), (3, Wake::Later));
+        assert_eq!(tb.maintain(&TestBudget::new(u64::MAX)).unwrap(), Progress::Done);
+        assert_eq!(group_pages(&tb), before.0, "no group rewritten");
+        assert_eq!(tb.host().live_pages(), before.1);
+        for &pg in &before.0 {
+            let flags = buffer::u16_of(tb.host(), pg, page::P_FLAGS).unwrap();
+            assert_eq!(flags & u64::from(page::PF_QUEUED), 0, "group page {pg} no longer queued");
+        }
+    }
+}
+
+/// Rows with a 40-byte Text under an index of key width 16, whose keys go on in its key log, and a Nat under a
+/// second index: dropping the Text removes its index, whose tree's nodes and key log's blocks are free at once;
+/// as many rows again then grow the other indexes in those blocks, with no new page. The other index and every
+/// row read as before.
+#[test]
+fn an_index_the_change_removes_has_its_tree_and_key_log_freed_at_once() {
+    for fill in FILLS {
+        let col = |ty: Vec<u8>| VCol { ty, added: 1, dropped: 0, default: None };
+        let v1 = [col(t::scalar(ty::NAT)), col(t::scalar(ty::TEXT)), col(t::scalar(ty::NAT))];
+        let mut v2 = v1.to_vec();
+        v2[1].dropped = 2;
+        let (by_text, by_n) = (decl(1, 16, &[(id(1), false)]), decl(2, 8, &[(id(2), false)]));
+        let text = |k: u64| V::text(&format!("{:0>40}", k % 5_000));
+        let mut h = VecHost::new(fill);
+        let (mut tb, _) = Table::create(&mut h, 1, &schema_versioned(1, &v1, &[by_text, by_n]).0).unwrap();
+        for k in 0..20_000u64 {
+            tb.upsert(&mut scratch(), &mut Src::new(&[(id(0), V::U(k)), (id(1), text(k)), (id(2), V::U(k % 7))]))
+                .unwrap();
+        }
+        let ix = Secondary::read(tb.host(), tb.root(), 1).unwrap();
+        assert!(ix.nodes > 100 && ix.log.blocks > 10, "{ix:?}");
+        let used = used_blocks(tb.host(), tb.root(), 1);
+        tb.evolve(&schema_versioned(2, &v2, &[by_n]).0).unwrap();
+        assert_eq!(used_blocks(tb.host(), tb.root(), 1), used - ix.nodes - ix.log.blocks);
+        let held = held_pages(tb.host(), tb.root(), 1);
+        assert_eq!(tb.maintain(&TestBudget::new(u64::MAX)).unwrap(), Progress::Done);
+        for k in 20_000..40_000u64 {
+            tb.upsert(&mut scratch(), &mut Src::new(&[(id(0), V::U(k)), (id(1), V::Null), (id(2), V::U(k % 7))]))
+                .unwrap();
+        }
+        let grown = used_blocks(tb.host(), tb.root(), 1) - (used - ix.nodes - ix.log.blocks);
+        assert!(grown > 300 && held_pages(tb.host(), tb.root(), 1) == held, "{grown} blocks, {held} pages");
+        assert!(tb.count(&mut scratch(), 1, &mut Src::new(&[(id(1), text(3))])).is_err());
+        for x in 0..7u64 {
+            let want = (0..40_000u64).filter(|k| k % 7 == x).count() as i128;
+            assert_eq!(tb.count(&mut scratch(), 2, &mut Src::new(&[(id(2), V::U(x))])).unwrap(), want);
+        }
+        for k in (0..20_000u64).step_by(331) {
+            let mut s = Sink::default();
+            assert!(tb.get(&mut scratch(), &mut Src::new(&[(id(0), V::U(k))]), &mut s).unwrap());
+            assert_eq!(s.cells[2], (id(2), V::U(k % 7)), "row {k}");
         }
     }
 }

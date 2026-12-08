@@ -1535,9 +1535,10 @@ pub unsafe fn nt_maintain<M: Memory>(mem: &mut M, id: u64, codec: Value, budget:
 /// rows stored before hold null in, and a column no field names is dropped, with the indexes that
 /// have a part on it. Traps, changing nothing, when a field keeps its name but changes its type,
 /// when a new field is not an option, or when either row type is a scalar. The rows written since
-/// the last row group was packed are packed first; nothing else grows with the table. The table
-/// then keeps the column of each field of `next` on a map page, and the codec hash of `next` with
-/// `CHANGED` mixed in, so only a table value of `next` opens it from then on.
+/// the last row group was packed are packed first. A dropped column queues every row group for the
+/// table's upkeep, which rewrites them without it, and the indexes that go with it are freed at
+/// once. The table then keeps the column of each field of `next` on a map page, and the codec hash
+/// of `next` with `CHANGED` mixed in, so only a table value of `next` opens it from then on.
 #[ic_mem_fn(ic_only)]
 pub unsafe fn nt_evolve<M: Memory>(mem: &mut M, id: u64, codec: Value, next: Value) -> u64 {
     let layout = layout_of(codec);

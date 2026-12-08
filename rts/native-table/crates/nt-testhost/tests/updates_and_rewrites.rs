@@ -1891,9 +1891,9 @@ fn rewrites_that_free_no_page_are_skipped() {
     assert_eq!(events.1.iter().map(|e| e.0).collect::<Vec<_>>(), lives);
 }
 
-/// Rows of two fixed-width fields, of 1,000 and 400 bytes, the second dropped by a change of the row type: the
-/// rewrite a countdown queues leaves out every byte of the dropped field, so it frees pages and runs; later
-/// countdowns skip.
+/// Rows of two fixed-width fields, of 1,000 and 400 bytes, the second dropped by a change of the row type, which
+/// queues every sealed group: the rewrite leaves out every byte of the dropped field, so it frees pages and runs at
+/// the first step; the countdowns after it skip.
 #[test]
 fn a_dropped_fields_bytes_count_toward_a_rewrite() {
     let col = |ty: Vec<u8>| VCol { ty, added: 1, dropped: 0, default: None };
@@ -1910,8 +1910,9 @@ fn a_dropped_fields_bytes_count_toward_a_rewrite() {
             k += 1;
         }
         tb.evolve(&schema_versioned(2, &v2, &[]).0).unwrap();
-        // The dropped field reads as null once its group is rewritten.
-        for (_, (_, r)) in model.iter_mut().filter(|(_, (rid, _))| rid / GROUP_SLOTS == 0) {
+        // The dropped field reads as null once its group is rewritten: the steps after the first delete rewrite
+        // groups 0 and 1, and skip group 2, whose one row the change sealed in a one-page image.
+        for (_, (_, r)) in model.iter_mut().filter(|(_, (rid, _))| rid / GROUP_SLOTS < 2) {
             r[2].1 = V::Null;
         }
         let pg = root::group(tb.host(), tb.root(), 0).unwrap();
@@ -1920,7 +1921,7 @@ fn a_dropped_fields_bytes_count_toward_a_rewrite() {
         assert!(events[0].1 && events[0].2 < before && events[1..].iter().all(|e| !e.1), "{before}: {events:?}");
         events
     });
-    assert_eq!(events.iter().map(|e| e.0).collect::<Vec<_>>(), [240, 120, 60, 30, 15]);
+    assert_eq!(events.iter().map(|e| e.0).collect::<Vec<_>>(), [479, 240, 120, 60, 30, 15]);
 }
 
 /// Groups rewritten without their removed rows again and again, each rewrite reading the image the one before

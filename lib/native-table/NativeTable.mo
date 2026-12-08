@@ -119,11 +119,14 @@ module {
   /// read as null, and may drop fields; an index on a dropped field goes with it, and the other
   /// indexes stay as they are. It does not rename a field or change a field's type. Traps, changing
   /// nothing, when a field keeps its name but changes its type, when a new field is not an option,
-  /// or when the old or the new row type is a scalar and the two differ. Its cost does not grow
-  /// with the table: at most one row group of 4,096 rows is packed. The memory of a dropped field,
-  /// and of an index that goes with it, is not given back. Once the row type has changed, use only
-  /// the table this returns: a call on `self` traps, unless a later `evolve` returns the table to
-  /// that row type.
+  /// or when the old or the new row type is a scalar and the two differ. The memory of an index
+  /// that goes with a dropped field is free at once for the table's rows and indexes. A dropped
+  /// field's memory comes back in the upkeep of the writes after it, one row group of up to 4,096
+  /// rows a write, or sooner through `maintain`; a row group where that would give back no memory
+  /// keeps it. Its cost grows with the table: it packs at most one row group, and when it drops a
+  /// field it marks every row group for that upkeep and frees the index that goes with it. Once the
+  /// row type has changed, use only the table this returns: a call on `self` traps, unless a later
+  /// `evolve` returns the table to that row type.
   public func evolve<K, R1, R2>(self : NativeTable<K, R1>, codec : (implicit : Prim.NtCodec<(K, R2)>)) : NativeTable<K, R2> {
     ignore Prim.ntEvolve(self.id, self.codec, codec);
     let fields = fieldsOf(codec);

@@ -1,13 +1,19 @@
-//! A change of the table's row type (`change`), O(columns + leaves), plus the seal of the open group.
+//! A change of the table's row type (`change`): O(columns + leaves), plus the seal of the open group, a queue
+//! push per sealed group when a leaf is dropped, and a block freed per node and key-log block of each secondary
+//! index removed.
 //!
 //! The new schema image keeps every leaf record of the table's at its ordinal (its id, kind, code, flags,
 //! width and the version that added it), with these changes only: a non-key leaf dropped (its kind becomes
 //! `node::DROPPED`, its nullable flag set, its column flagged dropped; a dropped leaf never comes back); new
 //! leaves after the last ordinal, each nullable and added by the new version. Columns keep their ids. The
 //! primary index's declarations stay as they are; a secondary index the new image no longer declares byte for
-//! byte is removed (its descriptor cleared, its tree left allocated); the image declares no index the table
+//! byte is removed (its tree and key log freed, its descriptor cleared); the image declares no index the table
 //! does not hold, and none with a part on a dropped leaf. The image's version is the table's + 1. Every refusal
 //! comes before the first write.
+//!
+//! When a leaf is dropped, every sealed group, the one the change seals included, is queued for compaction
+//! (`jobs::queue`): the table's maintenance rewrites them one a step without the dropped leaf's values, and skips
+//! a group whose rewrite would give back no page.
 //!
 //! Rows written before the change keep the old row layout, so the open group is sealed first (`write::freeze`,
 //! the seal a full group takes) whenever it has a position, dead ones included: the open group is then one
@@ -88,8 +94,8 @@ fn same_decls(a: &SchemaView<'_>, b: &SchemaView<'_>) -> Result<bool, Fault> {
 }
 
 /// Checks a new schema image against the table's, reading the images alone, before anything is written.
-/// Returns the ids of the secondary indexes it removes (bit i for id i).
-fn check<H: PageHost + ?Sized>(h: &H, shape: &Shape, image: &[u8]) -> Result<u64, Fault> {
+/// Returns the ids of the secondary indexes it removes (bit i for id i), and whether it drops a leaf.
+fn check<H: PageHost + ?Sized>(h: &H, shape: &Shape, image: &[u8]) -> Result<(u64, bool), Fault> {
     let old = SchemaView::open(h.get(Region::Page(shape.page))?)?;
     let new = SchemaView::open(image)?;
     if new.version != old.version.wrapping_add(1)
@@ -99,6 +105,7 @@ fn check<H: PageHost + ?Sized>(h: &H, shape: &Shape, image: &[u8]) -> Result<u64
     {
         return Err(refuse(SchemaError::ColumnChanged));
     }
+    let mut dropped = false;
     for o in 0..old.leaves {
         let a = old.leaf(o)?;
         let b = new.leaf(o)?;
@@ -119,6 +126,7 @@ fn check<H: PageHost + ?Sized>(h: &H, shape: &Shape, image: &[u8]) -> Result<u64
         if !(same && b.kind == node::DROPPED && b.flags == a.flags | LEAF_NULLABLE) {
             return Err(refuse(SchemaError::ColumnChanged));
         }
+        dropped = true;
     }
     for o in old.leaves..new.leaves {
         let b = new.leaf(o)?;
@@ -171,14 +179,15 @@ fn check<H: PageHost + ?Sized>(h: &H, shape: &Shape, image: &[u8]) -> Result<u64
     if primaries != 0 {
         return Err(refuse(SchemaError::KeyChanged));
     }
-    Ok(removed)
+    Ok((removed, dropped))
 }
 
 /// Adopts a new schema image: checked first (every refusal before the first write), then written to a new
 /// page; the open group sealed when it has a position, and given an extremes block for the new schema when it
 /// has none; the running records laid out anew in its one empty block; the root's schema fields and the shape
-/// it holds set; the secondary indexes the image no longer declares cleared; the old schema page freed. An image
-/// of the table's schema hash and index declarations changes nothing. Returns the table's shape.
+/// it holds set; the secondary indexes the image no longer declares removed; every sealed group queued for
+/// compaction when a leaf is dropped; the old schema page freed. An image of the table's schema hash and index
+/// declarations changes nothing. Returns the table's shape.
 pub fn change<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, image: &[u8]) -> Result<Shape, Fault> {
     let v = SchemaView::open(image)?;
     if v.hash == shape.hash && same_decls(&v, &SchemaView::open(h.get(Region::Page(shape.page))?)?)? {
@@ -192,7 +201,7 @@ pub fn change<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, image: &[u8]) -> 
             return Err(refuse(SchemaError::ColumnChanged));
         }
     }
-    let removed = check(&*h, shape, image)?;
+    let (removed, dropped) = check(&*h, shape, image)?;
     // An open group without positions is one empty block: blocks are added only by inserts.
     let (_, desc, tail) = buffer::open_group(&*h, tbl)?;
     let pos = buffer::u16_of(&*h, tail, buffer::H_OPEN_POS)?;
@@ -231,6 +240,15 @@ pub fn change<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, image: &[u8]) -> 
     for id in 1..64u8 {
         if removed & 1u64.wrapping_shl(u32::from(id)) != 0 {
             Secondary::clear(h, tbl, id)?;
+        }
+    }
+    if dropped {
+        // The groups below the open one: sealed, or dropped (0).
+        for k in 0..g {
+            let pg = root::group(&*h, tbl, k)?;
+            if pg != 0 && pg & buffer::DESC_BIT == 0 {
+                super::jobs::queue(h, tbl, k, pg)?;
+            }
         }
     }
     crate::area::image_page_free(h, tbl, shape.page)?;

@@ -25,11 +25,13 @@
 //! **Descriptor.** A table's secondary index `id` keeps its state in its index descriptor (`directory`): kind
 //! 2 @0, the tree's W u16 @2, the key spec hash u64 @8, the tree's root u64 @16, node count u32 @24, key-log
 //! blocks u32 @28, key-log radix root u64 @32 and height u8 @40; bytes @48 to @88 are zero. The table makes it
-//! when it is created, and writes the tree's fields back whenever a write changes them.
+//! when it is created, and writes the tree's fields back whenever a write changes them. A change of the row type
+//! that removes the index frees its tree and key log at once (`clear`).
 
 use core::cmp::Ordering;
 use core::ops::Bound;
 
+use crate::consts::PATH_STACK;
 use crate::fault::{rt, Corruption, Fault, ImageId};
 use crate::host::NodeRead;
 use crate::index::area_insert;
@@ -128,9 +130,11 @@ impl Secondary {
         })
     }
 
-    /// Clears table `tbl`'s descriptor of index `index`: the table has no such index any more. Its tree and key
-    /// log stay allocated, and nothing names them.
+    /// Removes table `tbl`'s index `index`: its tree's nodes and its key log's blocks go onto the index area's
+    /// free stack, each counted toward the next sweep, and its descriptor is cleared.
     pub fn clear<H: PageHost>(h: &mut H, tbl: u64, index: u8) -> Result<(), Fault> {
+        let s = Secondary::read(&*h, tbl, index)?;
+        free_tree(h, tbl, s.shape, s.root, s.log)?;
         let (b, o) = directory::locate(&*h, tbl, index)?.ok_or(rt(Corruption::Link, u64::from(index)))?;
         crate::mem::fill(h.get_mut(Region::Block(b))?, o, directory::INDEX_DESC, 0)
     }
@@ -294,6 +298,68 @@ impl Secondary {
             None => Ok(0),
         }
     }
+}
+
+/// Blocks linked through their bytes 0..8, the last linked first, for one `area::free_chain`.
+#[derive(Default)]
+struct Chain {
+    first: u64,
+    last: u64,
+    n: u32,
+}
+
+impl Chain {
+    fn link<H: PageHost>(&mut self, h: &mut H, b: u64) -> Result<(), Fault> {
+        put_u64(h.get_mut(Region::Block(b))?, 0, self.first)?;
+        if self.first == 0 {
+            self.last = b;
+        }
+        self.first = b;
+        self.n = self.n.checked_add(1).ok_or(rt(Corruption::Count, b))?;
+        Ok(())
+    }
+}
+
+/// Frees the tree whose root is `root` (0: empty) and the key log `log`: every node, then every log block, goes
+/// onto the index area's free stack, all as one chain counted toward the next sweep (`area::free_chain`); the
+/// log's radix blocks go back as `Radix::release` gives them. The nodes are walked from the root, children before
+/// their parent; the walk fails with `PathOverflow` past `PATH_STACK` levels.
+fn free_tree<H: PageHost>(h: &mut H, tbl: u64, s: IndexShape, root: u64, log: KeyLog) -> Result<(), Fault> {
+    let mut chain = Chain::default();
+    // Each internal node on the way down: the node, its next child and its children. PATH_STACK = 64.
+    #[allow(clippy::cast_possible_truncation)]
+    let mut stack = [(0u64, 0u64, 0u64); PATH_STACK as usize];
+    let mut depth = 0usize;
+    let mut n = root;
+    while n != 0 {
+        if is_leaf(&AreaView::new(&*h, s, log), n)? {
+            chain.link(h, n)?;
+        } else {
+            let c = count(s, &AreaView::new(&*h, s, log), n)?;
+            *stack.get_mut(depth).ok_or(Fault::PathOverflow)? = (n, 0, c.wrapping_add(1));
+            depth = depth.wrapping_add(1);
+        }
+        // The next child of the deepest node with one left, linking each node whose children are all linked.
+        n = 0;
+        while let Some(top) = depth.checked_sub(1).and_then(|d| stack.get_mut(d)) {
+            let (p, j, k) = *top;
+            if j < k {
+                top.1 = j.wrapping_add(1);
+                n = tree::node::child(s, &AreaView::new(&*h, s, log), p, j)?;
+                if n == 0 {
+                    return Err(rt(Corruption::Link, p));
+                }
+                break;
+            }
+            depth = depth.wrapping_sub(1);
+            chain.link(h, p)?;
+        }
+    }
+    log.radix.release(h, tbl, |h, b| chain.link(h, b))?;
+    if chain.n > 0 {
+        crate::area::free_chain(h, tbl, AREA, chain.first, chain.last, chain.n)?;
+    }
+    Ok(())
 }
 
 /// `Secondary::insert` on the tree `m` with root `root`. `None` when the tree holds the row; else whether the

@@ -1122,10 +1122,13 @@ impl<'h, H: PageHost> Table<'h, H> {
 
     /// Changes the table's row type to the one schema image `image` gives (`evolve::change`): the same rows
     /// and indexes, new leaves null in every row stored before, dropped leaves no longer stored, and the
-    /// secondary indexes the image no longer declares removed. The open group is sealed first when it has a
-    /// position. A refused image is `Schema`, and changes nothing.
+    /// secondary indexes the image no longer declares removed, their trees freed. The open group is sealed
+    /// first when it has a position. When a leaf is dropped, every sealed group is queued for a rewrite without
+    /// its values, which the table's maintenance runs one a step. A refused image is `Schema`, and changes
+    /// nothing.
     pub fn evolve(&mut self, image: &[u8]) -> Result<(), Fault> {
         self.shape = evolve::change(&mut *self.host, self.root, &self.shape, image)?;
+        self.settle()?;
         Ok(())
     }
 
