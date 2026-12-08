@@ -25,7 +25,9 @@
     with a dropped field at once, and upkeep gives back the dropped field's
     memory; table memory goes back
     to the heap in steps of 64 MiB once a step holds no table data, and growing
-    tables neither start nor put off garbage collection. The compiler
+    tables neither start nor put off garbage collection; a table no stable
+    field holds at the end of an install or upgrade is freed, and when no
+    stable field holds a table, all table memory goes back to the heap. The compiler
     supplies a table's codec from its key and row types and rejects types a
     table cannot have with the new error M0279; `moc.js` rejects a program
     that uses native tables with the new error M0280. A table is built only in

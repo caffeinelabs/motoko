@@ -13,6 +13,11 @@ actor {
   let places = NativeTable.empty<Text, Text>().build();
   let none = NativeTable.empty<Text, Bool>().build();
   let counts = NativeTable.empty<Nat, Nat>().build();
+  // A second field holds the table of `places`. `share` gives `swapped` the table of `counts` and
+  // keeps in `ids` the ids of the table `swapped` held before and of the table of `none`
+  let alias = places;
+  var swapped = NativeTable.empty<Nat, Nat>().build();
+  var ids : [Nat64] = [];
 
   func user(i : Nat) : User {
     let city = switch i % 3 { case 0 { "Basel" } case 1 { "Bern" } case _ { "Chur" } };
@@ -50,6 +55,27 @@ actor {
     };
     places.add("Genève", "on the Rhône");
     counts.add(2, 2 ** 65)
+  };
+
+  public func share() : async () {
+    swapped.add(3, 4);
+    ids := [swapped.id, none.id];
+    swapped := counts
+  };
+
+  public query func held() : async () {
+    Prim.debugPrint(debug_show (alias.size(), alias.get("Zürich"), swapped.size(), swapped.get(1), swapped.get(3)))
+  };
+
+  // Calls through the ids `ids` keeps, with their tables' key and row types
+  public query func staleSwapped() : async () {
+    let t = { id = ids[0]; indexes = []; codec = NativeTable.empty<Nat, Nat>().codec };
+    Prim.debugPrint(debug_show t.size())
+  };
+
+  public query func staleNone() : async () {
+    let t = { id = ids[1]; indexes = []; codec = NativeTable.empty<Text, Bool>().codec };
+    Prim.debugPrint(debug_show t.size())
   };
 
   public query func check() : async () {

@@ -10,7 +10,10 @@ use crate::gc::incremental::mark_stack::MarkStack;
 use crate::{
     barriers::write_with_barrier,
     constants::{KB, MB},
-    gc::incremental::{State, partitioned_heap::allocate_initial_memory},
+    gc::incremental::{
+        State, StoreCounts, StorePartitions, get_partitioned_heap,
+        partitioned_heap::{PARTITION_SIZE, allocate_initial_memory},
+    },
     memory::{Memory, alloc_blob},
     persistence::compatibility::memory_compatible,
     region::{
@@ -432,4 +435,34 @@ pub unsafe fn native_store_location() -> &'static mut usize {
 pub unsafe fn native_tables_made() -> &'static mut u64 {
     let metadata = PersistentMetadata::get();
     &mut (*metadata).native_tables_made
+}
+
+/// Drops the native-table store whose state page `store` names, when one exists: every store
+/// partition goes back to the heap, and `store` becomes 0. It reads only the state page's
+/// partition bits, which follow its counts in every runtime, and copies them first: the state page
+/// lies in the first store partition, which goes back with the others.
+pub unsafe fn drop_native_store(store: &mut usize) {
+    if *store == 0 {
+        return;
+    }
+    let bits = *((*store as *const StoreCounts).add(1) as *const StorePartitions);
+    let heap = get_partitioned_heap();
+    for (word, &bits) in bits.iter().enumerate() {
+        let mut bits = bits;
+        while bits != 0 {
+            let index = word * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            heap.free_store_partition(index * PARTITION_SIZE);
+        }
+    }
+    *store = 0;
+}
+
+/// At the end of an install or upgrade, after the migration: drops the native-table store, when
+/// one exists. A program that links this runtime, without native tables, has no stable field
+/// that holds a table; the runtime with native tables frees only the tables no such field holds.
+#[cfg(not(feature = "native_table"))]
+#[ic_mem_fn]
+pub unsafe fn free_unheld_tables<M: Memory>(_mem: &mut M, _ids: Value) {
+    drop_native_store(native_store_location());
 }

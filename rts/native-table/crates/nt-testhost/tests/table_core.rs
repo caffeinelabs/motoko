@@ -1565,6 +1565,49 @@ fn removals_give_back_pages() {
     }
 }
 
+/// Freeing a table gives back every page it holds, at once: a table of buffered rows only, of packed groups with
+/// patches, long values, two indexes and a queued compaction, an empty one, one whose two clears are partly
+/// reclaimed, and one whose sweep has blocks taken. Another table on the same host keeps its rows, and the host then
+/// lends exactly that table's pages; it refuses any access to a page it took back, so no page is read once freed.
+#[test]
+fn free_whole_tables() {
+    for fill in FILLS {
+        for (n, how) in
+            [(0, 0), (300, 0), (GROUP_SLOTS + 700, 0), (3 * GROUP_SLOTS, 0), (2 * GROUP_SLOTS, 1), (3 * GROUP_SLOTS, 2)]
+        {
+            let mut h = VecHost::new(fill);
+            h.set_logging(false);
+            let keep = filled(&mut h, 500);
+            let before = rows(&Table::open(&mut h, keep).unwrap());
+            let tbl = filled(&mut h, n);
+            let mut tb = Table::open(&mut h, tbl).unwrap();
+            if how == 1 {
+                tb.clear().unwrap();
+                for k in 0..5 {
+                    put(&mut tb, k, k);
+                }
+                tb.clear().unwrap();
+                let first = root::u64_at(tb.host(), tbl, root::PARK_FIRST).unwrap();
+                assert_ne!(first, root::u64_at(tb.host(), tbl, root::PARK_LAST).unwrap(), "two clears pending");
+                for k in 0..5 {
+                    put(&mut tb, k, k);
+                }
+            } else if how == 2 {
+                for k in 0..n {
+                    tb.write_step().unwrap();
+                    tb.remove(&mut key_scratch(), &mut Src::new(&[(0, V::U(k))])).unwrap();
+                }
+                while root::u64_at(tb.host(), tbl, root::SWEPT_N).unwrap() == 0 {
+                    assert_ne!(tb.step().unwrap(), Ran::Nothing, "a sweep takes blocks");
+                }
+            }
+            tb.free().unwrap();
+            assert_eq!(h.live_pages() as u64, held_pages(&h, keep), "{n} rows: the host's pages are the other table's");
+            assert_eq!(rows(&Table::open(&mut h, keep).unwrap()), before, "{n} rows: the other table's rows");
+        }
+    }
+}
+
 // ---------------------------------------------------------------- keys of any length
 
 // ---------------------------------------------------------------- deletes, and the sweep's pace

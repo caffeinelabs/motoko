@@ -285,6 +285,13 @@ impl<'h, H: PageHost> Table<'h, H> {
         self.wake()
     }
 
+    /// Gives back every page the table holds, its root block's page and its schema page included, at once
+    /// (`clear::free`): also the memory an earlier `clear` let go of that is not back yet. The table is gone.
+    pub fn free(self) -> Result<(), Fault> {
+        let Table { host, root, shape, .. } = self;
+        clear::free(host, root, &shape)
+    }
+
     /// From now on, `update` removes a row it would leave null in every leaf but its key leaves and dropped leaves
     /// (`drop_null`); a row it inserts goes in as `src` gives it. Kept by `clear` and `evolve`.
     pub fn without_null_rows(&mut self) -> Result<(), Fault> {

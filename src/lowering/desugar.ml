@@ -874,6 +874,19 @@ and build_actor at chain ts (exp_opt : Ir.exp option) self_id es obj_typ =
         (* not in upgrade, read record of nulls *)
         (primE (I.ICStableRead mem_ty) [])
   in
+  (* Once every stable field holds its final value, the native tables no stable field of a table
+     type holds are freed, at install and at every upgrade, also when no field has a table type *)
+  let table_ids =
+    List.filter_map (fun (i, t) ->
+        if T.nt_table (T.as_immut t) then Some (dotE (varE (var i t)) "id" T.nat64) else None)
+      ids
+  in
+  let free_unheld_tables =
+    primE (I.OtherPrim "free_unheld_tables")
+      [{ it = I.PrimE (I.ArrayPrim (I.Const, T.nat64), table_ids);
+         at = no_region;
+         note = Note.{ def with typ = T.Array T.nat64 } }]
+  in
   let ds =
     varD state (optE migration)
     ::
@@ -886,7 +899,8 @@ and build_actor at chain ts (exp_opt : Ir.exp option) self_id es obj_typ =
     ::
     ds
     @
-    [expD (assignE state (nullE()))]
+    [expD free_unheld_tables;
+     expD (assignE state (nullE()))]
   in
   let ds' = match self_id with
     | Some n ->

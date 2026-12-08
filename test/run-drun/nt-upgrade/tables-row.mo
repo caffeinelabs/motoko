@@ -8,7 +8,10 @@ actor {
   let users = NativeTable.empty<Nat, User>().createIndex(["city"]).build();
   let places = NativeTable.empty<Text, Text>().build();
   let none = NativeTable.empty<Text, Bool>().build();
-  let counts = NativeTable.empty<Nat, Nat>().build()
+  let counts = NativeTable.empty<Nat, Nat>().build();
+  let alias = places;
+  var swapped = NativeTable.empty<Nat, Nat>().build();
+  var ids : [Nat64] = []
 }
 
 //MOC-FLAG --package native-table ../../lib/native-table

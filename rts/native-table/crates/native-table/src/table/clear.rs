@@ -21,6 +21,10 @@
 //! 3. the pages put aside, `PAGES` a step. Then the park block is done: the next one becomes the first, its own
 //!    block going back with the pages of the structures that one parks; or, when it is the last, the root
 //!    block's page's other blocks and the park block go onto area 0's free stack, and the freeing byte is cleared.
+//!
+//! Freeing a whole table (`free`) parks its structures the same way, after the park blocks of an earlier clear,
+//! runs every step at once, and then gives back the pages left: the root block's page, the park block's page and
+//! the schema page.
 
 use crate::area::{alloc_block, free_block, AreaRecord};
 use crate::consts::{magic, BLOCKS_PER_PAGE, FORMAT_TABLE, RADIX_FAN};
@@ -90,6 +94,26 @@ pub fn link<H: PageHost>(h: &mut H, tbl: u64, p: Parked) -> Result<(), Fault> {
     root::set_u64(h, tbl, root::PARK_FIRST, if p.first != 0 { p.first } else { p.park })?;
     root::set_u64(h, tbl, root::PARK_LAST, p.park)?;
     root::set_u8(h, tbl, root::FREEING, FREEING)
+}
+
+/// Gives back every page of the table whose root block is `tbl`, of shape `shape`. Its structures are parked, and
+/// every step runs; area 0 then lists the root block's page and the page the park block took, which go back with
+/// the schema page. Nothing of the table may be read afterwards.
+pub fn free<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape) -> Result<(), Fault> {
+    let parked = park(h, tbl)?;
+    link(h, tbl, parked)?;
+    while root::u64_at(&*h, tbl, root::PARK_FIRST)? != 0 {
+        step(h, tbl, shape)?;
+    }
+    let rec = AreaRecord::read(&*h, tbl, 0)?;
+    if rec.pages != 2 {
+        return Err(rt(Corruption::Count, rec.pages));
+    }
+    let pages = [root::u64_at(&*h, tbl, root::SCHEMA_PAGE)?, rec.page_list.get(&*h, 1)?, rec.page_list.get(&*h, 0)?];
+    for p in pages {
+        h.page_free(p)?;
+    }
+    Ok(())
 }
 
 /// One step of giving back the first park block's structures.

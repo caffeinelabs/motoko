@@ -120,6 +120,12 @@ pub struct StoreCounts {
     pub taken: u64,
 }
 
+/// The partition bits of the native-table store: bit i is set when partition i is a store
+/// partition. They follow `StoreCounts` at the start of the store's state page, so every runtime
+/// finds them there, also one without native tables, to drop the whole store.
+pub type StorePartitions =
+    [u64; crate::memory::MAXIMUM_MEMORY_SIZE.0 as usize / partitioned_heap::PARTITION_SIZE / 64];
+
 impl StoreCounts {
     /// The bytes of the partitions the store whose state page is at `store` holds, and the bytes
     /// of all the partitions it has taken; both 0 when `store` is 0, no store.

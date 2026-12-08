@@ -1301,6 +1301,7 @@ module RTS = struct
     add_rts_import "set_dedup_table" [I64Type] [];
     add_rts_import "get_migrations" [] [I64Type];
     add_rts_import "set_migrations" [I64Type] [];
+    add_rts_import "free_unheld_tables" [I64Type] [];
     List.iter (fun (name, (args, _)) ->
       add_rts_import name (List.map (fun _ -> I64Type) args) [I64Type]
     ) native_table_prims;
@@ -12410,6 +12411,11 @@ and compile_prim_invocation (env : E.t) ae p es at =
     SR.unit,
     compile_exp_vanilla env ae pointer ^^
     E.call_rts env "set_migrations"
+
+  | OtherPrim "free_unheld_tables", [ids] ->
+    SR.unit,
+    compile_exp_vanilla env ae ids ^^
+    E.call_rts env "free_unheld_tables"
 
   (* Regions *)
 

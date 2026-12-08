@@ -500,6 +500,29 @@ fn a_dropped_field_queues_every_sealed_group_and_upkeep_rewrites_those_that_free
     }
 }
 
+/// A table freed right after a change that dropped an indexed field, its groups still queued for upkeep, gives
+/// back every page it held.
+#[test]
+fn a_table_freed_after_a_dropped_field_gives_back_every_page() {
+    for fill in FILLS {
+        let col = |ty: Vec<u8>| VCol { ty, added: 1, dropped: 0, default: None };
+        let v1 = [col(t::scalar(ty::NAT)), col(t::scalar(ty::TEXT)), col(t::scalar(ty::NAT))];
+        let mut v2 = v1.to_vec();
+        v2[1].dropped = 2;
+        let (by_text, by_n) = (decl(1, 16, &[(id(1), false)]), decl(2, 8, &[(id(2), false)]));
+        let mut h = VecHost::new(fill);
+        let (mut tb, _) = Table::create(&mut h, 1, &schema_versioned(1, &v1, &[by_text, by_n]).0).unwrap();
+        for k in 0..3 * GROUP_SLOTS + 100 {
+            let text = V::text(&format!("{k:0>200}"));
+            tb.upsert(&mut scratch(), &mut Src::new(&[(id(0), V::U(k)), (id(1), text), (id(2), V::U(k % 7))])).unwrap();
+        }
+        tb.evolve(&schema_versioned(2, &v2, &[by_n]).0).unwrap();
+        assert_eq!(tb.wake().unwrap(), Wake::Later);
+        tb.free().unwrap();
+        assert_eq!(h.live_pages(), 0);
+    }
+}
+
 /// Rows with a 40-byte Text under an index of key width 16, whose keys go on in its key log, and a Nat under a
 /// second index: dropping the Text removes its index, whose tree's nodes and key log's blocks are free at once;
 /// as many rows again then grow the other indexes in those blocks, with no new page. The other index and every

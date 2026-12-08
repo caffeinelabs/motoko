@@ -21,8 +21,10 @@
 //! page is in use, and so does every partition that holds a root-block map page. Pages never move.
 //!
 //! The state also names the root-block maps: pages of one bit per block of store memory, set for
-//! the root block of every table the store has created. A map page covers 32 partitions; the state
-//! holds one map page reference per 32 partitions, 0 until a root block in them is recorded.
+//! the root block of every table the store holds. A map page covers 32 partitions; the state
+//! holds one map page reference per 32 partitions, 0 until a root block in them is recorded. It also
+//! holds the head of the list of the store's tables, newest first, which the root blocks link on,
+//! and the count of the checks that free the tables no stable field holds.
 //!
 //! A partition's freed pages form a stack inside it. A stack block is the first block of a free
 //! page: word 0 links to the block below (0 at the bottom) and words 1 to 511 hold page
@@ -35,7 +37,7 @@ use ::native_table::consts::{BLOCK, PAGE};
 use ::native_table::{Fault, PageHost, Region};
 
 use crate::gc::incremental::partitioned_heap::PARTITION_SIZE;
-use crate::gc::incremental::{StoreCounts, get_partitioned_heap};
+use crate::gc::incremental::{StoreCounts, StorePartitions, get_partitioned_heap};
 use crate::memory::{MAXIMUM_MEMORY_SIZE, Memory};
 
 /// Page references a stack block holds after its link word.
@@ -62,7 +64,7 @@ struct State {
     counts: StoreCounts,
     /// Bit i is set when partition i is a store partition. Right after `counts`, so the bits stay
     /// at a fixed place.
-    partitions: [u64; MAX_PARTITIONS / 64],
+    partitions: StorePartitions,
     /// The root-block map page of each run of `MAP_PARTITIONS` partitions, 0 for none.
     roots: [u64; MAX_PARTITIONS / MAP_PARTITIONS],
     /// The partition new pages come from. 0 when none is picked: partition 0 holds the static
@@ -71,10 +73,16 @@ struct State {
     current: u64,
     /// The record of each store partition, by partition index.
     records: [Record; MAX_PARTITIONS],
+    /// The root block of the newest table the store holds, 0 for none.
+    tables: u64,
+    /// The count of the checks for the tables no stable field holds.
+    checks: u64,
 }
 
 const _: () = assert!(core::mem::size_of::<State>() as u64 <= PAGE);
 const _: () = assert!(core::mem::offset_of!(State, counts) == 0);
+const _: () =
+    assert!(core::mem::offset_of!(State, partitions) == core::mem::size_of::<StoreCounts>());
 
 /// A store partition's record: 12 bytes.
 #[repr(C, packed)]
@@ -235,7 +243,28 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         Ok(())
     }
 
-    /// The block at `block`, the root block of a table the store has created, or `None` when it is
+    /// Forgets `block`, the root block of a table the store recorded, which is being freed.
+    pub fn remove_root(&mut self, block: u64) {
+        if let Some((slot, bit)) = self.map_bit(block) {
+            let map = unsafe { (*self.state()).roots[slot] };
+            if map != 0 {
+                unsafe { *((map + bit / 8) as *mut u8) &= !(1u8 << (bit % 8)) };
+            }
+        }
+    }
+
+    /// The head of the list of the store's tables: the root block of the newest, 0 for none. Only
+    /// while the store exists.
+    pub fn tables(&mut self) -> &mut u64 {
+        unsafe { &mut (*self.state()).tables }
+    }
+
+    /// The count of the checks for the tables no stable field holds. Only while the store exists.
+    pub fn checks(&mut self) -> &mut u64 {
+        unsafe { &mut (*self.state()).checks }
+    }
+
+    /// The block at `block`, the root block of a table the store holds, or `None` when it is
     /// not one. The store records only blocks of its own pages, so the block is not checked again.
     pub fn root(&self, block: u64) -> Option<&[u8]> {
         if block % BLOCK != 0 {

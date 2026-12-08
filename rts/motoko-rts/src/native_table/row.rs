@@ -1056,6 +1056,11 @@ pub(super) unsafe fn nat64_of<M: Memory>(mem: &mut M, x: u64) -> Value {
     }
 }
 
+/// The 64 bits of a Nat64, tagged or boxed.
+pub(super) unsafe fn nat64_bits(v: Value) -> u64 {
+    word64(v, NAT64_TAG, TAG_BITS64_U)
+}
+
 /// An Int64: tagged when it fits in 60 bits, else boxed.
 unsafe fn int64_of<M: Memory>(mem: &mut M, x: i64) -> Value {
     if (x << WORD64_SHIFT) >> WORD64_SHIFT == x {

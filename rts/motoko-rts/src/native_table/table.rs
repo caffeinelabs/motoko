@@ -4,11 +4,16 @@
 //! returns, in the low 36 bits, and above them the count of tables the canister made before it.
 //! The store records every root block it creates a table at. Bytes 3,968 to 4,031 of a root block
 //! are the host's, and the crate never touches them: the first word holds the codec hash of the
-//! table's layout, and the third the table's id. Every primitive checks that the id's address is a
-//! root block the store recorded, that the block holds the id itself and that the codec hash
+//! table's layout, the third the table's id, the fourth links the store's list of its tables, and
+//! the fifth marks the table held by a stable field. Every primitive checks that the id's address
+//! is a root block the store recorded, that the block holds the id itself and that the codec hash
 //! matches before it opens the table. An id of any other block traps, also one whose bytes a
 //! program wrote, for example through a long Text in a row, and so does an id kept from an earlier
-//! table whose root block a later table now has. Any fault of the crate traps.
+//! table whose root block a later table now has, or from a table freed since. Any fault of the
+//! crate traps.
+//!
+//! A table is freed at the end of the install or upgrade, after the migration, at which no stable
+//! field holds it (`free_unheld_tables`); there is no call that frees one.
 //!
 //! Once `nt_evolve` has changed a table's row type, the first word holds the new codec hash with
 //! `CHANGED` mixed in, and the second word the address of the table's map page (`Map`): the column
@@ -39,13 +44,13 @@ use super::layout::{
 };
 use super::row::{
     CellRows, Cells, Map, Out, Places, RowOut, cells, column_type, compact, filter_cond,
-    int_of_i128, int_of_twos, key, key_cell, key_cells, nat_of_u64, nat64_of, or_trap, pair,
-    scalar, text_bytes, update_cells,
+    int_of_i128, int_of_twos, key, key_cell, key_cells, nat_of_u64, nat64_bits, nat64_of, or_trap,
+    pair, scalar, text_bytes, update_cells,
 };
 use super::store::StoreHost;
 use crate::barriers::allocation_barrier;
 use crate::memory::{Memory, alloc_array, alloc_blob};
-use crate::persistence::{native_store_location, native_tables_made};
+use crate::persistence::{drop_native_store, native_store_location, native_tables_made};
 use crate::rts_trap_with;
 use crate::text::text_compare;
 use crate::types::{Bytes, NULL_POINTER, TAG_ARRAY_I, TAG_ARRAY_T, TAG_BLOB_B, TRUE_VALUE, Value};
@@ -60,6 +65,12 @@ const MAP_PAGE: u64 = root::HOST_WORDS + 8;
 const CHANGED: u64 = 0x6E74_5F65_766F_6C76;
 /// The host word that holds the table's id.
 const ID: u64 = root::HOST_WORDS + 16;
+/// The host word that holds the root block of the table the store made before this one and still
+/// holds, 0 for none: the store's list of its tables.
+const NEXT: u64 = root::HOST_WORDS + 24;
+/// The host word that holds the count of the last check that found a stable field holding the
+/// table (`free_unheld_tables`), 0 before the first.
+const HELD: u64 = root::HOST_WORDS + 32;
 /// The bits of an id that hold its root block's address. The bits above them, up to bit 59, hold
 /// the count of tables made before it, so an id is a Nat64 the compiler keeps unboxed.
 const ADDRESS: u64 = (1 << 36) - 1;
@@ -224,8 +235,9 @@ unsafe fn changed<M: Memory>(host: &StoreHost<'_, M>, block: &[u8], hash: u64) -
     Map::of(page).unwrap_or_else(|| rts_trap_with(Fault::BadRef.text()))
 }
 
-/// The table `id` names, checked by `root_block`. Out of line and the only call of `Table::open`,
-/// so the table is built in its caller's place, not copied there.
+/// The table `id` names, checked by `root_block`, or the table on the store's list at root block
+/// `id`. Out of line and the only call of `Table::open`, so the table is built in its caller's
+/// place, not copied there.
 #[inline(never)]
 unsafe fn table_at<'h, 'a, M: Memory>(
     host: &'h mut StoreHost<'a, M>,
@@ -313,9 +325,13 @@ pub unsafe fn nt_create<M: Memory>(
         }
         let id = root | *made << 36;
         *made += 1;
+        let next = core::mem::replace(host.tables(), root);
         let block = or_trap(host.get_mut(Region::Block(root)));
         or_trap(put_u64(block, CODEC_HASH, layout.hash));
+        or_trap(put_u64(block, MAP_PAGE, 0));
         or_trap(put_u64(block, ID, id));
+        or_trap(put_u64(block, NEXT, next));
+        or_trap(put_u64(block, HELD, 0));
         or_trap(host.add_root(root));
         nat64_of(mem, id)
     };
@@ -1553,6 +1569,60 @@ pub unsafe fn nt_maintain<M: Memory>(mem: &mut M, id: u64, codec: Value, budget:
     };
     or_trap(table.maintain(&meter));
     (or_trap(table.wake()) != Wake::Idle) as u64
+}
+
+/// Frees every table no stable field holds, at the end of an install or upgrade, once every stable
+/// field holds its final value: `ids`, an array of Nat64, holds the id of each stable field whose
+/// type is a table's. A table whose root block one of them names is held, also when the id was kept
+/// from an earlier table at that root block. When they name none, the whole store goes back to the
+/// heap (`drop_native_store`). Otherwise each other table on the store's list is taken off it, its
+/// root block is no longer recorded, so a call through its id traps, and its pages go back
+/// (`Table::free`), its map page among them.
+#[ic_mem_fn(ic_only)]
+pub unsafe fn free_unheld_tables<M: Memory>(mem: &mut M, ids: Value) {
+    let store = native_store_location();
+    if *store == 0 {
+        return;
+    }
+    let ids = ids.as_array();
+    let mut host = StoreHost::new(mem, &mut *store);
+    let check = *host.checks() + 1;
+    *host.checks() = check;
+    // The host words of a root block the store recorded, read and written in place.
+    let word = |root: u64, offset: u64| (root + offset) as *mut u64;
+    let mut held = false;
+    for i in 0..ids.len() {
+        let root = nat64_bits(ids.get(i)) & ADDRESS;
+        if host.root(root).is_some() {
+            *word(root, HELD) = check;
+            held = true;
+        }
+    }
+    if !held {
+        drop(host);
+        drop_native_store(store);
+        return;
+    }
+    let (mut before, mut at) = (0, *host.tables());
+    while at != 0 {
+        let next = *word(at, NEXT);
+        if *word(at, HELD) == check {
+            before = at;
+        } else {
+            if before == 0 {
+                *host.tables() = next;
+            } else {
+                *word(before, NEXT) = next;
+            }
+            let map = *word(at, MAP_PAGE);
+            host.remove_root(at);
+            or_trap(table_at(&mut host, at).free());
+            if map != 0 {
+                or_trap(host.page_free(map));
+            }
+        }
+        at = next;
+    }
 }
 
 /// Changes the row type of the table `id` names from the one of `codec` to the one

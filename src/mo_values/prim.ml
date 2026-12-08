@@ -368,6 +368,8 @@ let prim trap =
     fun _ v k -> as_unit v; k Null
   | "set_migrations" ->
     fun _ v k -> k unit
+  | "free_unheld_tables" ->
+    fun _ v k -> k unit
 
   | "cast"
   | "blobOfPrincipal"
