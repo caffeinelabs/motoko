@@ -657,6 +657,10 @@ struct
     then path
     else normalise (Filename.concat base path)
 
+  let in_dir dir path =
+    let norm p = normalise (Filename.concat (make_absolute (Sys.getcwd ()) p) ".") in
+    norm (Filename.dirname path) = norm dir
+
   let is_subpath base path =
     if Filename.is_relative base || Filename.is_relative path
     then assert false

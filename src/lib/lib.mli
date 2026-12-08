@@ -227,6 +227,17 @@ sig
   val make_absolute : string -> string -> string
 
   (**
+   * Checks whether a path names a file of a directory, however each is
+   * spelled: a relative path is taken from the current directory.
+   *
+   * Examples:
+   *
+   * in_dir "dir" "./dir/a.mo" = true
+   * in_dir "dir/" "dir/sub/a.mo" = false
+   *)
+  val in_dir : string -> string -> bool
+
+  (**
    * Checks whether one path is nested below another.
    * Must only be called on two absolute paths!
    *

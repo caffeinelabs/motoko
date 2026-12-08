@@ -1,7 +1,8 @@
 //! The table primitives compiled code calls.
 //!
 //! A table is named by its id: the address of its root block, the reference `Table::create`
-//! returns, in the low 36 bits, and above them the count of tables the canister made before it.
+//! returns, in the low 36 bits, and above them the count of tables made before it, from a start
+//! taken from the time (`first_count`).
 //! The store records every root block it creates a table at. Bytes 3,968 to 4,031 of a root block
 //! are the host's, and the crate never touches them: the first word holds the codec hash of the
 //! table's layout, the third the table's id, the fourth links the store's list of its tables, and
@@ -72,9 +73,10 @@ const NEXT: u64 = root::HOST_WORDS + 24;
 /// table (`free_unheld_tables`), 0 before the first.
 const HELD: u64 = root::HOST_WORDS + 32;
 /// The bits of an id that hold its root block's address. The bits above them, up to bit 59, hold
-/// the count of tables made before it, so an id is a Nat64 the compiler keeps unboxed.
+/// the count of tables made before it, from its start, so an id is a Nat64 the compiler keeps
+/// unboxed.
 const ADDRESS: u64 = (1 << 36) - 1;
-/// The most tables a canister makes: as many as the 24 bits of an id's count tell apart.
+/// The count at which a canister makes no more tables: the 24 bits of an id's count.
 const MAX_TABLES: u64 = 1 << 24;
 const _: () = assert!(crate::memory::MAXIMUM_MEMORY_SIZE.0 <= ADDRESS + 1);
 /// The most rows one scan or walk call hands back.
@@ -92,6 +94,7 @@ const INDEX_MAX: u8 = 63;
 
 unsafe extern "C" {
     fn ic0_performance_counter(counter: u32) -> u64;
+    fn ic0_time() -> u64;
 }
 
 /// The instruction meter maintenance reads: performance counter 0. `maintain` starts no step once
@@ -313,6 +316,9 @@ pub unsafe fn nt_create<M: Memory>(
         ids.add(i).write(nat_of_u64(k as u64 + 1));
     }
     let made = native_tables_made();
+    if *made == 0 {
+        *made = first_count();
+    }
     if *made == MAX_TABLES {
         rts_trap_with("native table: a canister makes at most 16,777,216 tables");
     }
@@ -337,6 +343,14 @@ pub unsafe fn nt_create<M: Memory>(
     };
     let ids = array_of(mem, ids, lists.len());
     pair(mem, id, ids)
+}
+
+/// Where the count of tables made starts while it is 0: at the canister's first table, and after an
+/// upgrade that lost the count, a graph copy written by a runtime without it or persistent memory
+/// such a runtime started afresh. 23 bits of the mixed time, so an id kept from before the count
+/// was lost names a later table only by chance, and the canister still makes at least 2^23 tables.
+unsafe fn first_count() -> u64 {
+    ic0_time().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 41
 }
 
 /// The number of rows of the table `id` names: the count of its live rows the table

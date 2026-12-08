@@ -81,10 +81,11 @@ struct PersistentMetadata {
     /// switches runtimes across upgrades. The version is unchanged: an upgrade from a runtime
     /// without the field reads 0, since the metadata reserve is zero there.
     native_store: usize,
-    /// The count of native tables the canister has made. Each table's id holds the count before
-    /// it, so no table's id equals an earlier table's, also once the store is gone and built
-    /// again, and after an upgrade by graph copy, which carries the count. It is the last field:
-    /// an upgrade from a runtime without it reads 0, as above.
+    /// The count of native tables the canister has made, from a start `nt_create` takes from the
+    /// time while the count is 0. Each table's id holds the count before it, so no table's id
+    /// equals an earlier table's, also once the store is gone and built again, and after an
+    /// upgrade by graph copy, which carries the count. It is the last field: an upgrade from a
+    /// runtime without it reads 0, as above.
     native_tables_made: u64,
 }
 

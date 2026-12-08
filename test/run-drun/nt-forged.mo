@@ -119,9 +119,10 @@ actor {
     }
   };
 
-  // A table's id holds the count of tables made before it above the address of its root block.
-  // Ids of a table's root block with another count, which name a table that had the block before
-  // or will have it, trap on every call as not a table, and write nothing
+  // A table's id holds the count of tables made before it above the address of its root block;
+  // the count starts at a value taken from the time. Ids of a table's root block with another count,
+  // which name a table that had the block before or will have it, trap on every call as not a
+  // table, and write nothing
   public func staleIds() : async () {
     let calls = [
       (users.id ^ (1 << 36), [0, 1, 2, 3]),
@@ -143,7 +144,8 @@ actor {
         }
       }
     };
-    Prim.debugPrint(debug_show { counts = (users.id >> 36, texts.id >> 36, longs.id >> 36); notTable; other })
+    let start = users.id >> 36;
+    Prim.debugPrint(debug_show { counts = ((texts.id >> 36) - start, (longs.id >> 36) - start); notTable; other })
   }
 }
 

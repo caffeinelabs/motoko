@@ -1734,12 +1734,6 @@ let erase_implicits args =
 let nt_create_msg =
   "a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function"
 
-(* Whether the file [path] lies directly in the directory [dir], however either is spelled: with or
-   without a leading `./` or a trailing slash *)
-let file_in_dir dir path =
-  let norm p = Lib.FilePath.normalise (Filename.concat p ".") in
-  norm (Filename.dirname path) = norm dir
-
 let migration_use_msg =
   "the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value"
 
@@ -4896,7 +4890,7 @@ and infer_migration_chain env at =
      in
      let chain =
        T.Env.fold (fun lib info acc ->
-           if not (file_in_dir path lib)
+           if not (Lib.FilePath.in_dir path lib)
            then acc else
            match Type.normalize info.lib_typ with
              | T.Obj(T.Module, fields, _) as mod_typ ->
@@ -5228,13 +5222,26 @@ and check_stable_defaults env sort dec_fields =
   end
 
 and check_stab env sort scope dec_fields =
+  let check_table_typ what id at t =
+    if T.nt_table_inside (T.as_immut t) then
+      local_error env at "M0282"
+        "%s %s has type%a\nbut a native table can be held by an actor field only as the field's own type, not inside a record, array, option, tuple, variant or other value"
+        what id display_typ (T.as_immut t)
+  in
   let check_table id at =
     match T.Env.find_opt id scope.Scope.val_env with
-    | Some (t, _, _) when T.nt_table_inside (T.as_immut t) ->
-      local_error env at "M0282"
-        "field %s has type%a\nbut a native table can be held by an actor field only as the field's own type, not inside a record, array, option, tuple, variant or other value"
-        id display_typ (T.as_immut t)
-    | _ -> ()
+    | Some (t, _, _) -> check_table_typ "field" id at t
+    | None -> ()
+  in
+  (* The variables a typed pattern binds, with their types *)
+  let rec pat_vars pat =
+    match pat.it with
+    | VarP id -> [(id, pat.note)]
+    | WildP | LitP _ | SignP _ -> []
+    | TupP pats -> List.concat_map pat_vars pats
+    | ObjP pfs -> List.concat_map (fun pf -> match pf.it with ValPF (_, p) -> pat_vars p | TypPF _ -> []) pfs
+    | OptP p | TagP (_, p) | AltP (p, _) | AnnotP (p, _) | ParP p -> pat_vars p
+    | AndP (p1, p2) -> pat_vars p1 @ pat_vars p2
   in
   let check_stable id at =
     match T.Env.find_opt id scope.Scope.val_env with
@@ -5256,6 +5263,8 @@ and check_stab env sort scope dec_fields =
       []
     | (T.Actor | T.Mixin), _ , IncludeD (_, _, _, note) ->
       let include_note = Option.get !note in
+      (* The mixin's parameters become transient fields of the actor *)
+      List.iter (fun (id, t) -> check_table_typ "mixin parameter" id.it id.at t) (pat_vars include_note.pat);
       let fs = check_stab env sort scope include_note.decs in
       List.map (fun f -> {it = f.T.lab; at = no_region; note = ()}) fs
     | (T.Actor | T.Mixin), Some {it = Stable; _}, VarD (id, _) ->
@@ -5931,7 +5940,7 @@ let infer_imports env ds =
 (* Modules of the --enhanced-migration chain: the files of its directory with a `migration` field *)
 let in_migration_dir path =
   match !Flags.enhanced_migration with
-  | Some dir -> file_in_dir dir path
+  | Some dir -> Lib.FilePath.in_dir dir path
   | None -> false
 
 let is_migration_lib env path =

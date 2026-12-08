@@ -2,6 +2,7 @@
 //MOC-FLAG -A=M0194
 import Prim "mo:⛔";
 import NativeTable "mo:native-table/NativeTable";
+import NtParams "mixins/NtParams";
 
 // An actor field, stable or transient, holds a native table only as the field's own type: a table,
 // a view of one or a record that adds fields to them. A field whose written type holds a table
@@ -39,5 +40,9 @@ actor {
   // Rejected, transient
   transient var cached : [var Users] = [var];
   transient let weakly : weak Users = Prim.allocWeakRef(users);
-  transient let nested : { inner : { table : ?Users } } = { inner = { table = null } }
+  transient let nested : { inner : { table : ?Users } } = { inner = { table = null } };
+
+  // A mixin's parameters: one of a table's type is accepted, one that holds tables in an array is
+  // rejected
+  include NtParams(users, [var users])
 }
