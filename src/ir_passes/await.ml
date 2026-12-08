@@ -259,6 +259,17 @@ and nary context k naryE es =
       match eff e1, e1.it with
       | _, VarE (Const, _) ->
         nary_aux (e1 :: vs) es
+      | eff1, PrimE (ActorDotPrim _ as p, [a]) ->
+        (* keep the (pure) projection `a.m`, naming only `a`, so that codegen
+           sees which method is called (cf. `FuncDec.refuse_internal_call`) *)
+        let proj v = { e1 with it = PrimE (p, [varE v]); note = Note.{ e1.note with eff = T.Triv } } in
+        begin match eff1 with
+        | T.Triv ->
+          let v = fresh_var "v" (typ a) in
+          letE v (t_exp context a) (nary_aux (proj v :: vs) es)
+        | T.Await ->
+          c_exp context a (meta (typ a) (fun v -> nary_aux (proj v :: vs) es))
+        end
       | T.Triv, _ ->
         let v1 = fresh_var "v" (typ e1) in
         letE v1 (t_exp context e1)

@@ -21,6 +21,8 @@ actor a {
     ignore await P.call_raw(p, m, to_candid(()))
   };
 
+  func stabilizer(id : Principal) : async Stabilize { actor (debug_show(id)) };
+
   func check(c : Child.Child, what : Text) : async () {
     try { await c.ping() } catch e { P.debugPrint(debug_show(what, P.errorMessage(e))) };
     ignore await (system Child.Child)(#upgrade(c))()
@@ -55,6 +57,11 @@ actor a {
     // Naming the method in the source is deliberate and still works.
     await s.__motoko_stabilize_before_upgrade();
     await check(c, "after deliberate stabilize");
+    // Also with a parenthetical, and on an awaited actor expression.
+    await (with cycles = 0) s.__motoko_stabilize_before_upgrade();
+    await check(c, "after deliberate stabilize with parenthetical");
+    await (await stabilizer(id)).__motoko_stabilize_before_upgrade();
+    await check(c, "after deliberate stabilize on awaited actor");
     await c.ping()
   }
 }

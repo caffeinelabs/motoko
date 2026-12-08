@@ -1,13 +1,17 @@
 ingress Completed: Reply: 0x4449444c016c01b3c4b1f204680100010a00000000000000000101
 ingress Completed: Reply: 0x4449444c0000
 debug.print: ping ok
-debug.print: ("after notify", "IC0503: Error from Canister lxzze-o7777-77777-aaaaa-cai: Canister called `ic0.trap` with message: 'Messages are blocked during stabilization'.
-Consider gracefully handling failures from this canister or altering the canister to handle exceptions. See documentation: https://docs.internetcomputer.org/references/execution-errors#trapped-explicitly")
-debug.print: ("after notifyOneway", "IC0503: Error from Canister lxzze-o7777-77777-aaaaa-cai: Canister called `ic0.trap` with message: 'Messages are blocked during stabilization'.
-Consider gracefully handling failures from this canister or altering the canister to handle exceptions. See documentation: https://docs.internetcomputer.org/references/execution-errors#trapped-explicitly")
-debug.print: ("after relay", "IC0503: Error from Canister lxzze-o7777-77777-aaaaa-cai: Canister called `ic0.trap` with message: 'Messages are blocked during stabilization'.
-Consider gracefully handling failures from this canister or altering the canister to handle exceptions. See documentation: https://docs.internetcomputer.org/references/execution-errors#trapped-explicitly")
+debug.print: ("notify", "could not perform call to an internal method")
+debug.print: ping ok
+debug.print: ("notifyOneway", "could not perform call to an internal method")
+debug.print: ping ok
+debug.print: ("relay", "could not perform call to an internal method")
+debug.print: ping ok
 debug.print: ("after deliberate stabilize", "IC0503: Error from Canister lxzze-o7777-77777-aaaaa-cai: Canister called `ic0.trap` with message: 'Messages are blocked during stabilization'.
+Consider gracefully handling failures from this canister or altering the canister to handle exceptions. See documentation: https://docs.internetcomputer.org/references/execution-errors#trapped-explicitly")
+debug.print: ("after deliberate stabilize with parenthetical", "IC0503: Error from Canister lxzze-o7777-77777-aaaaa-cai: Canister called `ic0.trap` with message: 'Messages are blocked during stabilization'.
+Consider gracefully handling failures from this canister or altering the canister to handle exceptions. See documentation: https://docs.internetcomputer.org/references/execution-errors#trapped-explicitly")
+debug.print: ("after deliberate stabilize on awaited actor", "IC0503: Error from Canister lxzze-o7777-77777-aaaaa-cai: Canister called `ic0.trap` with message: 'Messages are blocked during stabilization'.
 Consider gracefully handling failures from this canister or altering the canister to handle exceptions. See documentation: https://docs.internetcomputer.org/references/execution-errors#trapped-explicitly")
 debug.print: ping ok
 ingress Completed: Reply: 0x4449444c0000

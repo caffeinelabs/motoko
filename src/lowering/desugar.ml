@@ -281,10 +281,20 @@ and exp' at note = function
                            (let s, _, _, _, _ = as_func e1_typ in
                             is_shared_sort s || is_local_async_func e1_typ)) in
     let ds, rs = parenthetical (send e1.note.S.note_typ) par_opt in
-    let v1, v2 = fresh_var "e1" e1.note.S.note_typ, fresh_var "e2" (!e2).note.S.note_typ in
+    let v2 = fresh_var "e2" (!e2).note.S.note_typ in
+    let callee, d1 = match exp e1 with
+      | { it = I.PrimE (I.ActorDotPrim _ as p, [a]); _ } as e1' ->
+        (* keep the (pure) projection `a.m`, naming only `a`, so that codegen
+           sees which method is called (cf. `FuncDec.refuse_internal_call`) *)
+        let va = fresh_var "a" a.note.Note.typ in
+        { e1' with it = I.PrimE (p, [varE va]); note = Note.{ e1'.note with eff = T.Triv } },
+        letD va a
+      | e1' ->
+        let v1 = fresh_var "e1" e1.note.S.note_typ in
+        varE v1, letD v1 e1' in
     (blockE
-       (ds @ letD v1 (exp e1) :: letD v2 (exp !e2) :: rs)
-       I.{ at; note; it = PrimE (CallPrim inst.note, [varE v1; varE v2]) }).it
+       (ds @ d1 :: letD v2 (exp !e2) :: rs)
+       I.{ at; note; it = PrimE (CallPrim inst.note, [callee; varE v2]) }).it
   | S.BlockE [] -> (unitE ()).it
   | S.BlockE [{it = S.ExpD e; _}] -> (exp e).it
   | S.BlockE ds -> I.BlockE (block (T.is_unit note.Note.typ) ds)

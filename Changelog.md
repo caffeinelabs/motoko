@@ -10,6 +10,15 @@
     while an incremental GC was running could leave a dangling pointer
     (#6562).
 
+  * bugfix: a call whose method name is not written in the source (through
+    a function reference or `call_raw`) to an internal method such as
+    `__motoko_stabilize_before_upgrade` is now refused (`#call_error`)
+    whatever the callee, not only for the canister itself. A canister
+    controls the canisters it creates, so a caller-supplied callback could
+    make it stabilize a child, which then blocked all messages until
+    upgraded. Calls that name the method, e.g.
+    `child.__motoko_stabilize_before_upgrade()`, still work (#6579).
+
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)
