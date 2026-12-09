@@ -105,27 +105,19 @@ test-runner -baf some-test         # targeted by name pattern
 
 ### Pitfalls
 
-- **`-f` and `-j` take a value.** Put the one you combine last: `-baf fail/`
-  works, but `test-runner -baj 8 fail/` reads `fail/` as a path, which matches
-  nothing (paths are relative to the repo root, like `test/fail`). Write
-  `test-runner -ba -j 8 -f fail/`.
-- **Finish all `src/` edits before building.** A build started while you are
-  still editing compiles some modules from the older text, and accepting goldens
-  against that binary records the old behavior. If in doubt, grep the freshly
-  accepted goldens for a distinctive new string.
-- **Audit goldens after a bulk accept.** An interrupted or partial accept can
-  drop behavioral output while the test still passes. This must print nothing:
-
-  ```bash
-  git diff origin/master -- test | grep '^-' | grep -E 'debug\.print|ic0\.trap|assertion failed'
-  ```
-
-- **Build the RTS first.** `rts/mo-rts.wasm` and `rts/mo-rts-debug.wasm` are
-  not checked in. If they are missing (a fresh worktree) or older than the last
-  `rts/` change on master, run `make -C rts`. Without them every compile step
-  fails, and `-a` writes `*.comp.ok`/`*.comp.ret.ok` goldens that only record
-  the failure. Delete those (`git ls-files --others test/*/ok | grep '\.comp'`)
-  and re-run.
+- **`-f` and `-j` take a value, so put a value-taking flag last in a group.**
+  `-baf fail/` works, but `-bfa fail/` reads `a` as the filter and `fail/` as a
+  path. A path that doesn't exist is skipped silently, so nothing runs. Write
+  `test-runner -ba -j 8 test/fail` or `test-runner -ba -j 8 -f fail/`.
+- **Rebuild after your last `src/` edit, then accept.** A build that started
+  before an edit, such as a background or watch build, records the old behavior
+  in the goldens you accept against it.
+- **Build the RTS.** `rts/mo-rts.wasm` and `rts/mo-rts-debug.wasm` are not
+  checked in. Run `make -C rts` in a fresh worktree and after pulling RTS
+  changes. Without them every compile step fails, and `-a` writes
+  `*.comp.ok`/`*.comp.ret.ok` goldens that only record the failure. Delete the
+  ones for tests you didn't add (`git ls-files --others test/*/ok`), then
+  re-run.
 - **An unexpected new `.tc.ret.ok` in `test/run/ok/` means the test stopped at
   a type error**, so its run steps never ran. Check for one after accepting.
 
@@ -145,16 +137,13 @@ test-runner -baf some-test         # targeted by name pattern
 ### Unit tests and other suites
 
 - `make -C src unit-tests` defaults to `--profile=release`, which skips the
-  `ppx_expect` inline tests (for example `src/mo_frontend/test_recovery.ml`,
-  which any parser or AST-printer change touches). CI runs the dev profile:
-  run `cd src && dune runtest --display=short`, and add `--auto-promote` to
-  accept.
-- `test/perf` and `test/bench` look failed unless `PERF_OUT` is set, as in CI:
-  `cd test/perf && PERF_OUT=/tmp/perf.csv run-test -p foo.mo`. CI accepts `bench` output
-  automatically, so it never fails a PR.
-- `test/mo-idl` needs `make -C src didc` first. A run without it leaves
-  gitignored `ok/result.didc*.ok` files that make `result.mo` fail later;
-  delete them.
+  `ppx_expect` inline tests, such as the parser recovery tests in
+  `src/mo_frontend/test_recovery.ml`. Run them as CI does:
+  `make -C src unit-tests DUNE_OPTS=--display=short`, and accept with
+  `make -C src unit-tests-accept DUNE_OPTS=--display=short`.
+- `test/mo-idl` needs `make -C src didc` first. An accepting run without it
+  writes `*.didc.ok`/`*.didc.ret.ok` goldens that only record the missing
+  binary; `.gitignore` hides the `result.*` ones. Delete them.
 - These CI checks don't need a `moc` build and run quickly:
   `nix build --no-link -L .#check-error-codes .#check-grammar .#check-formatting`.
 

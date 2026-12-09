@@ -10,13 +10,14 @@ For building and running tests, see the `build-and-test` skill.
 ## Conflicts
 
 `src/mo_frontend/dune` runs menhir with `--strict`, so any new shift/reduce or
-reduce/reduce conflict fails the build. The build output only counts the
+reduce/reduce conflict fails the build, and so does a precedence level or
+`%prec` that menhir reports as never useful. The build output only counts the
 conflicts. To see each one with an example input, run menhir on a scratch copy
 with `--explain` and read `parser.conflicts`:
 
 ```bash
 mkdir -p /tmp/grammar && cp src/mo_frontend/parser.mly /tmp/grammar/
-cd /tmp/grammar && menhir --explain parser.mly; cat parser.conflicts
+(cd /tmp/grammar && menhir --explain parser.mly; cat parser.conflicts)
 ```
 
 Menhir then stops with an error about unknown nonterminal types. That error
@@ -26,20 +27,20 @@ affect the conflict report. An empty `parser.conflicts` means no conflicts.
 ## Precedence
 
 - A production takes the precedence of its rightmost terminal unless it has a
-  `%prec`. A production that ends in a token without a declared precedence,
-  such as `ID`, needs an explicit `%prec` to take part in conflict resolution.
+  `%prec`. If that terminal has no declared precedence, such as `ID`, or the
+  production has no terminal at all, it needs an explicit `%prec` to take part
+  in conflict resolution.
 - The order of the `%nonassoc`/`%left`/`%right` levels is load-bearing. Read the
   comments above `EXP_NO_JUXTA` and `EXP_ATOM` in `parser.mly` before moving or
   adding a level.
 
 ## Mode parameters
 
-Expression nonterminals take mode parameters. `ob(X, DEAD)` is `X`, while
-`bl(X, DEAD)` is a stand-in whose token (`DISALLOWED`, `DISALLOWED_CONT`, or
-`DISALLOWED_BIN`) the lexer never emits, so that alternative is dead in that
-mode. The comment above `dead_exp` explains where a stand-in may go: guard only
-an alternative that starts with the conditional part, never a token in the
-middle of a production.
+Expression nonterminals take mode parameters: `ob(X, DEAD)` is `X`, and
+`bl(X, DEAD)` is a stand-in whose token the lexer never emits, so that
+alternative is dead in that mode. Read the comment above `%inline ob` in
+`parser.mly` before adding one. In short, guard only an alternative that starts
+with the conditional part, never a token in the middle of a production.
 
 ## Error-message printer
 
@@ -52,9 +53,8 @@ names; after a build, find them in `src/_build/default/mo_frontend/parser.mli`.
 ## Recovery tests
 
 Parser changes usually change the `ppx_expect` tests in
-`src/mo_frontend/test_recovery.ml`. Run them with
-`cd src && dune runtest --display=short` and accept with `--auto-promote`.
-`make -C src unit-tests` defaults to the release profile and skips them.
+`src/mo_frontend/test_recovery.ml`. The `build-and-test` skill says how to run
+and accept them; the default `make -C src unit-tests` skips them.
 
 ## Published grammar
 
