@@ -15,6 +15,11 @@
     `transient` variables and shared constants. Later messages could trap or
     read freed memory (#6581).
 
+  * bugfix: An enhanced-orthogonal-persistence upgrade that changes a `var`
+    field or `[var T]` element type from `Null` to an option type is now
+    rejected as memory-incompatible. Another alias that kept `Null` could
+    hold pointers that bypass the garbage collector's write barrier (#6583).
+
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)
