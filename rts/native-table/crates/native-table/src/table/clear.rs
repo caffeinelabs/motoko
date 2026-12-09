@@ -12,8 +12,8 @@
 //!
 //! A step works on the first park block, in phases:
 //! 0. the groups, one a step: a sealed group's images (its rows, its long values, its patches' values) go back,
-//!    as a compaction's drop frees them, and the open group's long values; their area-0 blocks are freed onto the
-//!    old area 0's free stack, the root holding the old record for the step;
+//!    as a compaction's drop frees them (the open group's long values went back when it was parked); their area-0
+//!    blocks are freed onto the old area 0's free stack, the root holding the old record for the step;
 //! 1. area 1's pages, `PAGES` a step (in phases 1 and 2, an odd entry is a page a sweep gave back, passed over);
 //! 2. area 0's pages but the root block's page, `PAGES` a step. A page whose blocks may hold the page list's own
 //!    radix blocks (index 1 and the multiples of 512: the list's blocks are taken from the page whose append
@@ -55,8 +55,12 @@ pub struct Parked {
 }
 
 /// Parks the table's structures: a park block, taken from the new area 0, holds the root's words and the old
-/// area 0 and 1 records; the root then holds the new records. Its other words are left for `Table::init`.
-pub fn park<H: PageHost>(h: &mut H, tbl: u64) -> Result<Parked, Fault> {
+/// area 0 and 1 records; the root then holds the new records. Its other words are left for `Table::init`. The
+/// open group's long values go back first, while its rows still have the table's shape `shape`: an `evolve`
+/// before the steps reach the open group would leave rows the new shape cannot read.
+pub fn park<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape) -> Result<Parked, Fault> {
+    let (_, d, tail) = buffer::open_group(&*h, tbl)?;
+    open_longs(h, tbl, shape, d, tail)?;
     let first = root::u64_at(&*h, tbl, root::PARK_FIRST)?;
     let last = root::u64_at(&*h, tbl, root::PARK_LAST)?;
     let old = [AreaRecord::read(&*h, tbl, 0)?, AreaRecord::read(&*h, tbl, 1)?];
@@ -100,7 +104,7 @@ pub fn link<H: PageHost>(h: &mut H, tbl: u64, p: Parked) -> Result<(), Fault> {
 /// every step runs; area 0 then lists the root block's page and the page the park block took, which go back with
 /// the schema page. Nothing of the table may be read afterwards.
 pub fn free<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape) -> Result<(), Fault> {
-    let parked = park(h, tbl)?;
+    let parked = park(h, tbl, shape)?;
     link(h, tbl, parked)?;
     while root::u64_at(&*h, tbl, root::PARK_FIRST)? != 0 {
         step(h, tbl, shape)?;
@@ -154,21 +158,30 @@ fn group<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, park: u64, g: u64) -> 
     if e & DESC_BIT == 0 {
         drain::free_group_page(h, tbl, e)?;
     } else {
-        // The open group, unsealed: its rows' long values, when one of them held one.
+        // The open group, unsealed: its long values went back when it was parked, unless an older runtime
+        // parked it.
         let tail = root::u64_at(&*h, park, root::TAIL)?;
-        if buffer::u64_of(&*h, tail, buffer::H_FLAGS)? & buffer::OPEN_LONG != 0 {
-            let d = e & !DESC_BIT;
-            for k in 0..buffer::u16_of(&*h, d, buffer::D_BLOCKS)? {
-                let b = buffer::u64_of(&*h, d, buffer::D_RECORDS.wrapping_add(k.wrapping_mul(16)))?;
-                for s in 0..buffer::u16_of(&*h, b, buffer::B_SLOTS)? {
-                    if let Some(loc) = buffer::slot_row(&*h, b, s)? {
-                        write::free_longs(h, tbl, shape, loc)?;
-                    }
-                }
+        open_longs(h, tbl, shape, e & !DESC_BIT, tail)?;
+    }
+    now.write(h, tbl, 0)
+}
+
+/// Gives back the long values of the open group whose descriptor is `d` and tail block `tail`, when one of its
+/// rows held one, and clears the tail's flag that says so.
+fn open_longs<H: PageHost>(h: &mut H, tbl: u64, shape: &Shape, d: u64, tail: u64) -> Result<(), Fault> {
+    let flags = buffer::u64_of(&*h, tail, buffer::H_FLAGS)?;
+    if flags & buffer::OPEN_LONG == 0 {
+        return Ok(());
+    }
+    for k in 0..buffer::u16_of(&*h, d, buffer::D_BLOCKS)? {
+        let b = buffer::u64_of(&*h, d, buffer::D_RECORDS.wrapping_add(k.wrapping_mul(16)))?;
+        for s in 0..buffer::u16_of(&*h, b, buffer::B_SLOTS)? {
+            if let Some(loc) = buffer::slot_row(&*h, b, s)? {
+                write::free_longs(h, tbl, shape, loc)?;
             }
         }
     }
-    now.write(h, tbl, 0)
+    put_u64(h.get_mut(Region::Block(tail))?, buffer::H_FLAGS, flags & !buffer::OPEN_LONG)
 }
 
 /// Gives back up to `PAGES` pages of area a's old page list from index `at`, the root block's page excepted and

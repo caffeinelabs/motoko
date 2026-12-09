@@ -523,6 +523,34 @@ fn a_table_freed_after_a_dropped_field_gives_back_every_page() {
     }
 }
 
+/// A table cleared while its open group holds a long Text, then changed before upkeep gave the cleared rows'
+/// memory back: upkeep, a write and freeing the table work, and freeing gives back every page.
+#[test]
+fn a_change_right_after_a_clear_leaves_upkeep_writes_and_free_working() {
+    let c1 = [(t::scalar(ty::NAT), 1), (t::scalar(ty::TEXT), 1)];
+    let c2 = [(t::scalar(ty::NAT), 1), (t::scalar(ty::TEXT), 1), (t::opt(t::scalar(ty::NAT)), 2)];
+    for what in ["maintain", "write", "free"] {
+        let mut h = VecHost::new(FILLS[0]);
+        let (mut tb, _) = Table::create(&mut h, 1, &image(1, &c1, &[])).unwrap();
+        tb.upsert(&mut scratch(), &mut Src::new(&[(id(0), V::U(1)), (id(1), V::text(&"x".repeat(5_000)))])).unwrap();
+        tb.clear().unwrap();
+        tb.evolve(&image(2, &c2, &[])).unwrap();
+        match what {
+            "maintain" => {
+                tb.maintain(&TestBudget::new(u64::MAX)).unwrap();
+            }
+            "write" => {
+                tb.write_step().unwrap();
+                let row = [(id(0), V::U(2)), (id(1), V::text("y")), (id(2), V::Null)];
+                tb.upsert(&mut scratch(), &mut Src::new(&row)).unwrap();
+            }
+            _ => {}
+        }
+        tb.free().unwrap();
+        assert_eq!(h.live_pages(), 0, "{what}");
+    }
+}
+
 /// Rows with a 40-byte Text under an index of key width 16, whose keys go on in its key log, and a Nat under a
 /// second index: dropping the Text removes its index, whose tree's nodes and key log's blocks are free at once;
 /// as many rows again then grow the other indexes in those blocks, with no new page. The other index and every
