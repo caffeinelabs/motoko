@@ -1635,7 +1635,7 @@ pub unsafe fn free_unheld_tables<M: Memory>(mem: &mut M, ids: Value) {
                 *word(before, NEXT) = next;
             }
             let map = *word(at, MAP_PAGE);
-            host.remove_root(at);
+            or_trap(host.remove_root(at));
             or_trap(table_at(&mut host, at / BLOCK).free());
             if map != 0 {
                 or_trap(host.page_free(map));

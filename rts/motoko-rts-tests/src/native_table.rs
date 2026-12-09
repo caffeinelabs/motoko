@@ -167,6 +167,8 @@ pub unsafe fn test() {
     assert_eq!(store.without_store(), without_store);
     test_gate(&mut store);
     assert_eq!(store.without_store(), without_store);
+    test_root_map(&mut store);
+    assert_eq!(store.without_store(), without_store);
 
     set_incremental_gc_state(None);
 }
@@ -396,4 +398,26 @@ fn test_gate(store: &mut Store) {
     assert_eq!(host.read_write(b, p).err(), Some(Fault::BadRef));
     assert!(host.pair_mut(Region::Block(page), b).is_ok());
     store.free(0);
+}
+
+/// A root-block map page goes back once it records no root block, so it keeps no partition taken:
+/// with the first partition full, recording a root block takes a map page from a new partition,
+/// which forgetting the block gives back.
+fn test_root_map(store: &mut Store) {
+    println!("  Testing root-block map pages ...");
+    let a = partition_of(store.store as u64);
+    while store.live_in(a) < PAGES - STATE_PAGES as usize {
+        store.alloc();
+    }
+    let block = store.live[0];
+    let (held, taken) = store.counts();
+    store.host().add_root(block).unwrap();
+    assert!(store.host().root(block).is_some());
+    assert_eq!(store.counts(), (held + 1, taken + 1));
+    store.host().remove_root(block).unwrap();
+    assert!(store.host().root(block).is_none());
+    assert_eq!(store.counts(), (held, taken + 1));
+    while !store.live.is_empty() {
+        store.free(0);
+    }
 }

@@ -19,13 +19,14 @@
 //! heap hands out. A freed page goes onto its own partition's stack, and that partition becomes
 //! the current one when it now has more pages in use. A partition left with no page in use goes
 //! back to the heap at once. The first partition stays while the store exists, since the state
-//! page is in use, and so does every partition that holds a root-block map page. Pages never move.
+//! pages are in use, and so does every partition that holds a root-block map page, until that
+//! page records no table and goes back. Pages never move.
 //!
 //! The state also names the root-block maps: pages of one bit per block of store memory, set for
 //! the root block of every table the store holds. A map page covers 32 partitions; the state
-//! holds one map page reference per 32 partitions, 0 until a root block in them is recorded. It also
-//! holds the head of the list of the store's tables, newest first, which the root blocks link on,
-//! and the count of the checks that free the tables no field holds.
+//! holds one map page reference per 32 partitions, 0 while no root block in them is recorded. It
+//! also holds the head of the list of the store's tables, newest first, which the root blocks link
+//! on, and the count of the checks that free the tables no field holds.
 //!
 //! A partition's freed pages form a stack inside it. A stack block is the first block of a free
 //! page: word 0 links to the block below (0 at the bottom) and words 1 to 511 hold page
@@ -258,14 +259,23 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         Ok(())
     }
 
-    /// Forgets `block`, the root block of a table the store recorded, which is being freed.
-    pub fn remove_root(&mut self, block: u64) {
+    /// Forgets `block`, the root block of a table the store recorded, which is being freed. A map
+    /// page left with no bit set goes back, so that it keeps no partition taken.
+    pub fn remove_root(&mut self, block: u64) -> Result<(), Fault> {
         if let Some((slot, bit)) = self.map_bit(block) {
             let map = unsafe { (*self.state()).roots[slot] };
             if map != 0 {
                 unsafe { *((map + bit / 8) as *mut u8) &= !(1u8 << (bit % 8)) };
+                let words = unsafe {
+                    core::slice::from_raw_parts(map as *const u64, (PAGE / WORD) as usize)
+                };
+                if words.iter().all(|&word| word == 0) {
+                    unsafe { (*self.state()).roots[slot] = 0 };
+                    return self.page_free(map);
+                }
             }
         }
+        Ok(())
     }
 
     /// The head of the list of the store's tables: the root block of the newest, 0 for none. Only
