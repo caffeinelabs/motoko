@@ -597,6 +597,9 @@ func @timer_helper() : async () {
   let thunks = Array_init<?(() -> async ())>(10, null); // we want max 10
   let ids = Array_init<Nat>(10, 0);
   let recurring = Array_init<Bool>(10, false);
+  // recurring nodes to re-add once `gatherExpired` has finished, so that the
+  // re-adding does not recurse on top of the traversal's stack frames
+  let readd = Array_init<?(@Node, Nat64)>(10, null);
 
   func gatherRetries() = switch @retries {
     case ?r {
@@ -628,25 +631,7 @@ func @timer_helper() : async () {
               // re-add the node, skipping past expirations
               let expire = pivot + delay * (1 + (now - pivot) / delay);
               n.expire[0] := 0;
-              // N.B. reinsert only works on pruned nodes
-              func reinsert(m : ?@Node) : @Node = switch m {
-                case null {
-                  {
-                    n with expire = [var expire];
-                    pre = null;
-                    post = null;
-                  }
-                }
-                case ?m {
-                  assert m.expire[0] != 0;
-                  if expire < m.expire[0] {
-                    { m with pre = ?reinsert(m.pre) }
-                  } else {
-                    { m with post = ?reinsert(m.post) }
-                  };
-                }
-              };
-              @timers := ?reinsert(@prune(@timers));
+              readd[gathered] := ?(n, expire);
             }
           };
           gathered += 1;
@@ -658,6 +643,29 @@ func @timer_helper() : async () {
 
   gatherRetries();
   gatherExpired(@timers);
+
+  var r = 0;
+  while r < gathered {
+    switch readd[r] {
+      case ?(n, expire) {
+        // N.B. reinsert only works on pruned nodes
+        func reinsert(m : ?@Node) : @Node = switch m {
+          case null { { n with expire = [var expire]; pre = null; post = null } }
+          case ?m {
+            assert m.expire[0] != 0;
+            if expire < m.expire[0] {
+              { m with pre = ?reinsert(m.pre) }
+            } else {
+              { m with post = ?reinsert(m.post) }
+            }
+          }
+        };
+        @timers := ?reinsert(@prune(@timers))
+      }
+      case null {}
+    };
+    r += 1
+  };
 
   let exp = @nextExpiration(@timers);
   ignore (prim "global_timer_set" : Nat64 -> Nat64)(if @retrying() { 1 } else { exp });
