@@ -15,6 +15,10 @@
     `transient` variables and shared constants. Later messages could trap or
     read freed memory (#6581).
 
+  * bugfix: The default timer dispatcher no longer needs about twice the stack
+    that `setTimer` needed to build its queue. On a deep queue it could overflow
+    and trap at each retry, so no default-mechanism timer fired again (#6582).
+
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)
