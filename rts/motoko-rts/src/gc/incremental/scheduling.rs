@@ -16,8 +16,8 @@
 //! The heap growth leaves the partitions of the native-table store out, which a GC run never
 //! scans: they are neither in the heap size the growth is a share of, nor in the allocation it
 //! compares, and the 64 MiB minimum heap size applies to the heap without them. So table memory
-//! neither starts nor delays a GC run. They still count towards the heap size that tells whether
-//! memory is critically or medium full.
+//! neither starts nor delays a GC run. The heap without them also tells whether memory is medium
+//! full; only whether it is critically full counts them.
 
 use crate::gc::incremental::{
     StoreCounts, get_incremental_gc_state, partitioned_heap::PARTITION_SIZE,
@@ -86,17 +86,18 @@ pub unsafe fn should_start_gc() -> bool {
     const MEDIUM_GROWTH_THRESHOLD: f64 = 0.35;
     const LOW_GROWTH_THRESHOLD: f64 = 0.65;
 
+    let (store_size, store_taken) = StoreCounts::of(*native_store_location());
+    let heap_without_store = heap_size - store_size;
+
     let heap_thresholds = HeapThresholds::get();
     let growth_threshold = if heap_size > heap_thresholds.critical_heap_limit {
         CRITICAL_GROWTH_THRESHOLD
-    } else if heap_size > heap_thresholds.medium_heap_limit {
+    } else if heap_without_store > heap_thresholds.medium_heap_limit {
         MEDIUM_GROWTH_THRESHOLD
     } else {
         LOW_GROWTH_THRESHOLD
     };
 
-    let (store_size, store_taken) = StoreCounts::of(*native_store_location());
-    let heap_without_store = heap_size - store_size;
     let current_allocations = get_total_allocations() - store_taken;
     let state = get_incremental_gc_state();
     debug_assert!(current_allocations >= state.statistics.last_allocations);

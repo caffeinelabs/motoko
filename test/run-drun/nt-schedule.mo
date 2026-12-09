@@ -6,7 +6,9 @@ import NativeTable "mo:native-table/NativeTable";
 // 80 MiB alive, so that heap is above the 64 MiB below which no run starts, and lets the run its
 // allocation starts finish. Then it only adds rows to a table, whose store takes partitions of
 // 64 MiB while the rows leave little garbage: no run starts. Then it drops arrays of 300 MB, more
-// than 65% of the heap without the table but less than 65% of the heap with it: a run starts. Each
+// than 65% of the heap without the table but less than 65% of the heap with it: a run starts. Then
+// the table grows past half of memory, and arrays of less than 65% but more than 35% of the heap
+// without it are dropped: no run starts, since memory is more than half full only with it. Each
 // message reports whether the collector ran at the end of the message before it, which costs far
 // more instructions than deciding not to run.
 actor {
@@ -64,6 +66,37 @@ actor {
 
   public func check() : async () {
     Prim.debugPrint(debug_show { ran = ran(); size = rows.size() })
+  };
+
+  // 81,920 bytes, the data of every row `fill` adds
+  let large = Prim.encodeUtf8(text(12));
+
+  let gib = 1024 * 1024 * 1024;
+
+  // Adds rows until the heap with the table passes 2 GiB, half the memory the collector assumes it
+  // has, while the heap without the table stays near 100 MiB.
+  public func fill() : async () {
+    let before = ran();
+    var n = 0;
+    while n < 3_000 and Prim.rts_heap_size() < 2 * gib {
+      let heap = Prim.rts_heap_size();
+      rows.add(added, { data = large; n = added });
+      if Prim.rts_heap_size() >= heap + 64 * 1024 * 1024 { partitions += 1 };
+      added += 1;
+      n += 1
+    };
+    Prim.debugPrint(debug_show { ran = before; past = Prim.rts_heap_size() >= 2 * gib })
+  };
+
+  // Drops arrays of about three quarters of the heap without the table (which may still count the
+  // partition `build` took), so that this heap grows by 43% to 57%: past 35%, the share once memory
+  // is more than half full, but below 65%. Only the table makes memory more than half full, so no
+  // run starts.
+  public func churn() : async () {
+    let before = ran();
+    let without : Int = Prim.rts_heap_size() - partitions * 64 * 1024 * 1024;
+    ignore Prim.Array_init<Nat>(Prim.abs(without * 3 / 32), 0);
+    Prim.debugPrint(debug_show { ran = before })
   }
 }
 
@@ -81,4 +114,14 @@ actor {
 //CALL ingress add "DIDL\x00\x00"
 //CALL ingress add "DIDL\x00\x00"
 //CALL ingress drop "DIDL\x00\x00"
+//CALL ingress check "DIDL\x00\x00"
+//CALL ingress fill "DIDL\x00\x00"
+//CALL ingress fill "DIDL\x00\x00"
+//CALL ingress fill "DIDL\x00\x00"
+//CALL ingress fill "DIDL\x00\x00"
+//CALL ingress fill "DIDL\x00\x00"
+//CALL ingress fill "DIDL\x00\x00"
+//CALL ingress fill "DIDL\x00\x00"
+//CALL ingress fill "DIDL\x00\x00"
+//CALL ingress churn "DIDL\x00\x00"
 //CALL ingress check "DIDL\x00\x00"
