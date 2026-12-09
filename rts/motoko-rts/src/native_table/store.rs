@@ -4,12 +4,13 @@
 //! collector never scans, moves or frees them. A store partition holds 1,024 store pages of
 //! 64 KiB, and a page is made of 16 blocks of 4 KiB. A reference is a byte address: block i of
 //! page p is p + 4,096·i. A reference is never 0, since partition 0 holds the static space, and
-//! bits 62 and 63 are never set, since memory is at most 64 GiB.
+//! bits 62 and 63 are never set, since memory is at most 500 GiB.
 //!
-//! The first page of the first store partition is the state page; it holds the `State`. The
-//! persistent metadata keeps the state page's address, so the store stays in place across
-//! upgrades. Nothing is kept in Rust statics. The state starts with the counts the collector's
-//! schedule reads: the store partitions held, and the bytes of all the partitions ever taken.
+//! The first `STATE_PAGES` pages of the first store partition are the state pages; they hold the
+//! `State`. The persistent metadata keeps the first one's address, so the store stays in place
+//! across upgrades. Nothing is kept in Rust statics. The state starts with the counts the
+//! collector's schedule reads: the store partitions held, and the bytes of all the partitions ever
+//! taken.
 //!
 //! The state keeps a record of every store partition: its pages in use, its next page never
 //! handed out, and the top of its own stack of freed pages. New pages come from the current
@@ -48,6 +49,13 @@ const WORD: u64 = 8;
 /// Partitions of the largest memory.
 const MAX_PARTITIONS: usize = MAXIMUM_MEMORY_SIZE.0 as usize / PARTITION_SIZE;
 
+/// The state's layout follows from `MAX_PARTITIONS`, and nothing in it says which layout wrote it:
+/// a runtime that read another layout's state would find no table recorded and give the whole
+/// store back. So each layout has its own persistent word naming the store, and a change of
+/// `MAXIMUM_MEMORY_SIZE` needs a new word, as `native_store` replaced `former_native_store_64`
+/// when it went from 64 GiB to 500 GiB.
+const _: () = assert!(MAX_PARTITIONS == 8_000);
+
 /// Pages of a partition.
 const PAGES: u16 = (PARTITION_SIZE as u64 / PAGE) as u16;
 
@@ -57,10 +65,14 @@ const MAP_BLOCKS: u64 = PAGE * 8;
 /// Partitions one root-block map page covers.
 const MAP_PARTITIONS: usize = (MAP_BLOCKS * BLOCK) as usize / PARTITION_SIZE;
 
-/// The allocator's state, at the start of the state page.
+/// Pages at the start of the first store partition that hold the `State`: its record of each
+/// partition takes more than one page.
+pub const STATE_PAGES: u16 = 2;
+
+/// The allocator's state, at the start of the state pages.
 #[repr(C)]
 struct State {
-    /// The first field, which every runtime reads at the start of the state page.
+    /// The first field, which every runtime reads at the start of the first state page.
     counts: StoreCounts,
     /// Bit i is set when partition i is a store partition. Right after `counts`, so the bits stay
     /// at a fixed place.
@@ -79,7 +91,7 @@ struct State {
     checks: u64,
 }
 
-const _: () = assert!(core::mem::size_of::<State>() as u64 <= PAGE);
+const _: () = assert!(core::mem::size_of::<State>() as u64 <= STATE_PAGES as u64 * PAGE);
 const _: () = assert!(core::mem::offset_of!(State, counts) == 0);
 const _: () =
     assert!(core::mem::offset_of!(State, partitions) == core::mem::size_of::<StoreCounts>());
@@ -90,7 +102,7 @@ struct Record {
     /// The top of the partition's free-page stack: the address of the top block's last filled
     /// slot, or of the block itself when it holds no reference; 0 when the stack is empty.
     top: u64,
-    /// The partition's pages in use: handed out and not freed, the state page included.
+    /// The partition's pages in use: handed out and not freed, the state pages included.
     used: u16,
     /// The index of the partition's next page never handed out, up to `PAGES`.
     next: u16,
@@ -138,7 +150,7 @@ impl State {
 /// The crate's `PageHost` over store pages.
 pub struct StoreHost<'a, M: Memory> {
     mem: &'a mut M,
-    /// The state page's address, 0 before the first page is handed out: the persistent
+    /// The first state page's address, 0 before the first page is handed out: the persistent
     /// metadata's word in the runtime.
     store: &'a mut usize,
 }
@@ -152,15 +164,18 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         *self.store as *mut State
     }
 
-    /// The address and length of a region of a store page other than the state page, or
-    /// `BadRef`.
+    /// The address and length of a region of a store page other than a state page, or `BadRef`.
     fn check(&self, region: Region) -> Result<(usize, usize), Fault> {
         let (address, size) = match region {
             Region::Block(block) => (block, BLOCK),
             Region::Page(page) => (page, PAGE),
         };
         let page = address - address % PAGE;
-        if *self.store == 0 || address % size != 0 || page == *self.store as u64 {
+        let state = *self.store as u64;
+        if state == 0
+            || address % size != 0
+            || (state..state + STATE_PAGES as u64 * PAGE).contains(&page)
+        {
             return Err(Fault::BadRef);
         }
         let partition = (address / PARTITION_SIZE as u64) as usize;
@@ -199,8 +214,8 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         get_partitioned_heap().free_store_partition(index * PARTITION_SIZE);
     }
 
-    /// Creates the store when none exists: the first store partition, whose first page becomes
-    /// the state page.
+    /// Creates the store when none exists: the first store partition, whose first pages become
+    /// the state pages.
     unsafe fn init(&mut self) {
         if *self.store != 0 {
             return;
@@ -211,9 +226,9 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         // Partition 0 is never a store partition: its record reads full (see `current`).
         (*state).records[0].used = PAGES;
         let index = (*state).add_store_partition(start);
-        // The state page, page 0, is in use while the store exists.
-        (*state).records[index].used = 1;
-        (*state).records[index].next = 1;
+        // The state pages are in use while the store exists.
+        (*state).records[index].used = STATE_PAGES;
+        (*state).records[index].next = STATE_PAGES;
         (*state).current = index as u64;
         *self.store = start;
     }

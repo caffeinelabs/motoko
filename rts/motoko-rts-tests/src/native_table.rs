@@ -8,7 +8,7 @@ use motoko_rts::gc::incremental::partitioned_heap::PARTITION_SIZE;
 use motoko_rts::gc::incremental::{
     IncrementalGC, StoreCounts, get_partitioned_heap, set_incremental_gc_state,
 };
-use motoko_rts::native_table::store::StoreHost;
+use motoko_rts::native_table::store::{STATE_PAGES, StoreHost};
 use motoko_rts::types::Bytes;
 use native_table::consts::{BLOCK, PAGE};
 use native_table::{Fault, PageHost, Region};
@@ -29,7 +29,7 @@ const PAGES: usize = PARTITION_SIZE / PAGE as usize;
 
 struct Store {
     mem: TestMemory,
-    /// The persistent word that names the state page.
+    /// The persistent word that names the first state page.
     store: usize,
     live: Vec<u64>,
     handed_out: BTreeSet<u64>,
@@ -49,7 +49,7 @@ impl Store {
             let at = (block * BLOCK) as usize;
             bytes[at..at + 8].copy_from_slice(&(page + block * BLOCK).to_le_bytes());
         }
-        assert_ne!(page, self.store as u64);
+        assert!(page >= self.store as u64 + STATE_PAGES as u64 * PAGE || page < self.store as u64);
         assert!(
             self.handed_out.insert(page),
             "page {page:#x} handed out twice"
@@ -101,9 +101,10 @@ impl Store {
         std::slice::from_raw_parts(self.store as *const u8, 2 * PARTITION_SIZE)
     }
 
-    /// Whether the store holds the partition with index `partition`.
+    /// Whether the store holds the partition with index `partition`: its last page, never a state
+    /// page, passes the reference check.
     fn holds(&mut self, partition: usize) -> bool {
-        let page = (partition * PARTITION_SIZE) as u64 + PAGE;
+        let page = ((partition + 1) * PARTITION_SIZE) as u64 - PAGE;
         self.host().get(Region::Page(page)).is_ok()
     }
 
@@ -244,8 +245,12 @@ fn test_free_blocks(store: &mut Store) {
             if !held[k] {
                 continue;
             }
-            // The first partition's state page is left out.
-            let skip = if k == 0 { (PAGE / BLOCK) as usize } else { 0 };
+            // The first partition's state pages are left out.
+            let skip = if k == 0 {
+                (STATE_PAGES as u64 * PAGE / BLOCK) as usize
+            } else {
+                0
+            };
             let blocks = k * PARTITION_SIZE / block + skip..(k + 1) * PARTITION_SIZE / block;
             let changed = blocks
                 .filter(|b| before[b * block..(b + 1) * block] != after[b * block..(b + 1) * block])
@@ -267,7 +272,7 @@ fn test_free_blocks(store: &mut Store) {
 /// New pages come from the current partition, which a free switches to a partition with more pages
 /// in use; when the current one is full, from the partition with the most pages in use that still
 /// has a free page; and only then from a partition the heap hands out. A partition left with no
-/// page in use goes back to the heap at once; the first one, which holds the state page, stays.
+/// page in use goes back to the heap at once; the first one, which holds the state pages, stays.
 fn test_partitions(store: &mut Store) {
     println!("  Testing store partitions ...");
     let heap = unsafe { get_partitioned_heap() };
@@ -275,15 +280,16 @@ fn test_partitions(store: &mut Store) {
         let a = partition_of(store.store as u64);
         (a, a + 1, a + 2)
     };
-    // The first partition holds the state page and nothing else.
+    // The first partition holds the state pages and nothing else.
     let (held, taken) = store.counts();
     assert_eq!(held, 1);
-    for _ in 0..2 * PAGES - 1 + 10 {
+    let state = STATE_PAGES as usize;
+    for _ in 0..2 * PAGES - state + 10 {
         store.alloc();
     }
     assert_eq!(
         (store.live_in(a), store.live_in(b), store.live_in(c)),
-        (PAGES - 1, PAGES, 10)
+        (PAGES - state, PAGES, 10)
     );
     assert_eq!(store.counts(), (3, taken + 2));
 
@@ -323,7 +329,7 @@ fn test_partitions(store: &mut Store) {
     );
     assert_eq!(store.counts(), (2, taken + 3));
 
-    // The first partition stays while its state page is in use.
+    // The first partition stays while its state pages are in use.
     while !store.live.is_empty() {
         store.free(0);
     }
@@ -332,7 +338,7 @@ fn test_partitions(store: &mut Store) {
     assert_eq!(store.counts(), (1, taken + 3));
 }
 
-/// References outside store pages, into the state page, misaligned or overlapping get BadRef.
+/// References outside store pages, into the state pages, misaligned or overlapping get BadRef.
 fn test_gate(store: &mut Store) {
     println!("  Testing the reference gate ...");
     let page = store.alloc();
@@ -348,10 +354,12 @@ fn test_gate(store: &mut Store) {
         Region::Page(state + partition),
         Region::Page(1 << 62),
         Region::Block(u64::MAX - BLOCK + 1),
-        // The state page.
+        // The state pages.
         Region::Page(state),
         Region::Block(state),
         Region::Block(state + BLOCK),
+        Region::Page(state + PAGE),
+        Region::Block(state + STATE_PAGES as u64 * PAGE - BLOCK),
         // Misaligned.
         Region::Page(page + BLOCK),
         Region::Block(page + 8),

@@ -1,12 +1,12 @@
 //! The table primitives compiled code calls.
 //!
-//! A table is named by its id: the address of its root block, the reference `Table::create`
-//! returns, in the low 36 bits, and above them the count of tables made before it, from a start
-//! taken from the time (`first_count`).
+//! A table is named by its id: the number of its root block, the reference `Table::create`
+//! returns over the 4 KiB of a block, in the low 36 bits, and above them the count of tables made
+//! before it, from a start taken from the time (`first_count`).
 //! The store records every root block it creates a table at. Bytes 3,968 to 4,031 of a root block
 //! are the host's, and the crate never touches them: the first word holds the codec hash of the
 //! table's layout, the third the table's id, the fourth links the store's list of its tables, and
-//! the fifth marks the table held by an actor field. Every primitive checks that the id's address
+//! the fifth marks the table held by an actor field. Every primitive checks that the id's block
 //! is a root block the store recorded, that the block holds the id itself and that the codec hash
 //! matches before it opens the table. An id of any other block traps, also one whose bytes a
 //! program wrote, for example through a long Text in a row, and so does an id kept from an earlier
@@ -25,6 +25,7 @@
 use core::cmp::Ordering;
 
 use ::native_table::area;
+use ::native_table::consts::BLOCK;
 use ::native_table::index::secondary::Start;
 use ::native_table::mem::{put, put_u64, rd_u64};
 use ::native_table::schema::{IndexDecl, SchemaView};
@@ -72,13 +73,18 @@ const NEXT: u64 = root::HOST_WORDS + 24;
 /// The host word that holds the count of the last check that found an actor field holding the
 /// table (`free_unheld_tables`), 0 before the first.
 const HELD: u64 = root::HOST_WORDS + 32;
-/// The bits of an id that hold its root block's address. The bits above them, up to bit 59, hold
+/// The bits of an id that hold its root block's number. The bits above them, up to bit 59, hold
 /// the count of tables made before it, from its start, so an id is a Nat64 the compiler keeps
 /// unboxed.
 const ADDRESS: u64 = (1 << 36) - 1;
 /// The count at which a canister makes no more tables: the 24 bits of an id's count.
 const MAX_TABLES: u64 = 1 << 24;
-const _: () = assert!(crate::memory::MAXIMUM_MEMORY_SIZE.0 <= ADDRESS + 1);
+const _: () = assert!(crate::memory::MAXIMUM_MEMORY_SIZE.0 / BLOCK <= ADDRESS + 1);
+
+/// The address of the root block whose number is in `id`'s low bits.
+fn root_address(id: u64) -> u64 {
+    (id & ADDRESS) * BLOCK
+}
 /// The most rows one scan or walk call hands back.
 const BATCH_LIMIT: u64 = 64;
 /// The bytes of the buffers a walk's keys start in: three keys of up to 256 bytes.
@@ -202,12 +208,12 @@ unsafe fn labels_of(codec: Value) -> Value {
     codec.as_array().get(1)
 }
 
-/// The root block of the table `id` names: a root block the store recorded at the address in
+/// The root block of the table `id` names: a root block the store recorded, whose number is in
 /// `id`'s low bits, which holds `id` itself. `None` for any other id; the block is read only when
 /// the store recorded it.
 #[inline(always)]
 fn root_of<'h, M: Memory>(host: &'h StoreHost<'_, M>, id: u64) -> Option<&'h [u8]> {
-    host.root(id & ADDRESS)
+    host.root(root_address(id))
         .filter(|block| rd_u64(block, ID) == Ok(id))
 }
 
@@ -238,15 +244,15 @@ unsafe fn changed<M: Memory>(host: &StoreHost<'_, M>, block: &[u8], hash: u64) -
     Map::of(page).unwrap_or_else(|| rts_trap_with(Fault::BadRef.text()))
 }
 
-/// The table `id` names, checked by `root_block`, or the table on the store's list at root block
-/// `id`. Out of line and the only call of `Table::open`, so the table is built in its caller's
+/// The table `id` names, checked by `root_block`, or the table on the store's list whose root
+/// block's number is `id`. Out of line and the only call of `Table::open`, so the table is built in its caller's
 /// place, not copied there.
 #[inline(never)]
 unsafe fn table_at<'h, 'a, M: Memory>(
     host: &'h mut StoreHost<'a, M>,
     id: u64,
 ) -> Table<'h, StoreHost<'a, M>> {
-    or_trap(Table::open(host, id & ADDRESS))
+    or_trap(Table::open(host, root_address(id)))
 }
 
 /// The table `id` names, of `layout`, for a call that looks up no field.
@@ -329,7 +335,7 @@ pub unsafe fn nt_create<M: Memory>(
         if nulls.get_raw() == TRUE_VALUE {
             or_trap(table.without_null_rows());
         }
-        let id = root | *made << 36;
+        let id = root / BLOCK | *made << 36;
         *made += 1;
         let next = core::mem::replace(host.tables(), root);
         let block = or_trap(host.get_mut(Region::Block(root)));
@@ -360,7 +366,7 @@ pub unsafe fn nt_size<M: Memory>(mem: &mut M, id: u64, codec: Value) -> u64 {
     let layout = header_of(codec);
     let host = StoreHost::new(mem, native_store_location());
     root_block(&host, id, &layout);
-    let root = id & ADDRESS;
+    let root = root_address(id);
     or_trap(root::check(&host, root));
     let tail = or_trap(root::u64_at(&host, root, root::TAIL));
     or_trap(buffer::u64_of(&host, tail, buffer::H_LIVE))
@@ -1606,7 +1612,7 @@ pub unsafe fn free_unheld_tables<M: Memory>(mem: &mut M, ids: Value) {
     let word = |root: u64, offset: u64| (root + offset) as *mut u64;
     let mut held = false;
     for i in 0..ids.len() {
-        let root = nat64_bits(ids.get(i)) & ADDRESS;
+        let root = root_address(nat64_bits(ids.get(i)));
         if host.root(root).is_some() {
             *word(root, HELD) = check;
             held = true;
@@ -1630,7 +1636,7 @@ pub unsafe fn free_unheld_tables<M: Memory>(mem: &mut M, ids: Value) {
             }
             let map = *word(at, MAP_PAGE);
             host.remove_root(at);
-            or_trap(table_at(&mut host, at).free());
+            or_trap(table_at(&mut host, at / BLOCK).free());
             if map != 0 {
                 or_trap(host.page_free(map));
             }
@@ -1674,7 +1680,7 @@ pub unsafe fn nt_evolve<M: Memory>(mem: &mut M, id: u64, codec: Value, next: Val
     let map = core::slice::from_raw_parts_mut(scratch::<u8, M>(&mut *mem, size), size);
     Map::write(columns, m, map);
     let h = table.host_mut();
-    let root = id & ADDRESS;
+    let root = root_address(id);
     let page = or_trap(area::image_page_alloc(h, root));
     or_trap(put(or_trap(h.get_mut(Region::Page(page))), 0, map));
     let block = or_trap(h.get_mut(Region::Block(root)));

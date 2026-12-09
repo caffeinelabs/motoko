@@ -76,17 +76,22 @@ struct PersistentMetadata {
     /// layout. This runtime leaves it as it is: such a store is ignored, never misread, and its
     /// partitions stay taken.
     former_native_store: usize,
-    /// Address of the native-table store's state page, 0 while no store exists. Every runtime
-    /// has this field, also one without native tables, so a canister keeps its tables when it
-    /// switches runtimes across upgrades. The version is unchanged: an upgrade from a runtime
-    /// without the field reads 0, since the metadata reserve is zero there.
-    native_store: usize,
+    /// The word in which earlier runtimes kept the address of a store whose memory ended at
+    /// 64 GiB. This runtime leaves it as it is, as `former_native_store`.
+    former_native_store_64: usize,
     /// The count of native tables the canister has made, from a start `nt_create` takes from the
     /// time while the count is 0. Each table's id holds the count before it, so no table's id
     /// equals an earlier table's, also once the store is gone and built again, and after an
-    /// upgrade by graph copy, which carries the count. It is the last field: an upgrade from a
-    /// runtime without it reads 0, as above.
+    /// upgrade by graph copy, which carries the count. An upgrade from a runtime without it reads
+    /// 0, as below.
     native_tables_made: u64,
+    /// Address of the first state page of the native-table store whose memory ends at 500 GiB, 0
+    /// while no store exists; a store of another size has another layout and needs another word.
+    /// Every runtime has this field, also one without native tables, so a canister keeps its
+    /// tables when it switches runtimes across upgrades. The version is unchanged: an upgrade
+    /// from a runtime without the field reads 0, since the metadata reserve is zero there. It is
+    /// the last field.
+    native_store: usize,
 }
 
 /// Location of the persistent metadata. Prereserved and fixed forever.
@@ -140,8 +145,9 @@ impl PersistentMetadata {
         // Initialize the migration functions list as the null pointer.
         (*self).migration_functions = NULL_POINTER;
         (*self).former_native_store = 0;
-        (*self).native_store = 0;
+        (*self).former_native_store_64 = 0;
         (*self).native_tables_made = 0;
+        (*self).native_store = 0;
     }
 }
 
@@ -430,7 +436,7 @@ pub(crate) unsafe fn set_migration_functions_ptr<M: Memory>(
     );
 }
 
-/// The persistent word that holds the native-table store's state page.
+/// The persistent word that holds the native-table store's first state page.
 pub unsafe fn native_store_location() -> &'static mut usize {
     let metadata = PersistentMetadata::get();
     &mut (*metadata).native_store
