@@ -5,7 +5,7 @@
 
     # Selecting the ocaml version
     # Also update ocaml-version in src/*/.ocamlformat!
-    (self: super: { ocamlPackages = self.ocaml-ng.ocamlPackages_5_4; })
+    (self: super: { ocamlPackages = self.ocaml-ng.ocamlPackages_5_5; })
 
     (self: super: rec {
       # Additional ocaml packages

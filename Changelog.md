@@ -4,12 +4,84 @@
 
 * motoko (`moc`)
 
+  * bugfix: storing a `?null` into a mutable location of type `?Null` (a
+    `var`, a `[var ?Null]` element or a `var` field) skipped the garbage
+    collector's write barrier, although `?null` is a heap object. A store
+    while an incremental GC was running could leave a dangling pointer
+    (#6562).
+
+  * bugfix: An upgrade that keeps main memory while an incremental GC is
+    marking no longer lets the GC free the array that holds the canister's
+    `transient` variables and shared constants. Later messages could trap or
+    read freed memory (#6581).
+
+  * Candid decoding of variants with many cases is faster (#6513).
+
+## 2.2.8 (2026-12-07)
+
+* motoko (`moc`)
+
+  * perf: right shifts of constants are evaluated at compile time, so
+    `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
+
+  * bugfix: Canisters that forward calls to themselves can no longer be used to
+    run an `async` body a second time, to make the runtime read past a
+    continuation, or to start incremental stabilization;
+    `__motoko_stabilize_before_upgrade` now requires a controller. A call
+    from user code (e.g. through a function reference or `call_raw`) to an
+    internal method of the same canister such as `__motoko_async_helper` now
+    fails with `#call_error` instead of being sent (#6531).
+
+  * bugfix: the Linux release binaries no longer abort at start-up with
+    `Fatal error: Failed to allocate signal stack for domain 0` on CPUs with a
+    large extended state (e.g. Intel AMX, as on some GitHub runners). Affected
+    2.2.6 and 2.2.7. Fixed by building with OCaml 5.5.2 (#6572).
+
+## 2.2.7 (2026-11-30)
+
+* motoko (`moc`)
+
+  * Breaking change (minor): a parenthetical (`cycles`, `timeout`) on a call
+    that does not send a message (e.g. a local function merely returning a
+    future) is now reported as misplaced (M0210), like other misplaced
+    parentheticals. Previously its `timeout` could carry over to a later
+    message and make an unrelated call best-effort. Such code is now
+    rejected; `-W=M0210` downgrades it to a warning. An unused `timeout` is
+    also discarded at the end of each message (#6536).
+
+  * bugfix: a `let` with `or`-pattern that binds variables, in a block containing
+    an `await`, no longer crashes `moc` (#6550).
+
+  * bugfix: the runtime now refuses to allocate a `Blob` of more than 2^48
+    bytes. Before, a length within 31 bytes of 2^64 made the size computation
+    wrap, so that a much too small object was allocated. All known ways to
+    request such a length (e.g. `Region.loadBlob`) trapped right afterwards
+    (#6528).
+
+  * bugfix: growing stable regions now fails cleanly once all regions
+    together use the maximum of 32768 blocks (256 GiB), instead of
+    overwriting region metadata. This could only happen with
+    `--max-stable-pages` raised above 2^22 (#6515).
+
+## 2.2.6 (2026-11-27)
+
+* motoko (`moc`)
+
   * bugfix: a `let` or-pattern whose alternatives bind the same variable at
     different types (e.g. `Nat64` and `?Text`, or `Null` and `?Text`) could
     trap or skip the garbage collector's write barrier when the right
     alternative matched (#6535).
 
-  * Candid decoding of variants with many cases is faster (#6513).
+  * bugfix: `performanceCounter(1)` now reads counter 1, the instructions of
+    the whole call context. The counter type was dropped on the way to the
+    system API, so every counter type read counter 0. This affected the
+    64-bit (enhanced orthogonal persistence) backend since 0.13.0. An
+    unsupported counter type, such as 2, now traps instead of reading
+    counter 0 (#6545).
+
+  * bugfix: a `timeout` on a raw call (`call_raw`, core's `IC.call`) now
+    reaches the callee, so the call is best-effort as with a typed call.
+    It used to apply only to the self-call into `call_raw` (#6552).
 
 ## 2.2.5 (2026-11-24)
 

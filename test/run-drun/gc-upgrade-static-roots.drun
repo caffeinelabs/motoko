@@ -1,0 +1,8 @@
+# An upgrade in the middle of a collection must keep the array of static variables alive.
+install $ID gc-upgrade-static-roots/v1.mo ""
+ingress $ID setup "DIDL\x00\x00"
+upgrade $ID gc-upgrade-static-roots/v2.mo ""
+ingress $ID grow "DIDL\x00\x00"
+ingress $ID tick "DIDL\x00\x00"
+ingress $ID tick "DIDL\x00\x00"
+ingress $ID check "DIDL\x00\x00"

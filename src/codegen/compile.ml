@@ -975,30 +975,6 @@ let narrow_to_32 env get_value =
   get_value ^^
   G.i (Convert (Wasm_exts.Values.I32 I32Op.WrapI64))
 
-module MultiVal = struct
-  (* Multi-value codegen is always on, so these are transparent wrappers:
-     [ty] is the identity and [store]/[load] are no-ops (values stay on the
-     Wasm stack). [if_]/[block_] remain drop-in replacements for E.if_/E.block_. *)
-  let ty tys = tys
-
-  let store _env _tys = G.nop
-
-  let load _env _tys = G.nop
-
-  (* A drop-in replacement for E.if_ *)
-  let if_ env bt thn els =
-    E.if_ env (ty bt) (thn ^^ store env bt) (els ^^ store env bt) ^^
-    load env bt
-
-  (* A block that can be exited from *)
-  let block_ env bt body =
-    E.block_ env (ty bt) (G.with_current_depth (fun depth ->
-      body (store env bt ^^ G.branch_to_ depth)
-    )) ^^
-    load env bt
-
-end (* MultiVal *)
-
 module Func = struct
   (* This module contains basic bookkeeping functionality to define functions,
      in particular creating the environment, and finally adding it to the environment.
@@ -1008,9 +984,9 @@ module Func = struct
   let of_body env params retty mk_body =
     let env1 = E.mk_fun_env env (Int32.of_int (List.length params)) (List.length retty) in
     List.iteri (fun i (n,_t) -> E.add_local_name env1 (Int32.of_int i) n) params;
-    let ty = FuncType (List.map snd params, MultiVal.ty retty) in
+    let ty = FuncType (List.map snd params, retty) in
     let body = G.to_instr_list (
-      mk_body env1 ^^ MultiVal.store env1 retty
+      mk_body env1
     ) in
     (nr { ftype = nr (E.func_type env ty);
           locals = E.get_locals env1;
@@ -1029,7 +1005,6 @@ module Func = struct
      is inlined.
      NB: inlined code must not be recursive nor `return`.
   *)
-  (* Also add a hack to support multiple return values *)
   let share_code sharing env name params retty mk_body =
     if sharing = Always || !Flags.share_code
     then
@@ -1039,8 +1014,7 @@ module Func = struct
           params
       in
       define_built_in env name params retty (fun env -> mk_body env getters);
-      G.i (Call (nr (E.built_in env name))) ^^
-      MultiVal.load env retty
+      G.i (Call (nr (E.built_in env name)))
     else begin
       assert (sharing = Never);
       let locals =
@@ -1051,8 +1025,7 @@ module Func = struct
       let set_locals = List.fold_right (fun (set, get, _) is-> is ^^ set) locals G.nop in
       let getters = List.map (fun (set, get, _) -> get) locals in
       set_locals ^^
-      mk_body env getters ^^ MultiVal.store env retty ^^
-      MultiVal.load env retty
+      mk_body env getters
    end
 
   (* Shorthands for various arities *)
@@ -2437,14 +2410,13 @@ module Closure = struct
        An extra first argument for the closure! *)
     let ty = E.func_type env (FuncType (
       I64Type :: Lib.List.make n_args I64Type,
-      MultiVal.ty (Lib.List.make n_res I64Type))) in
+      Lib.List.make n_res I64Type)) in
     (* get the table index *)
     Tagged.load_forwarding_pointer env ^^
     Tagged.load_field env funptr_field ^^
     (* All done: Call! *)
     let table_index = 0l in
-    G.i (CallIndirect (nr table_index, nr ty)) ^^
-    MultiVal.load env (Lib.List.make n_res I64Type)
+    G.i (CallIndirect (nr table_index, nr ty))
 
   let constant env get_fi =
     let fi = Wasm.I64_convert.extend_i32_u (E.add_fun_ptr env (get_fi ())) in
@@ -5593,6 +5565,10 @@ module IC = struct
       system_call env "msg_caller_copy" ^^
       get_str_caller ^^ get_len_caller ^^ is_controller env)
 
+  let assert_caller_controller env =
+    is_controller_call env ^^
+    E.else_trap_with env "not a call from controller"
+
   let assert_caller_self_or_controller env =
     is_self_call env ^^
     is_controller_call env ^^
@@ -5699,7 +5675,7 @@ module Cycles = struct
        end)
 
   (* takes a bignum from the stack, traps if ≥2^128, and leaves two 64bit words on the stack *)
-  (* only used twice, so ok to not use share_code1; that would require I64Type support in MultiVal *)
+  (* only used twice, so ok to not use share_code1 *)
   let to_two_word64 env =
     let (set_val, get_val) = new_local env "cycles" in
     set_val ^^
@@ -6042,12 +6018,19 @@ module StableMem = struct
           get_mem_size env ^^
           set_size ^^
 
-          (* check within --max-stable-pages *)
+          (* check within --max-stable-pages, without wrapping:
+             size > max || pages > max - size
+             (size > max after an upgrade that lowered the limit) *)
+          let max = Int64.of_int !Flags.max_stable_pages in
           get_size ^^
-          get_pages ^^
-          G.i (Binary (Wasm_exts.Values.I64 I64Op.Add)) ^^
-          compile_unboxed_const (Int64.of_int (!Flags.max_stable_pages)) ^^
+          compile_unboxed_const max ^^
           compile_comparison I64Op.GtU ^^
+          get_pages ^^
+          compile_unboxed_const max ^^
+          get_size ^^
+          G.i (Binary (Wasm_exts.Values.I64 I64Op.Sub)) ^^
+          compile_comparison I64Op.GtU ^^
+          G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
           E.if1 I64Type
             begin
              compile_unboxed_const (-1L) ^^
@@ -6382,6 +6365,17 @@ module RTS_Exports = struct
       edesc = nr (FuncExport (nr moc_stable_mem_grow_fi))
     });
 
+    let moc_region_max_blocks_fi =
+      E.add_fun env "moc_region_max_blocks" (
+        Func.of_body env [] [I64Type]
+          (fun env -> compile_unboxed_const (Int64.of_int !Flags.max_region_blocks))
+        )
+    in
+    E.add_export env (nr {
+      name = Lib.Utf8.decode "moc_region_max_blocks";
+      edesc = nr (FuncExport (nr moc_region_max_blocks_fi))
+    });
+
     let moc_stable_mem_get_size_fi =
       E.add_fun env "moc_stable_mem_get_size" (
         Func.of_body env [] [I64Type]
@@ -6476,9 +6470,8 @@ module StackRep = struct
     | Func (Shared _, _, _, _, _) -> Vanilla
     | p -> todo "StackRep.of_type" (Arrange_ir.typ p) Vanilla
 
-  (* The env looks unused, but will be needed once we can use multi-value, to register
-     the complex types in the environment.
-     For now, multi-value block returns are handled via MultiVal. *)
+  (* The env looks unused, but will be needed to register the complex types
+     in the environment. *)
   let to_block_type env = function
     | Vanilla -> [I64Type]
     | UnboxedWord64 _ -> [I64Type]
@@ -6755,11 +6748,13 @@ let rec can_be_pointer typ nested_optional =
   Type.(match normalize typ with
   | Mut t -> (can_be_pointer t nested_optional)
   | Opt t -> (if nested_optional then true else (can_be_pointer t true))
-  | Prim (Null| Bool | Char | Nat8 | Nat16 | Int8 | Int16) | Non | Tup [] -> false
+  (* under an option, `null` stands for `?null`, a heap-allocated `Some` box *)
+  | Prim Null -> nested_optional
+  | Prim (Bool | Char | Nat8 | Nat16 | Int8 | Int16) | Non | Tup [] -> false
   | _ -> true)
 
 let potential_pointer typ : bool =
-  (* must not eliminate nested optional types as they refer to a heap object for ??null, ???null etc. *)
+  (* must not eliminate optional types that can hold a heap object for ?null, ??null etc. *)
   can_be_pointer typ false
 
 module Var = struct
@@ -10071,6 +10066,57 @@ module FuncDec = struct
 
     | _ -> assert false
 
+  (* Internal methods that change state and trust this canister (or a
+     controller, which it may be) as caller. Only generated code may call them;
+     a user call (e.g. through a caller-supplied function reference) could
+     start a pending future or a stabilization. *)
+  let internal_self_methods = [
+    IC.async_method_name;
+    "__motoko_stabilize_before_upgrade"; "__motoko_destabilize_after_upgrade";
+    "@motoko_async_stabilization"; "@motoko_async_destabilization" ]
+
+  (* Fails a user call to an internal method of this canister like a call
+     that could not be performed (`#call_error`, code 3) *)
+  let refuse_internal_self_call env get_meth_pair reset_cycles send =
+    if E.mode env <> Flags.ICMode then send else
+    let (set_first, get_first) = new_local env "first_byte" in
+    let first_bytes = List.sort_uniq compare
+      (List.map (fun name -> Char.code name.[0]) internal_self_methods) in
+    (* cheap pre-check on the first byte of the method name *)
+    get_meth_pair ^^ Arr.load_field env 1L ^^ Blob.len env ^^
+    compile_unboxed_const 0L ^^ compile_comparison I64Op.Ne ^^
+    E.if1 I64Type
+      (get_meth_pair ^^ Arr.load_field env 1L ^^ Blob.payload_ptr_unskewed env ^^
+       G.i (Load {ty = I64Type; align = 0; offset = 0L; sz = Some Wasm_exts.Types.(Pack8, ZX)}) ^^
+       set_first ^^
+       List.fold_left (fun acc c ->
+         acc ^^ get_first ^^ compile_eq_const (Int64.of_int c) ^^
+         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)))
+         (Bool.lit false) first_bytes)
+      (Bool.lit false) ^^
+    E.if1 I64Type
+      (List.fold_left (fun is_internal name ->
+         is_internal ^^
+         E.if1 I64Type (Bool.lit true)
+           (get_meth_pair ^^ Arr.load_field env 1L ^^
+            Blob.lit env Tagged.T name ^^
+            Blob.compare env (Some Operator.EqOp)))
+         (Bool.lit false) internal_self_methods)
+      (Bool.lit false) ^^
+    E.if1 I64Type
+      (get_meth_pair ^^ Arr.load_field env 0L ^^
+       IC.get_self_reference env ^^
+       Blob.compare env (Some Operator.EqOp))
+      (Bool.lit false) ^^
+    E.if0
+      begin
+        reset_cycles ^^
+        compile_unboxed_const 3L ^^ IC.set_call_perform_status env ^^
+        Blob.lit env Tagged.T "could not perform call to an internal method" ^^
+        IC.set_call_perform_message env
+      end
+      send
+
   let equate_msgref env =
     let (set_meth_pair1, get_meth_pair1) = new_local env "meth_pair1" in
     let (set_meth_pair2, get_meth_pair2) = new_local env "meth_pair2" in
@@ -10251,6 +10297,10 @@ module IncrementalGraphStabilization = struct
     | Flags.ICMode ->
       Func.define_built_in env name [] [] (fun env ->
         IC.assert_caller_self_or_controller env ^^
+        (* Only continue a stabilization started by `__motoko_stabilize_before_upgrade`:
+           a canister that forwards calls can make this a self-call at any time. *)
+        GraphCopyStabilization.is_graph_stabilization_started env ^^
+        E.else_trap_with env "Stabilization has not been started" ^^
         (* All messages are blocked except this method and the upgrade. *)
         Lifecycle.trans env Lifecycle.InStabilization ^^
         (* Skip argument deserialization to avoid allocations. *)
@@ -10286,7 +10336,9 @@ module IncrementalGraphStabilization = struct
     begin match E.mode env with
     | Flags.ICMode ->
       Func.define_built_in env name [] [] (fun env ->
-        IC.assert_caller_self_or_controller env ^^
+        (* Not self: a canister that forwards calls would let anyone block it.
+           The stabilization increments are self-calls to `@motoko_async_stabilization`. *)
+        IC.assert_caller_controller env ^^
         (* All messages are blocked except this method and the upgrade. *)
         Lifecycle.trans env Lifecycle.InStabilization ^^
         start_graph_stabilization env actor_type ^^
@@ -10421,6 +10473,10 @@ module IncrementalGraphStabilization = struct
     | Flags.ICMode ->
       Func.define_built_in env name [] [] (fun env ->
         (* All messages are blocked except this method. *)
+        (* Unlike `__motoko_stabilize_before_upgrade`, self-calls stay accepted:
+           outside an upgrade the destabilized actor is already set, so the
+           increment this triggers does nothing, and user sends to this method
+           are refused by `FuncDec.refuse_internal_self_call`. *)
         IC.assert_caller_self_or_controller env ^^
         (* Skip argument deserialization to avoid allocations. *)
         call_async_destabilization env
@@ -11651,8 +11707,7 @@ and compile_prim_invocation (env : E.t) ae p es at =
          code1 ^^
          compile_unboxed_zero ^^ (* A dummy closure *)
          compile_exp_as env ae (StackRep.of_arity n_args) e2 ^^ (* the args *)
-         G.i (Call (nr (mk_fi()))) ^^
-         MultiVal.load env (Lib.List.make return_arity I64Type)
+         G.i (Call (nr (mk_fi())))
       | _, Type.Local ->
          let (set_clos, get_clos) = new_local env "clos" in
 
@@ -11678,7 +11733,8 @@ and compile_prim_invocation (env : E.t) ae p es at =
          set_meth_pair ^^
          compile_exp_vanilla env ae e2 ^^ set_arg ^^
 
-         FuncDec.ic_call_one_shot env ts get_meth_pair get_arg add_cycles
+         FuncDec.refuse_internal_self_call env get_meth_pair (Internals.reset_cycles env ae)
+           (FuncDec.ic_call_one_shot env ts get_meth_pair get_arg add_cycles)
     end
 
   (* Operators *)
@@ -11821,7 +11877,6 @@ and compile_prim_invocation (env : E.t) ae p es at =
   | RetPrim, [e] ->
     SR.Unreachable,
     compile_exp_as env ae (StackRep.of_arity (E.get_return_arity env)) e ^^
-    MultiVal.store env (Lib.List.make (E.get_return_arity env) I64Type) ^^
     G.i Return
 
   (* Numeric conversions *)
@@ -12734,6 +12789,9 @@ and compile_prim_invocation (env : E.t) ae p es at =
   | OtherPrim "performanceCounter", [e] ->
     (SR.UnboxedWord64 Type.Nat64),
     compile_exp_as env ae (SR.UnboxedWord64 Type.Nat32) e ^^
+    (* the counter type sits in the high bits of the word; move it down,
+       as `performance_counter` takes the low 32 bits *)
+    TaggedSmallWord.lsb_adjust Type.Nat32 ^^
     IC.performance_counter env
 
   | OtherPrim "trap", [e] ->
@@ -12906,7 +12964,8 @@ and compile_prim_invocation (env : E.t) ae p es at =
     compile_exp_vanilla env ae k ^^ set_k ^^
     compile_exp_vanilla env ae r ^^ set_r ^^
     compile_exp_vanilla env ae c ^^ set_c ^^
-    FuncDec.ic_call env ts1 ts2 get_meth_pair get_arg get_k get_r get_c add_cycles
+    FuncDec.refuse_internal_self_call env get_meth_pair (Internals.reset_cycles env ae)
+      (FuncDec.ic_call env ts1 ts2 get_meth_pair get_arg get_k get_r get_c add_cycles)
     end
 
   | ICCallRawPrim, [p;m;a;k;r;c] ->
@@ -12925,7 +12984,8 @@ and compile_prim_invocation (env : E.t) ae p es at =
     compile_exp_vanilla env ae k ^^ set_k ^^
     compile_exp_vanilla env ae r ^^ set_r ^^
     compile_exp_vanilla env ae c ^^ set_c ^^
-    FuncDec.ic_call_raw env get_meth_pair get_arg get_k get_r get_c add_cycles
+    FuncDec.refuse_internal_self_call env get_meth_pair (Internals.reset_cycles env ae)
+      (FuncDec.ic_call_raw env get_meth_pair get_arg get_k get_r get_c add_cycles)
     end
 
   | ICMethodNamePrim, [] ->
@@ -13090,7 +13150,7 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
     in
     sr,
     code_scrut ^^
-    MultiVal.if_ env
+    E.if_ env
       (StackRep.to_block_type env sr)
       (code1 ^^ StackRep.adjust env sr1 sr)
       (code2 ^^ StackRep.adjust env sr2 sr)
@@ -13133,12 +13193,13 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
 
     final_sr,
     (* Run rest in block to exit from *)
-    MultiVal.block_ env (StackRep.to_block_type env final_sr) (fun branch_code ->
+    E.block_ env (StackRep.to_block_type env final_sr) (G.with_current_depth (fun depth ->
+       let branch_code = G.branch_to_ depth in
        orsPatternFailure env (List.map (fun (sr, c) ->
           c ^^^ CannotFail (StackRep.adjust env sr final_sr ^^ branch_code)
        ) [sr, CannotFail code1 ^^^ pat_code ^^^ CannotFail rhs_code]) ^^
        G.i Unreachable (* We should always exit using the branch_code *)
-    )
+    ))
 
   | SwitchE (e, cs) ->
     let cs = simplify_cases e cs in
@@ -13180,12 +13241,13 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
     (* Run scrut *)
     scrut_code ^^
     (* Run rest in block to exit from *)
-    MultiVal.block_ env (StackRep.to_block_type env final_sr) (fun branch_code ->
+    E.block_ env (StackRep.to_block_type env final_sr) (G.with_current_depth (fun depth ->
+       let branch_code = G.branch_to_ depth in
        orsPatternFailure env (List.map (fun (sr, c) ->
           c ^^^ CannotFail (StackRep.adjust env sr final_sr ^^ branch_code)
        ) codes) ^^
        G.i Unreachable (* We should always exit using the branch_code *)
-    )
+    ))
   (* Async-wait lowering support features *)
   | DeclareE (name, typ, e) ->
     let ae1, i = VarEnv.add_local_with_heap_ind env ae name typ in

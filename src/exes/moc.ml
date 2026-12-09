@@ -1,8 +1,8 @@
+open Printf
 open Wasm_exts
 open Mo_config
 open Source
 
-open Printf
 
 let name = "moc"
 let banner = "Motoko compiler " ^ Source_id.banner
@@ -142,6 +142,13 @@ let argspec =
   "--force-gc",
   Arg.Unit (fun () -> Flags.force_gc := true),
   " disable GC scheduling, always do GC after an update message (for testing)";
+
+  "--max-region-blocks",
+  Arg.Int (fun n ->
+    if n < 1 || n > Flags.max_region_blocks_default then
+      raise (Arg.Bad (Printf.sprintf "--max-region-blocks must be between 1 and %d" Flags.max_region_blocks_default));
+    Flags.max_region_blocks := n),
+  Args._UNDOCUMENTED_ "<n>  cap the total number of 8MiB blocks shared by all stable regions (internal testing only)";
 
   "--max-stable-pages",
   Arg.Set_int Flags.max_stable_pages,
