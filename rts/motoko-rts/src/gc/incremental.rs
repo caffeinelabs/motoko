@@ -558,8 +558,12 @@ pub unsafe fn memory_reserve() -> usize {
         // 16 free partitions in 32-bit. 8 free partitions in 64-bit.
         const EVACUATION_RESERVE: usize = 512 * MB;
         // Reserve space for the mark bitmap, the evacuation space, and
-        // extra space for query and (stabilization) upgrade calls.
-        get_partitioned_heap().maximum_mark_bitmap_size()
+        // extra space for query and (stabilization) upgrade calls. The partitions of the
+        // native-table store never get a mark bitmap.
+        let (store_size, _) = StoreCounts::of(*crate::persistence::native_store_location());
+        let store_bitmaps =
+            store_size.as_usize() / partitioned_heap::PARTITION_SIZE * mark_bitmap::BITMAP_SIZE;
+        get_partitioned_heap().maximum_mark_bitmap_size() - store_bitmaps
             + EVACUATION_RESERVE
             + GENERAL_MEMORY_RESERVE
     }
