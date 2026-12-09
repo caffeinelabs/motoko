@@ -10,6 +10,11 @@
     while an incremental GC was running could leave a dangling pointer
     (#6562).
 
+  * bugfix: An upgrade that keeps main memory while an incremental GC is
+    marking no longer lets the GC free the array that holds the canister's
+    `transient` variables and shared constants. Later messages could trap or
+    read freed memory (#6581).
+
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)
