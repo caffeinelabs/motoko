@@ -75,7 +75,7 @@ unsafe fn static_variables_location() -> *mut Value {
 
 #[ic_mem_fn(ic_only)]
 pub unsafe fn initialize_static_variables<M: crate::memory::Memory>(mem: &mut M, amount: usize) {
-    use crate::barriers::write_with_barrier;
+    use crate::barriers::{allocation_barrier, write_with_barrier};
     use crate::memory::alloc_array;
     use crate::types::{NULL_POINTER, TAG_ARRAY_M};
     use core::ptr::addr_of_mut;
@@ -85,6 +85,9 @@ pub unsafe fn initialize_static_variables<M: crate::memory::Memory>(mem: &mut M,
     for index in 0..amount {
         array.initialize(index, NULL_POINTER, mem);
     }
+    // An upgrade can land in the middle of a collection, which then goes on:
+    // the new array must be marked like any other new allocation.
+    allocation_barrier(variables);
 
     let location = addr_of_mut!(STATIC_VARIABLES) as *mut Value;
     write_with_barrier(mem, location, variables);

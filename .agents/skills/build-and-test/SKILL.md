@@ -103,6 +103,50 @@ relevant to your change:
 test-runner -baf some-test         # targeted by name pattern
 ```
 
+### Pitfalls
+
+- **`-f` and `-j` take a value, so put a value-taking flag last in a group.**
+  `-baf fail/` works, but `-bfa fail/` reads `a` as the filter and `fail/` as a
+  path, and reports `No tests matched the filter "a"`. Write
+  `test-runner -ba -j 8 test/fail` or `test-runner -ba -j 8 -f fail/`.
+- **Rebuild after your last `src/` edit, then accept.** A build that started
+  before an edit, such as a background or watch build, records the old behavior
+  in the goldens you accept against it.
+- **Build the RTS.** `rts/mo-rts.wasm` and `rts/mo-rts-debug.wasm` are not
+  checked in. Run `make -C rts` in a fresh worktree and after pulling RTS
+  changes. Without them every compile step fails, and `-a` overwrites goldens
+  with the failure. To recover, build the RTS, re-run the same accepting
+  command, and check `git status --short test/` for leftovers.
+- **An unexpected new `.tc.ret.ok` in `test/run/ok/` or `test/run-drun/ok/`
+  means the test stopped at a type error**, so its run steps never ran. Check
+  for one after accepting.
+
+### Writing tests
+
+- Extend the test that already covers the feature instead of adding an
+  overlapping file: grep the goldens for the error code or message, and the
+  `.mo` files for the construct. A flag such as `-W`/`-A` needs no test of its
+  own if an existing test already passes it.
+- Append new cases at the end of the file, so the line numbers in the existing
+  goldens don't shift.
+- To run one test against the debug RTS, add `//MOC-FLAG --sanity-checks`:
+  `moc` links `mo-rts-debug.wasm` when sanity checks are on. RTS
+  `debug_assert!`s and IDL bounds checks then trap deterministically in every
+  CI job, instead of only in the `run-debug` and `drun-debug` jobs.
+
+### Unit tests and other suites
+
+- `make -C src unit-tests` defaults to `--profile=release`, which skips the
+  `ppx_expect` inline tests, such as the parser recovery tests in
+  `src/mo_frontend/test_recovery.ml`. Run them as CI does:
+  `make -C src unit-tests DUNE_OPTS=--display=short`, and accept with
+  `make -C src unit-tests-accept DUNE_OPTS=--display=short`.
+- `test/mo-idl` needs `make -C src didc` first. An accepting run without it
+  overwrites the `*.didc*.ok` goldens with the missing-binary error. To recover,
+  build `didc`, re-run, and check `git status --short test/`.
+- These CI checks don't need a `moc` build and run quickly:
+  `nix build --no-link -L .#check-error-codes .#check-grammar .#check-formatting`.
+
 ## JS Tests
 
 ```bash
@@ -118,9 +162,11 @@ Builds JS artifacts and runs matching tests in `test/` (e.g. `test/test-moc.js`)
 - `//SKIP ext`: skip a specific output extension
 - `//FILTER ext <cmd>`: pipe test output for phase `ext` through `<cmd>` before
   comparing (e.g. `//FILTER comp grep -e passed`)
-- `//CALL ingress <canister-id> <method> "DIDL\00\00"`: passed to `drun` as
-  additional calls. **For `run-drun/` tests, at least one `//CALL` line is
-  required** — without it the canister method is never invoked and the test
+- `//CALL ingress <method> "DIDL\x00\x00"`, `//CALL query <method> <payload>`,
+  `//CALL upgrade ""`: `test-runner` turns these into calls on the test's
+  canister (it fills in the canister ID) and runs them on PocketIC after
+  installing it. **Without a `//CALL` line, a `run-drun/` test only installs
+  the canister**: its methods are never invoked, and a test of a method
   silently passes with empty output.
 - `//OR-CALL`: like `//CALL` but removes the line when interpreting, allowing
   different behaviour between interpreter and `drun`
@@ -129,9 +175,9 @@ Builds JS artifacts and runs matching tests in `test/` (e.g. `test/test-moc.js`)
 
 ## Troubleshooting
 
-**`test-runner` exits with code 1 and no output**:
+**`test-runner should be run from the top-level repo directory`**:
 You are not in the repo root. `test-runner` checks for `test/` subdirectories
-relative to cwd and exits silently if they are missing. Run
+relative to cwd and runs nothing if they are missing. Run
 `cd "$(git rev-parse --show-toplevel)"` first.
 
 **`paste: illegal option` or `sed: first RE may not be empty`**:

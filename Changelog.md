@@ -1,6 +1,31 @@
 # Motoko compiler changelog
 
-## Next
+## 2.2.9 (2026-12-10)
+
+* motoko (`moc`)
+
+  * perf: Candid decoding of variants with many cases is faster (#6513).
+
+  * bugfix: storing a `?null` into a mutable location of type `?Null` (a
+    `var`, a `[var ?Null]` element or a `var` field) skipped the garbage
+    collector's write barrier, although `?null` is a heap object. A store
+    while an incremental GC was running could leave a dangling pointer
+    (#6562).
+
+  * bugfix: An upgrade that keeps main memory while an incremental GC is
+    marking no longer lets the GC free the array that holds the canister's
+    `transient` variables and shared constants. Later messages could trap or
+    read freed memory (#6581).
+
+  * bugfix: An enhanced-orthogonal-persistence upgrade that changes a `var`
+    field or `[var T]` element type from `Null` to an option type is now
+    rejected as memory-incompatible. Another alias that kept `Null` could
+    hold pointers that bypass the garbage collector's write barrier (#6583).
+
+  * bugfix: Object patterns on a type parameter bounded by an actor type
+    now work in compiled code (#6586).
+
+## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)
 
@@ -13,6 +38,19 @@
 
   * perf: right shifts of constants are evaluated at compile time, so
     `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
+
+  * bugfix: Canisters that forward calls to themselves can no longer be used to
+    run an `async` body a second time, to make the runtime read past a
+    continuation, or to start incremental stabilization;
+    `__motoko_stabilize_before_upgrade` now requires a controller. A call
+    from user code (e.g. through a function reference or `call_raw`) to an
+    internal method of the same canister such as `__motoko_async_helper` now
+    fails with `#call_error` instead of being sent (#6531).
+
+  * bugfix: the Linux release binaries no longer abort at start-up with
+    `Fatal error: Failed to allocate signal stack for domain 0` on CPUs with a
+    large extended state (e.g. Intel AMX, as on some GitHub runners). Affected
+    2.2.6 and 2.2.7. Fixed by building with OCaml 5.5.2 (#6572).
 
 ## 2.2.7 (2026-11-30)
 
