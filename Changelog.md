@@ -41,6 +41,158 @@
     `./` or a trailing slash, which before found no migration modules
     (#6492).
 
+  * bugfix: storing a `?null` into a mutable location of type `?Null` (a
+    `var`, a `[var ?Null]` element or a `var` field) skipped the garbage
+    collector's write barrier, although `?null` is a heap object. A store
+    while an incremental GC was running could leave a dangling pointer
+    (#6562).
+
+  * bugfix: An upgrade that keeps main memory while an incremental GC is
+    marking no longer lets the GC free the array that holds the canister's
+    `transient` variables and shared constants. Later messages could trap or
+    read freed memory (#6581).
+
+  * bugfix: An enhanced-orthogonal-persistence upgrade that changes a `var`
+    field or `[var T]` element type from `Null` to an option type is now
+    rejected as memory-incompatible. Another alias that kept `Null` could
+    hold pointers that bypass the garbage collector's write barrier (#6583).
+
+## 2.2.8 (2026-12-07)
+
+* motoko (`moc`)
+
+  * perf: right shifts of constants are evaluated at compile time, so
+    `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
+
+  * bugfix: Canisters that forward calls to themselves can no longer be used to
+    run an `async` body a second time, to make the runtime read past a
+    continuation, or to start incremental stabilization;
+    `__motoko_stabilize_before_upgrade` now requires a controller. A call
+    from user code (e.g. through a function reference or `call_raw`) to an
+    internal method of the same canister such as `__motoko_async_helper` now
+    fails with `#call_error` instead of being sent (#6531).
+
+  * bugfix: the Linux release binaries no longer abort at start-up with
+    `Fatal error: Failed to allocate signal stack for domain 0` on CPUs with a
+    large extended state (e.g. Intel AMX, as on some GitHub runners). Affected
+    2.2.6 and 2.2.7. Fixed by building with OCaml 5.5.2 (#6572).
+
+## 2.2.7 (2026-11-30)
+
+* motoko (`moc`)
+
+  * Breaking change (minor): a parenthetical (`cycles`, `timeout`) on a call
+    that does not send a message (e.g. a local function merely returning a
+    future) is now reported as misplaced (M0210), like other misplaced
+    parentheticals. Previously its `timeout` could carry over to a later
+    message and make an unrelated call best-effort. Such code is now
+    rejected; `-W=M0210` downgrades it to a warning. An unused `timeout` is
+    also discarded at the end of each message (#6536).
+
+  * bugfix: a `let` with `or`-pattern that binds variables, in a block containing
+    an `await`, no longer crashes `moc` (#6550).
+
+  * bugfix: the runtime now refuses to allocate a `Blob` of more than 2^48
+    bytes. Before, a length within 31 bytes of 2^64 made the size computation
+    wrap, so that a much too small object was allocated. All known ways to
+    request such a length (e.g. `Region.loadBlob`) trapped right afterwards
+    (#6528).
+
+  * bugfix: growing stable regions now fails cleanly once all regions
+    together use the maximum of 32768 blocks (256 GiB), instead of
+    overwriting region metadata. This could only happen with
+    `--max-stable-pages` raised above 2^22 (#6515).
+
+## 2.2.6 (2026-11-27)
+
+* motoko (`moc`)
+
+  * bugfix: a `let` or-pattern whose alternatives bind the same variable at
+    different types (e.g. `Nat64` and `?Text`, or `Null` and `?Text`) could
+    trap or skip the garbage collector's write barrier when the right
+    alternative matched (#6535).
+
+  * bugfix: `performanceCounter(1)` now reads counter 1, the instructions of
+    the whole call context. The counter type was dropped on the way to the
+    system API, so every counter type read counter 0. This affected the
+    64-bit (enhanced orthogonal persistence) backend since 0.13.0. An
+    unsupported counter type, such as 2, now traps instead of reading
+    counter 0 (#6545).
+
+  * bugfix: a `timeout` on a raw call (`call_raw`, core's `IC.call`) now
+    reaches the callee, so the call is best-effort as with a typed call.
+    It used to apply only to the self-call into `call_raw` (#6552).
+
+## 2.2.5 (2026-11-24)
+
+* motoko (`moc`)
+
+  * bugfix: iterating over a `Text` (e.g. with `chars()`) while a garbage
+    collection is in progress could leave the iterator with a dangling
+    reference. This needed an iteration suspended across an `await`, over a
+    text built from nested concatenations (#6527).
+
+  * Candid encoding of large `Nat` and `Int` values is faster and allocates
+    less (#6532).
+
+## 2.2.4 (2026-11-20)
+
+* motoko (`moc`)
+
+  * Diagnostics located in a Candid `.did` file show the file's path, not just
+    its name, and `--error-format=human` shows a source excerpt for them
+    (#6521).
+
+  * bugfix: A contextual-dot call with explicit type arguments, such as
+    `b.get<Nat>()`, now checks that the receiver fits the `self` parameter
+    under those type arguments. Before, a mismatched receiver type-checked and
+    the generated code read values at the wrong type (#6518).
+
+  * bugfix: a function literal passed to a generic call whose type arguments
+    are inferred is now rejected when its return type annotation doesn't fit
+    the expected return type. Previously, a call such as
+    `apply(5, func(x) : Int { -1 })` was accepted where `apply` expects a
+    `T -> Nat` function (#6516).
+
+  * bugfix: Candid decoding rejects signed LEB128 numbers longer than ten
+    bytes instead of decoding them to an arbitrary value (#6500).
+
+  * bugfix: Compiling a program that `moc --check` accepts no longer fails
+    with the internal error `Dom.Make(X).Clash` from the IR checker. The crash
+    depended only on how many async function types a file declares, so an
+    unrelated edit could trigger it, for example adding a method to an actor
+    type (#6522).
+
+  * bugfix: Different `weak` types are no longer treated as the same type.
+    Before, when one type, or one actor's stable variables, held two or
+    more different `weak` types, every one after the first was checked as
+    the first. Subtyping, stability, and upgrade compatibility then accepted
+    mismatched content types, inferred types could be wrong, and type
+    inference could fail with a spurious "bad instantiation" error (#6517).
+
+  * bugfix: Importing a Candid file now fails with error M0153 when two fields
+    of a record, two tags of a variant, or two methods of a service have
+    colliding Motoko hashes. Before, `moc` either crashed with an internal
+    error or, with the IR check off (as in `moc.js`), compiled code that could
+    read a value at the wrong type (#6519).
+
+## 2.2.3 (2026-11-17)
+
+* motoko (`moc`)
+
+  * Candid decoding of large `Nat` and `Int` values is faster and allocates
+    less (#6504).
+
+## 2.2.2 (2026-11-13)
+
+* motoko (`moc`)
+
+  * bugfix: Candid subtype checks on shared function and actor references
+    now handle records correctly. A missing `opt` field that sorts before the
+    remaining fields no longer causes a spurious "incompatible function type"
+    trap, and records with differently named fields are no longer wrongly
+    accepted (#6498).
+
   * bugfix: `Prim.shiftRight` by 2^31 or more returns 0 instead of a wrong
     value, and `Prim.shiftLeft` of a nonzero value traps with "left shift
     result too large" when the result would have 2^31 or more bits, instead
@@ -51,6 +203,11 @@
     `switch (f())`, no longer allocates the tuple on the heap when every case
     is a tuple pattern (or a wildcard). Neither does a projection from a
     tuple-returning call like `f().0` (#6486).
+
+  * bugfix: a canister with more than about 20,000 constant values (for example,
+    that many distinct text literals), or with an array literal of more than
+    about 18,500 constant elements, now installs instead of failing with
+    `IC0505` (function complexity exceeds the maximum allowed) (#6490).
 
 ## 2.2.1 (2026-11-03)
 

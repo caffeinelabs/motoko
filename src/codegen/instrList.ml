@@ -39,7 +39,7 @@ let optimize : instr list -> instr list = fun is ->
     (* Eliminate LocalTee followed by Drop (good for confluence) *)
     | ({ it = LocalTee n; _} as i) :: l', { it = Drop; _ } :: r' ->
       go l' ({i with it = LocalSet n } :: r')
-    (* Eliminate Get followed by Set (typical artifact from the multi-value emulation) *)
+    (* Eliminate Get followed by Set *)
     | { it = LocalGet n1; _} :: l', ({ it = LocalSet n2; _ }) :: r' when n1 = n2 ->
       go l' r'
     | { it = GlobalGet n1; _} :: l', ({ it = GlobalSet n2; _ }) :: r' when n1 = n2 ->
@@ -144,6 +144,12 @@ let optimize : instr list -> instr list = fun is ->
     (* Constant bitwise `or` evaluation *)
     | l', {it = Const {it = I64 cl; _}; _} :: {it = Const {it = I64 cr; _}; _} :: {it = Binary (I64 I64Op.Or); at} :: r' ->
       let combined = {it = Const {it = I64 (Int64.logor cl cr); at}; at} in
+      go l' (combined :: r')
+    (* Constant right shift evaluation, with the reference interpreter's
+       semantics (shift amount taken mod 64) *)
+    | l', {it = Const {it = I64 cl; _}; _} :: {it = Const {it = I64 cr; _}; _} :: {it = Binary (I64 I64Op.(ShrU|ShrS as op)); at} :: r' ->
+      let shift = Wasm.I64.(if op = I64Op.ShrU then shr_u else shr_s) in
+      let combined = {it = Const {it = I64 (shift cl cr); at}; at} in
       go l' (combined :: r')
     (* Widen followed by I64.Eqz can be simplified to I32.Eqz *)
     | l', {it = Convert (I64 I64Op.(ExtendSI32 | ExtendUI32)); _} :: {it = Test (I64 I64Op.Eqz); at} :: r' ->

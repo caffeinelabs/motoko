@@ -3385,12 +3385,7 @@ and check_exp' env0 t exp : T.typ =
     | Some kind ->
       let env', t2, codom, body =
         check_func_step env0.in_actor env (name, shared_pat, pat, typ_opt, note, body) kind exp.at (s, c, ts1, ts2) in
-      check_sub_explained env no_region t2 codom (fun explanation ->
-        error env body.at "M0095"
-          "function return type%a\ndoes not match expected return type%a%a"
-          display_typ_expand t2
-          display_typ_expand codom
-          (display_explanation t2 codom) explanation);
+      check_func_return env body t2 codom;
       check_exp_strong { env' with table_site = func_table_site env exp } t2 body;
       t
     end
@@ -3515,7 +3510,7 @@ and check_exp_field env (ef : exp_field) fts =
   Returns:
   - the env for the elaborated body,
   - [exp_typ], the expected type of the elaborated body,
-  - [codom], the codomain of the function (built from [ts2]). The caller must check that [sub exp_typ codom],
+  - [codom], the codomain of the function (built from [ts2]). The caller must check that [sub exp_typ codom], see [check_func_return],
   - the elaborated body.
  *)
 and check_func_step in_actor env (name, shared_pat, pat, typ_opt, note, body) kind at (s, c, ts1, ts2) : env * T.typ * T.typ * exp =
@@ -3548,6 +3543,15 @@ and check_func_step in_actor env (name, shared_pat, pat, typ_opt, note, body) ki
       rets = Ret exp_typ; }
   in
   (adjoin_vals env' ve2), exp_typ, codom, body
+
+(** Checks [sub exp_typ codom] for the results of [check_func_step]. *)
+and check_func_return env body exp_typ codom =
+  check_sub_explained env no_region exp_typ codom (fun explanation ->
+    error env body.at "M0095"
+      "function return type%a\ndoes not match expected return type%a%a"
+      display_typ_expand exp_typ
+      display_typ_expand codom
+      (display_explanation exp_typ codom) explanation)
 
 and check_loop_body env body (flags : loop_flags) ~loop_typ =
   let env' = { env with closest_loop = Some (flags, loop_typ) } in
@@ -3628,7 +3632,7 @@ and infer_callee env exp =
         let note_eff = A.infer_effect_exp exp in
         exp.note <- {note_typ = func_ty; note_eff}
       end;
-      func_ty, Some (exp1, t1, id.it, inst)
+      func_ty, Some (exp1, t0, id.it, inst)
      end
   | _ ->
      infer_exp_promote env exp, None
@@ -3736,14 +3740,19 @@ and infer_call env exp1 inst (parenthesized, ref_exp2) at t_expect_opt =
     | TupE es when not parenthesized -> es
     | _ -> [exp2]
   in
-  let t_args, extra_subtype_problems = match ctx_dot with
+  let t_args, receiver = match ctx_dot with
     | None ->
-      t_args, []
-    | Some(e, t, _id, _inst) -> begin
+      t_args, None
+    | Some(e, t0, _id, _inst) -> begin
       match t_args with
-      | t'::ts -> ts, [(t, t', e.at)]
+      | t'::ts -> ts, Some (t0, t', e.at)
       | [] -> assert false
     end
+  in
+  (* Inference solves against the promoted receiver *)
+  let extra_subtype_problems = match receiver with
+    | None -> []
+    | Some (t0, t', at) -> [(T.promote t0, t', at)]
   in
   let saturated_arity, implicits_arity = arity_with_implicits t_args in
   let is_correct_arity =
@@ -3833,6 +3842,16 @@ and infer_call env exp1 inst (parenthesized, ref_exp2) at t_expect_opt =
       let t_arg' = T.open_ ts t_arg in
       let t_ret' = T.open_ ts t_ret in
       if not env.pre then begin
+        (* The receiver of a contextual dot must fit [self] under the explicit instantiation.
+           Check the unpromoted receiver, so a type variable keeps its identity. *)
+        receiver |> Option.iter (fun (t, t_self, at) ->
+          let t_self' = T.open_ ts t_self in
+          check_sub_explained env at t t_self' (fun explanation ->
+            local_error env at "M0096"
+              "expression of type%a\ncannot produce expected type%a%a"
+              display_typ_expand t
+              display_typ_expand t_self'
+              (display_explanation t t_self') explanation));
         (* M0223 redundancy probe; MUST precede [check_exp_strong]. Drop only the fragile expected type. *)
         let probe_expect = if env.enclosing_removal then None else t_expect_opt in
         is_redundant_inst := typs <> [] && Flags.is_warning_enabled "M0223" &&
@@ -4010,6 +4029,8 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
             check_func_step false env (name, shared_pat, pat, typ_opt, note, body) kind exp.at (s, c, ts1, ts2) in
           (* [codom] comes from [ts2] which might contain unsolved type variables. *)
           let closed_codom = Bi_match.is_closed remaining codom in
+          (* An open [codom] gets its subtype problem below *)
+          if closed_codom then check_func_return env body body_typ codom;
           (* Closed [codom] implies closed [body_typ]. [body_typ] is closed when it comes from [typ_opt] *)
           let closed_body_typ = closed_codom || Option.is_some typ_opt in
           let env' = if closed_body_typ then env' else { env' with rets = BimatchRet (infer_body body_typ) } in
@@ -4806,7 +4827,9 @@ and check_parenthetical env typ_opt = function
        let s, _, _, _, ts2 = T.as_func fun_ty in
        begin match ts2 with
        | _ when T.is_shared_sort s -> ()
-       | [cod] when T.is_fut cod -> ()
+       (* only a genuine local async function sends; a plain function that
+          merely returns a future does not (must agree with `desugar.ml`) *)
+       | _ when T.is_local_async_func fun_ty -> ()
        | [cod] when T.is_cmp cod -> warn env par.at "M0210" "misplaced parenthetical (`async*` calls cannot be modified)"
        | _ -> warn env par.at "M0210" "misplaced parenthetical (this call does not send a message)"
        end

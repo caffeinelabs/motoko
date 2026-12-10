@@ -116,6 +116,9 @@ TOMMATH_BIND_OPTIONS = \
 		--no-layout-tests \
 	    --allowlist-function mp_init \
 	    --allowlist-function mp_init_copy \
+	    --allowlist-function mp_init_size \
+	    --allowlist-function mp_clamp \
+	    --allowlist-var MP_DIGIT_BIT \
 	    --allowlist-function mp_set_u32 \
 	    --allowlist-function mp_set_i32 \
 	    --allowlist-function mp_get_i32 \
@@ -220,7 +223,7 @@ TEST_MODULES = persistence_20k persistence_small \
   gc_chunk_5 gc_chunk_6 gc_chunk_7 gc_chunk_8 gc_chunk_9 \
   gc_predefined gc_components \
   bigint bitrel continuation_table crc32 \
-  leb128 native_table principal_id stable_option text utf8
+  leb128 memory native_table principal_id stable_option text utf8
 
 GIT_HASH := $(shell git rev-parse HEAD 2>/dev/null || echo "0")
 

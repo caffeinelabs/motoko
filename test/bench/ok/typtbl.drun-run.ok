@@ -1,9 +1,9 @@
 ingress Completed: Reply: 0x4449444c016c01b3c4b1f204680100010a00000000000000000101
 debug.print: {bias = 1_024; scalar = 16}
-debug.print: {cycles = 170_260}
-debug.print: {cycles = 170_522}
-debug.print: {cycles = 343_834}
-debug.print: {cycles = 517_146}
-debug.print: {cycles = 690_458}
-debug.print: {cycles = 254_449}
+debug.print: {cycles = 213_658}
+debug.print: {cycles = 213_916}
+debug.print: {cycles = 428_732}
+debug.print: {cycles = 643_516}
+debug.print: {cycles = 858_332}
+debug.print: {cycles = 324_564}
 ingress Completed: Reply: 0x4449444c0000

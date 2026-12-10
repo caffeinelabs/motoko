@@ -410,9 +410,10 @@ module E = struct
      Alllocated in the dynamic heap on program initialization/upgrade.
      Identified by the index position in this list and accessed via the runtime system.
      Registered as GC root set and replaced on program upgrade.
+     Each entry holds the source line that added it, whether it is small, and its allocation.
   *)
   and object_pool = {
-    objects: (int * object_allocation) Table.t ref;
+    objects: (int * bool * object_allocation) Table.t ref;
     frozen: bool ref;
   }
   and t = {
@@ -735,9 +736,15 @@ module E = struct
         sv
       | Vanilla _ -> sv
 
-  let object_pool_add (env : t) line (allocation : t -> G.t) : int64 =
+  (* Objects with at most this many fields are small: their allocation costs at most about
+     1,100 complexity points, so start-up can run 128 of them in one function, far below the
+     IC's limit of 1,000,000, instead of giving each a function of its own. *)
+  let small_object_fields = 16
+
+  (* [small] is required, so that no costly allocation is built inline by default. *)
+  let object_pool_add ~small (env : t) line (allocation : t -> G.t) : int64 =
     if !(env.object_pool.frozen) then raise (Invalid_argument "Object pool frozen");
-    let index, t = Table.add !(env.object_pool.objects) (line, allocation) in
+    let index, t = Table.add !(env.object_pool.objects) (line, small, allocation) in
     env.object_pool.objects := t;
     Int64.of_int index
 
@@ -746,7 +753,7 @@ module E = struct
 
   let object_pool_report (env : t) : unit =
     let e = ref StringEnv.empty in
-    List.iter (fun (l, _) ->
+    List.iter (fun (l, _, _) ->
         let line = Int.to_string l in
         e := StringEnv.add line
                (match StringEnv.find_opt line (!e) with
@@ -762,8 +769,11 @@ module E = struct
       Printf.eprintf "\npool report = %s" profile
     end
 
-  let iterate_object_pool (env : t) f =
-    G.concat_mapi f (List.map (fun (l, a) -> a) (Table.to_list !(env.object_pool.objects)))
+  (* The pool's allocations with their indices and smallness, in consecutive chunks of at most [n]. *)
+  let chunk_object_pool (env : t) n =
+    Table.to_list !(env.object_pool.objects)
+    |> List.mapi (fun index (_, small, allocation) -> (index, small, allocation))
+    |> Lib.List.chunks n
 
   let collect_garbage env force =
     let name = "incremental_gc" in
@@ -970,30 +980,6 @@ let narrow_to_32 env get_value =
   get_value ^^
   G.i (Convert (Wasm_exts.Values.I32 I32Op.WrapI64))
 
-module MultiVal = struct
-  (* Multi-value codegen is always on, so these are transparent wrappers:
-     [ty] is the identity and [store]/[load] are no-ops (values stay on the
-     Wasm stack). [if_]/[block_] remain drop-in replacements for E.if_/E.block_. *)
-  let ty tys = tys
-
-  let store _env _tys = G.nop
-
-  let load _env _tys = G.nop
-
-  (* A drop-in replacement for E.if_ *)
-  let if_ env bt thn els =
-    E.if_ env (ty bt) (thn ^^ store env bt) (els ^^ store env bt) ^^
-    load env bt
-
-  (* A block that can be exited from *)
-  let block_ env bt body =
-    E.block_ env (ty bt) (G.with_current_depth (fun depth ->
-      body (store env bt ^^ G.branch_to_ depth)
-    )) ^^
-    load env bt
-
-end (* MultiVal *)
-
 module Func = struct
   (* This module contains basic bookkeeping functionality to define functions,
      in particular creating the environment, and finally adding it to the environment.
@@ -1003,9 +989,9 @@ module Func = struct
   let of_body env params retty mk_body =
     let env1 = E.mk_fun_env env (Int32.of_int (List.length params)) (List.length retty) in
     List.iteri (fun i (n,_t) -> E.add_local_name env1 (Int32.of_int i) n) params;
-    let ty = FuncType (List.map snd params, MultiVal.ty retty) in
+    let ty = FuncType (List.map snd params, retty) in
     let body = G.to_instr_list (
-      mk_body env1 ^^ MultiVal.store env1 retty
+      mk_body env1
     ) in
     (nr { ftype = nr (E.func_type env ty);
           locals = E.get_locals env1;
@@ -1024,7 +1010,6 @@ module Func = struct
      is inlined.
      NB: inlined code must not be recursive nor `return`.
   *)
-  (* Also add a hack to support multiple return values *)
   let share_code sharing env name params retty mk_body =
     if sharing = Always || !Flags.share_code
     then
@@ -1034,8 +1019,7 @@ module Func = struct
           params
       in
       define_built_in env name params retty (fun env -> mk_body env getters);
-      G.i (Call (nr (E.built_in env name))) ^^
-      MultiVal.load env retty
+      G.i (Call (nr (E.built_in env name)))
     else begin
       assert (sharing = Never);
       let locals =
@@ -1046,8 +1030,7 @@ module Func = struct
       let set_locals = List.fold_right (fun (set, get, _) is-> is ^^ set) locals G.nop in
       let getters = List.map (fun (set, get, _) -> get) locals in
       set_locals ^^
-      mk_body env getters ^^ MultiVal.store env retty ^^
-      MultiVal.load env retty
+      mk_body env getters
    end
 
   (* Shorthands for various arities *)
@@ -2167,16 +2150,16 @@ module Tagged = struct
     get_object ^^
     allocation_barrier env
 
-  let shared_object line env allocation =
-    let index = E.object_pool_add env line allocation in
+  let shared_object ~small line env allocation =
+    let index = E.object_pool_add ~small env line allocation in
     E.SharedObject index
 
   let materialize_shared_value env = function
   | E.Vanilla vanilla -> compile_unboxed_const vanilla
   | E.SharedObject index -> Heap.get_static_variable env index
 
-  let share env allocation =
-    materialize_shared_value env (shared_object __LINE__ env allocation)
+  let share ~small env allocation =
+    materialize_shared_value env (shared_object ~small __LINE__ env allocation)
 
 end (* Tagged *)
 
@@ -2208,7 +2191,7 @@ module MutBox = struct
     Tagged.store_field env field
 
   let add_global_mutbox env =
-    E.object_pool_add env __LINE__ alloc
+    E.object_pool_add ~small:true env __LINE__ alloc
 end
 
 
@@ -2284,10 +2267,10 @@ module Opt = struct
       )
 
   let constant env = function
-  | E.Vanilla value when value = null_vanilla_lit -> Tagged.shared_object __LINE__ env (fun env -> alloc_some env (null_lit env)) (* ?ⁿnull for n > 0 *)
+  | E.Vanilla value when value = null_vanilla_lit -> Tagged.shared_object ~small:true __LINE__ env (fun env -> alloc_some env (null_lit env)) (* ?ⁿnull for n > 0 *)
   | E.Vanilla value -> E.Vanilla value (* not null and no `Opt` object *)
   | shared_value ->
-    Tagged.shared_object __LINE__ env (fun env ->
+    Tagged.shared_object ~small:true __LINE__ env (fun env ->
       let materialized_value = Tagged.materialize_shared_value env shared_value in
       inject env Type.Any materialized_value (* potentially wrap in new `Opt` *)
     )
@@ -2464,18 +2447,17 @@ module Closure = struct
        An extra first argument for the closure! *)
     let ty = E.func_type env (FuncType (
       I64Type :: Lib.List.make n_args I64Type,
-      MultiVal.ty (Lib.List.make n_res I64Type))) in
+      Lib.List.make n_res I64Type)) in
     (* get the table index *)
     Tagged.load_forwarding_pointer env ^^
     Tagged.load_field env funptr_field ^^
     (* All done: Call! *)
     let table_index = 0l in
-    G.i (CallIndirect (nr table_index, nr ty)) ^^
-    MultiVal.load env (Lib.List.make n_res I64Type)
+    G.i (CallIndirect (nr table_index, nr ty))
 
   let constant env get_fi =
     let fi = Wasm.I64_convert.extend_i32_u (E.add_fun_ptr env (get_fi ())) in
-    Tagged.shared_object __LINE__ env (fun env -> Tagged.obj env Tagged.Closure [
+    Tagged.shared_object ~small:true __LINE__ env (fun env -> Tagged.obj env Tagged.Closure [
       compile_unboxed_const fi;
       compile_unboxed_const 0L
     ])
@@ -2520,7 +2502,7 @@ module BoxedWord64 = struct
     then
       E.Vanilla (BitTagged.tag_const pty i)
     else
-      Tagged.shared_object __LINE__ env (fun env -> compile_box env pty (compile_unboxed_const i))
+      Tagged.shared_object ~small:true __LINE__ env (fun env -> compile_box env pty (compile_unboxed_const i))
 
   let box env pty =
     Func.share_code1 Func.Never env
@@ -2881,7 +2863,7 @@ module Float = struct
     Tagged.(sanity_check_tag __LINE__ env (Bits64 F)) ^^
     Tagged.load_field_float64 env payload_field
 
-  let constant env f = Tagged.shared_object __LINE__ env (fun env ->
+  let constant env f = Tagged.shared_object ~small:true __LINE__ env (fun env ->
     compile_unboxed_const f ^^
     box env)
 
@@ -3734,11 +3716,10 @@ module BigNumLibtommath : BigNumType = struct
     ] @ limbs
     in
 
-    Tagged.shared_object __LINE__ env (fun env ->
+    let words = StaticBytes.as_words payload in
+    Tagged.shared_object ~small:(List.length words <= E.small_object_fields) __LINE__ env (fun env ->
       (*TODO: Why isn't this just loaded from a segment? *)
-      let instructions =
-        let words = StaticBytes.as_words payload in
-        List.map compile_unboxed_const words in
+      let instructions = List.map compile_unboxed_const words in
       Tagged.obj env Tagged.BigInt instructions
     )
 
@@ -3863,7 +3844,7 @@ module Blob = struct
     get_blob
 
   let constant env sort payload : E.shared_value =
-    Tagged.shared_object __LINE__ env (fun env ->
+    Tagged.shared_object ~small:true __LINE__ env (fun env ->
       let blob_length = Int64.of_int (String.length payload) in
       let segment_index = E.add_static env StaticBytes.[Bytes payload] in
       load_data_segment env sort segment_index (compile_unboxed_const blob_length)
@@ -4191,7 +4172,7 @@ module Object = struct
   let constant env (fs : (string * E.shared_value) list) =
     let materialize_fields = List.map (fun (name, value) -> (name, fun env -> Tagged.materialize_shared_value env value)) fs in
     let allocation = object_builder env materialize_fields in
-    Tagged.shared_object __LINE__ env allocation
+    Tagged.shared_object ~small:(List.length fs <= E.small_object_fields) __LINE__ env allocation
 
   (* This is for non-recursive objects, i.e. ObjNewE *)
   (* The instructions in the field already create the indirection if needed *)
@@ -4545,11 +4526,48 @@ module Arr = struct
      ([ compile_unboxed_const (Wasm.I64.of_int_u (List.length element_instructions))
       ] @ element_instructions)
 
+  (* An element of an array literal: code computing it, or a constant. *)
+  type element = Code of G.t | Shared of E.shared_value
+
+  (* Most constant elements written by one function, as the IC rejects a function with
+     complexity over 1,000,000 (about 18,500 constant element writes). *)
+  let chunk_size = 128
+
+  (* Compile an array literal. Beyond [chunk_size] elements, the constant elements are written by
+     functions of at most [chunk_size] each, and the others are computed in place, in order. *)
+  let lit_elements env sort elements =
+    if List.length elements <= chunk_size then
+      lit env sort (List.map (function
+        | Code code -> code
+        | Shared value -> Tagged.materialize_shared_value env value) elements)
+    else
+      let length = Wasm.I64.of_int_u (List.length elements) in
+      let field index = Int64.add header_size (Wasm.I64.of_int_u index) in
+      let indexed = List.mapi (fun index element -> (index, element)) elements in
+      let (set_array, get_array) = new_local env "array" in
+      Tagged.alloc env (Int64.add header_size length) Tagged.(Array sort) ^^
+      set_array ^^
+      get_array ^^ compile_unboxed_const length ^^ Heap.store_field len_field ^^
+      (indexed
+      |> List.filter_map (function (index, Shared value) -> Some (index, value) | _ -> None)
+      |> Lib.List.chunks chunk_size
+      |> G.concat_map (fun chunk ->
+        let write_chunk = E.add_fun env "array_elements" (Func.of_body env ["array", I64Type] [] (fun env ->
+          chunk |> G.concat_map (fun (index, value) ->
+            G.i (LocalGet (nr 0l)) ^^
+            Tagged.materialize_shared_value env value ^^
+            Heap.store_field (field index)))) in
+        get_array ^^ G.i (Call (nr write_chunk)))) ^^
+      (indexed
+      |> G.concat_map (function
+        | (index, Code code) -> get_array ^^ code ^^ Heap.store_field (field index)
+        | _ -> G.nop)) ^^
+      get_array ^^
+      Tagged.allocation_barrier env
+
   let constant env sort elements =
-    Tagged.shared_object __LINE__ env (fun env ->
-      let materialized_elements = List.map (fun element -> Tagged.materialize_shared_value env element) elements in
-      lit env sort materialized_elements
-    )
+    Tagged.shared_object ~small:(List.length elements <= E.small_object_fields) __LINE__ env (fun env ->
+      lit_elements env sort (List.map (fun value -> Shared value) elements))
 
   (* Does not initialize the fields! *)
   (* Note: Post allocation barrier must be applied after initialization *)
@@ -5584,6 +5602,10 @@ module IC = struct
       system_call env "msg_caller_copy" ^^
       get_str_caller ^^ get_len_caller ^^ is_controller env)
 
+  let assert_caller_controller env =
+    is_controller_call env ^^
+    E.else_trap_with env "not a call from controller"
+
   let assert_caller_self_or_controller env =
     is_self_call env ^^
     is_controller_call env ^^
@@ -5690,7 +5712,7 @@ module Cycles = struct
        end)
 
   (* takes a bignum from the stack, traps if ≥2^128, and leaves two 64bit words on the stack *)
-  (* only used twice, so ok to not use share_code1; that would require I64Type support in MultiVal *)
+  (* only used twice, so ok to not use share_code1 *)
   let to_two_word64 env =
     let (set_val, get_val) = new_local env "cycles" in
     set_val ^^
@@ -6036,12 +6058,19 @@ module StableMem = struct
           get_mem_size env ^^
           set_size ^^
 
-          (* check within --max-stable-pages *)
+          (* check within --max-stable-pages, without wrapping:
+             size > max || pages > max - size
+             (size > max after an upgrade that lowered the limit) *)
+          let max = Int64.of_int !Flags.max_stable_pages in
           get_size ^^
-          get_pages ^^
-          G.i (Binary (Wasm_exts.Values.I64 I64Op.Add)) ^^
-          compile_unboxed_const (Int64.of_int (!Flags.max_stable_pages)) ^^
+          compile_unboxed_const max ^^
           compile_comparison I64Op.GtU ^^
+          get_pages ^^
+          compile_unboxed_const max ^^
+          get_size ^^
+          G.i (Binary (Wasm_exts.Values.I64 I64Op.Sub)) ^^
+          compile_comparison I64Op.GtU ^^
+          G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
           E.if1 I64Type
             begin
              compile_unboxed_const (-1L) ^^
@@ -6396,6 +6425,17 @@ module RTS_Exports = struct
       edesc = nr (FuncExport (nr moc_stable_mem_grow_fi))
     });
 
+    let moc_region_max_blocks_fi =
+      E.add_fun env "moc_region_max_blocks" (
+        Func.of_body env [] [I64Type]
+          (fun env -> compile_unboxed_const (Int64.of_int !Flags.max_region_blocks))
+        )
+    in
+    E.add_export env (nr {
+      name = Lib.Utf8.decode "moc_region_max_blocks";
+      edesc = nr (FuncExport (nr moc_region_max_blocks_fi))
+    });
+
     let moc_stable_mem_get_size_fi =
       E.add_fun env "moc_stable_mem_get_size" (
         Func.of_body env [] [I64Type]
@@ -6490,9 +6530,8 @@ module StackRep = struct
     | Func (Shared _, _, _, _, _) -> Vanilla
     | p -> todo "StackRep.of_type" (Arrange_ir.typ p) Vanilla
 
-  (* The env looks unused, but will be needed once we can use multi-value, to register
-     the complex types in the environment.
-     For now, multi-value block returns are handled via MultiVal. *)
+  (* The env looks unused, but will be needed to register the complex types
+     in the environment. *)
   let to_block_type env = function
     | Vanilla -> [I64Type]
     | UnboxedWord64 _ -> [I64Type]
@@ -6559,7 +6598,7 @@ module StackRep = struct
   | Const.Unit -> E.Vanilla (Tuple.unit_vanilla_lit env)
   | Const.Tag (tag, value) ->
       let payload = build_constant env value in
-      Tagged.shared_object __LINE__ env (fun env ->
+      Tagged.shared_object ~small:true __LINE__ env (fun env ->
         let materialized_payload = Tagged.materialize_shared_value env payload in
         Variant.inject env tag materialized_payload
       )
@@ -6769,11 +6808,13 @@ let rec can_be_pointer typ nested_optional =
   Type.(match normalize typ with
   | Mut t -> (can_be_pointer t nested_optional)
   | Opt t -> (if nested_optional then true else (can_be_pointer t true))
-  | Prim (Null| Bool | Char | Nat8 | Nat16 | Int8 | Int16) | Non | Tup [] -> false
+  (* under an option, `null` stands for `?null`, a heap-allocated `Some` box *)
+  | Prim Null -> nested_optional
+  | Prim (Bool | Char | Nat8 | Nat16 | Int8 | Int16) | Non | Tup [] -> false
   | _ -> true)
 
 let potential_pointer typ : bool =
-  (* must not eliminate nested optional types as they refer to a heap object for ??null, ???null etc. *)
+  (* must not eliminate optional types that can hold a heap object for ?null, ??null etc. *)
   can_be_pointer typ false
 
 module Var = struct
@@ -7076,19 +7117,19 @@ module Serialization = struct
     | None -> assert false
 
   let get_global_candid_data env =
-    Tagged.share env (fun env ->
+    Tagged.share ~small:true env (fun env ->
       let descriptor = get_global_type_descriptor env in
       Blob.load_data_segment env Tagged.B E.(descriptor.candid_data_segment) (get_candid_data_length env)
     )
 
   let get_global_type_offsets env =
-    Tagged.share env (fun env ->
+    Tagged.share ~small:true env (fun env ->
       let descriptor = get_global_type_descriptor env in
       Blob.load_data_segment env Tagged.B E.(descriptor.type_offsets_segment) (get_type_offsets_length env)
     )
 
   let get_global_idl_types env =
-    Tagged.share env (fun env ->
+    Tagged.share ~small:true env (fun env ->
       let descriptor = get_global_type_descriptor env in
       Blob.load_data_segment env Tagged.B E.(descriptor.idl_types_segment) (get_idl_types_length env)
     )
@@ -9664,12 +9705,22 @@ module GCRoots = struct
       let length = Int64.of_int (E.object_pool_size env) in
       compile_unboxed_const length ^^
       E.call_rts env "initialize_static_variables" ^^
-      E.iterate_object_pool env (fun index allocation ->
-      Func.share_code0 Func.Always env (Printf.sprintf "alloc_%i" index) [] (fun env ->
-            compile_unboxed_const (Int64.of_int index) ^^
-            allocation env ^^
-              E.call_rts env "set_static_variable")
-      )
+      (* Chunked, as the IC rejects a function with complexity over 1,000,000 (about 20,000 calls).
+         Chunks are small so that modest programs, and so ordinary tests, already span several.
+         Small allocations run inline, so that the IC's limit of 50,000 functions per module does
+         not limit their number; larger ones keep a function of their own. *)
+      (E.chunk_object_pool env 128
+      |> G.concat_mapi (fun chunk allocations ->
+        Func.share_code0 Func.Always env (Printf.sprintf "initialize_root_array_%i" chunk) [] (fun env ->
+          allocations
+          |> G.concat_map (fun (index, small, allocation) ->
+            Func.share_code0 (if small then Func.Never else Func.Always) env (Printf.sprintf "alloc_%i" index) [] (fun env ->
+              compile_unboxed_const (Int64.of_int index) ^^
+              allocation env ^^
+                E.call_rts env "set_static_variable")
+          )
+        )
+      ))
     )
 end (* GCRoots *)
 
@@ -10090,6 +10141,57 @@ module FuncDec = struct
 
     | _ -> assert false
 
+  (* Internal methods that change state and trust this canister (or a
+     controller, which it may be) as caller. Only generated code may call them;
+     a user call (e.g. through a caller-supplied function reference) could
+     start a pending future or a stabilization. *)
+  let internal_self_methods = [
+    IC.async_method_name;
+    "__motoko_stabilize_before_upgrade"; "__motoko_destabilize_after_upgrade";
+    "@motoko_async_stabilization"; "@motoko_async_destabilization" ]
+
+  (* Fails a user call to an internal method of this canister like a call
+     that could not be performed (`#call_error`, code 3) *)
+  let refuse_internal_self_call env get_meth_pair reset_cycles send =
+    if E.mode env <> Flags.ICMode then send else
+    let (set_first, get_first) = new_local env "first_byte" in
+    let first_bytes = List.sort_uniq compare
+      (List.map (fun name -> Char.code name.[0]) internal_self_methods) in
+    (* cheap pre-check on the first byte of the method name *)
+    get_meth_pair ^^ Arr.load_field env 1L ^^ Blob.len env ^^
+    compile_unboxed_const 0L ^^ compile_comparison I64Op.Ne ^^
+    E.if1 I64Type
+      (get_meth_pair ^^ Arr.load_field env 1L ^^ Blob.payload_ptr_unskewed env ^^
+       G.i (Load {ty = I64Type; align = 0; offset = 0L; sz = Some Wasm_exts.Types.(Pack8, ZX)}) ^^
+       set_first ^^
+       List.fold_left (fun acc c ->
+         acc ^^ get_first ^^ compile_eq_const (Int64.of_int c) ^^
+         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)))
+         (Bool.lit false) first_bytes)
+      (Bool.lit false) ^^
+    E.if1 I64Type
+      (List.fold_left (fun is_internal name ->
+         is_internal ^^
+         E.if1 I64Type (Bool.lit true)
+           (get_meth_pair ^^ Arr.load_field env 1L ^^
+            Blob.lit env Tagged.T name ^^
+            Blob.compare env (Some Operator.EqOp)))
+         (Bool.lit false) internal_self_methods)
+      (Bool.lit false) ^^
+    E.if1 I64Type
+      (get_meth_pair ^^ Arr.load_field env 0L ^^
+       IC.get_self_reference env ^^
+       Blob.compare env (Some Operator.EqOp))
+      (Bool.lit false) ^^
+    E.if0
+      begin
+        reset_cycles ^^
+        compile_unboxed_const 3L ^^ IC.set_call_perform_status env ^^
+        Blob.lit env Tagged.T "could not perform call to an internal method" ^^
+        IC.set_call_perform_message env
+      end
+      send
+
   let equate_msgref env =
     let (set_meth_pair1, get_meth_pair1) = new_local env "meth_pair1" in
     let (set_meth_pair2, get_meth_pair2) = new_local env "meth_pair2" in
@@ -10270,6 +10372,10 @@ module IncrementalGraphStabilization = struct
     | Flags.ICMode ->
       Func.define_built_in env name [] [] (fun env ->
         IC.assert_caller_self_or_controller env ^^
+        (* Only continue a stabilization started by `__motoko_stabilize_before_upgrade`:
+           a canister that forwards calls can make this a self-call at any time. *)
+        GraphCopyStabilization.is_graph_stabilization_started env ^^
+        E.else_trap_with env "Stabilization has not been started" ^^
         (* All messages are blocked except this method and the upgrade. *)
         Lifecycle.trans env Lifecycle.InStabilization ^^
         (* Skip argument deserialization to avoid allocations. *)
@@ -10305,7 +10411,9 @@ module IncrementalGraphStabilization = struct
     begin match E.mode env with
     | Flags.ICMode ->
       Func.define_built_in env name [] [] (fun env ->
-        IC.assert_caller_self_or_controller env ^^
+        (* Not self: a canister that forwards calls would let anyone block it.
+           The stabilization increments are self-calls to `@motoko_async_stabilization`. *)
+        IC.assert_caller_controller env ^^
         (* All messages are blocked except this method and the upgrade. *)
         Lifecycle.trans env Lifecycle.InStabilization ^^
         start_graph_stabilization env actor_type ^^
@@ -10440,6 +10548,10 @@ module IncrementalGraphStabilization = struct
     | Flags.ICMode ->
       Func.define_built_in env name [] [] (fun env ->
         (* All messages are blocked except this method. *)
+        (* Unlike `__motoko_stabilize_before_upgrade`, self-calls stay accepted:
+           outside an upgrade the destabilized actor is already set, so the
+           increment this triggers does nothing, and user sends to this method
+           are refused by `FuncDec.refuse_internal_self_call`. *)
         IC.assert_caller_self_or_controller env ^^
         (* Skip argument deserialization to avoid allocations. *)
         call_async_destabilization env
@@ -11676,8 +11788,7 @@ and compile_prim_invocation (env : E.t) ae p es at =
          code1 ^^
          compile_unboxed_zero ^^ (* A dummy closure *)
          compile_exp_as env ae (StackRep.of_arity n_args) e2 ^^ (* the args *)
-         G.i (Call (nr (mk_fi()))) ^^
-         MultiVal.load env (Lib.List.make return_arity I64Type)
+         G.i (Call (nr (mk_fi())))
       | _, Type.Local ->
          let (set_clos, get_clos) = new_local env "clos" in
 
@@ -11703,7 +11814,8 @@ and compile_prim_invocation (env : E.t) ae p es at =
          set_meth_pair ^^
          compile_exp_vanilla env ae e2 ^^ set_arg ^^
 
-         FuncDec.ic_call_one_shot env ts get_meth_pair get_arg add_cycles
+         FuncDec.refuse_internal_self_call env get_meth_pair (Internals.reset_cycles env ae)
+           (FuncDec.ic_call_one_shot env ts get_meth_pair get_arg add_cycles)
     end
 
   (* Operators *)
@@ -11782,7 +11894,10 @@ and compile_prim_invocation (env : E.t) ae p es at =
 
   | ArrayPrim (m, t), es ->
     SR.Vanilla,
-    Arr.lit env Tagged.(if m = Ir.Var then M else I) (List.map (compile_exp_vanilla env ae) es)
+    Arr.lit_elements env Tagged.(if m = Ir.Var then M else I) (List.map (fun e ->
+      match compile_exp_with_hint env ae (Some SR.Vanilla) e with
+      | SR.Const c, _ when e.note.Note.const -> Arr.Shared (StackRep.build_constant env c)
+      | sr, code -> Arr.Code (code ^^ StackRep.adjust env sr SR.Vanilla)) es)
   | IdxPrim, [e1; e2] ->
     SR.Vanilla,
     compile_array_index env ae e1 e2 ^^
@@ -11843,7 +11958,6 @@ and compile_prim_invocation (env : E.t) ae p es at =
   | RetPrim, [e] ->
     SR.Unreachable,
     compile_exp_as env ae (StackRep.of_arity (E.get_return_arity env)) e ^^
-    MultiVal.store env (Lib.List.make (E.get_return_arity env) I64Type) ^^
     G.i Return
 
   (* Numeric conversions *)
@@ -12787,6 +12901,9 @@ and compile_prim_invocation (env : E.t) ae p es at =
   | OtherPrim "performanceCounter", [e] ->
     (SR.UnboxedWord64 Type.Nat64),
     compile_exp_as env ae (SR.UnboxedWord64 Type.Nat32) e ^^
+    (* the counter type sits in the high bits of the word; move it down,
+       as `performance_counter` takes the low 32 bits *)
+    TaggedSmallWord.lsb_adjust Type.Nat32 ^^
     IC.performance_counter env
 
   | OtherPrim "trap", [e] ->
@@ -12959,7 +13076,8 @@ and compile_prim_invocation (env : E.t) ae p es at =
     compile_exp_vanilla env ae k ^^ set_k ^^
     compile_exp_vanilla env ae r ^^ set_r ^^
     compile_exp_vanilla env ae c ^^ set_c ^^
-    FuncDec.ic_call env ts1 ts2 get_meth_pair get_arg get_k get_r get_c add_cycles
+    FuncDec.refuse_internal_self_call env get_meth_pair (Internals.reset_cycles env ae)
+      (FuncDec.ic_call env ts1 ts2 get_meth_pair get_arg get_k get_r get_c add_cycles)
     end
 
   | ICCallRawPrim, [p;m;a;k;r;c] ->
@@ -12978,7 +13096,8 @@ and compile_prim_invocation (env : E.t) ae p es at =
     compile_exp_vanilla env ae k ^^ set_k ^^
     compile_exp_vanilla env ae r ^^ set_r ^^
     compile_exp_vanilla env ae c ^^ set_c ^^
-    FuncDec.ic_call_raw env get_meth_pair get_arg get_k get_r get_c add_cycles
+    FuncDec.refuse_internal_self_call env get_meth_pair (Internals.reset_cycles env ae)
+      (FuncDec.ic_call_raw env get_meth_pair get_arg get_k get_r get_c add_cycles)
     end
 
   | ICMethodNamePrim, [] ->
@@ -13143,7 +13262,7 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
     in
     sr,
     code_scrut ^^
-    MultiVal.if_ env
+    E.if_ env
       (StackRep.to_block_type env sr)
       (code1 ^^ StackRep.adjust env sr1 sr)
       (code2 ^^ StackRep.adjust env sr2 sr)
@@ -13186,12 +13305,13 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
 
     final_sr,
     (* Run rest in block to exit from *)
-    MultiVal.block_ env (StackRep.to_block_type env final_sr) (fun branch_code ->
+    E.block_ env (StackRep.to_block_type env final_sr) (G.with_current_depth (fun depth ->
+       let branch_code = G.branch_to_ depth in
        orsPatternFailure env (List.map (fun (sr, c) ->
           c ^^^ CannotFail (StackRep.adjust env sr final_sr ^^ branch_code)
        ) [sr, CannotFail code1 ^^^ pat_code ^^^ CannotFail rhs_code]) ^^
        G.i Unreachable (* We should always exit using the branch_code *)
-    )
+    ))
 
   | SwitchE (e, cs) ->
     let cs = simplify_cases e cs in
@@ -13233,12 +13353,13 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
     (* Run scrut *)
     scrut_code ^^
     (* Run rest in block to exit from *)
-    MultiVal.block_ env (StackRep.to_block_type env final_sr) (fun branch_code ->
+    E.block_ env (StackRep.to_block_type env final_sr) (G.with_current_depth (fun depth ->
+       let branch_code = G.branch_to_ depth in
        orsPatternFailure env (List.map (fun (sr, c) ->
           c ^^^ CannotFail (StackRep.adjust env sr final_sr ^^ branch_code)
        ) codes) ^^
        G.i Unreachable (* We should always exit using the branch_code *)
-    )
+    ))
   (* Async-wait lowering support features *)
   | DeclareE (name, typ, e) ->
     let ae1, i = VarEnv.add_local_with_heap_ind env ae name typ in
