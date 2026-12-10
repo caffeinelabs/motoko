@@ -33,3 +33,10 @@ upgrade $ID nt-upgrade/dropped.mo ""
 ingress $ID held "DIDL\x00\x00"
 ingress $ID staleNone "DIDL\x00\x00"
 ingress $ID check "DIDL\x00\x00"
+# A field that holds a handle built from a freed table's id holds no table: a table built later at
+# the same root block is freed once no other field holds it, and a call through its id traps
+upgrade $ID nt-upgrade/stale.mo ""
+ingress $ID addFresh "DIDL\x00\x00"
+upgrade $ID nt-upgrade/stale-dropped.mo ""
+ingress $ID freshGone "DIDL\x00\x00"
+ingress $ID held "DIDL\x00\x00"
