@@ -20,6 +20,9 @@
     rejected as memory-incompatible. Another alias that kept `Null` could
     hold pointers that bypass the garbage collector's write barrier (#6583).
 
+  * bugfix: Object patterns on a type parameter bounded by an actor type
+    now work in compiled code (#6586).
+
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)
