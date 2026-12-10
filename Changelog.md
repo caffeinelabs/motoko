@@ -41,6 +41,10 @@
     `./` or a trailing slash, which before found no migration modules
     (#6492).
 
+## 2.2.9 (2026-12-10)
+
+* motoko (`moc`)
+
   * perf: Candid decoding of variants with many cases is faster (#6513).
 
   * bugfix: storing a `?null` into a mutable location of type `?Null` (a
