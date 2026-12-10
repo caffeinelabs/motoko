@@ -8,7 +8,9 @@ use super::Memory;
 
 // Provided by generated code
 unsafe extern "C" {
-    fn keep_memory_reserve() -> bool;
+    /// How much of the memory reserve to keep: 2, all of it, in update calls and installs; 1, the
+    /// collector's part, while an upgrade initializes the actor; 0, none.
+    fn keep_memory_reserve() -> u32;
 }
 
 pub(crate) unsafe fn get_aligned_heap_base() -> usize {

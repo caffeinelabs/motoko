@@ -33,7 +33,7 @@ import NativeTable "mo:native-table/NativeTable"
   step traps and is rolled back, and so does an upgrade whose migration needs one, as `evolve` and
   building a table do; removing a few rows may free no step. Nothing is lost: raising the
   canister's `wasm_memory_limit` lets writes and upgrades run again. An upgrade's migration can use
-  the memory the runtime keeps in reserve for upgrades.
+  the 256 MiB the runtime keeps in reserve for upgrades; the collector keeps the rest.
 - The garbage collector decides when to run by the program's other objects: adding rows starts no
   collection, and large tables do not put off collecting other garbage or make it more frequent.
   Table memory counts only toward whether memory is more than 80% full, where collections run
