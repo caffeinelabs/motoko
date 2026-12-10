@@ -23,7 +23,7 @@
   * bugfix: Object patterns on a type parameter bounded by an actor type
     now work in compiled code (#6586).
 
-  * Candid decoding of variants with many cases is faster (#6513).
+  * perf: Candid decoding of variants with many cases is faster (#6513).
 
 ## 2.2.8 (2026-12-07)
 
