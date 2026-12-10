@@ -20,6 +20,11 @@
     rejected as memory-incompatible. Another alias that kept `Null` could
     hold pointers that bypass the garbage collector's write barrier (#6583).
 
+  * bugfix: An upgrade's migrations and field initializers can use the
+    memory the runtime keeps in reserve for upgrades. Near the memory limit,
+    an upgrade whose migration allocated could trap with "Cannot grow memory"
+    while the reserve sat unused (#6587).
+
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)
