@@ -436,6 +436,12 @@ pub(crate) unsafe fn set_migration_functions_ptr<M: Memory>(
     );
 }
 
+/// Whether a store that an earlier runtime wrote, which this one ignores, still holds tables.
+pub unsafe fn former_native_store() -> bool {
+    let metadata = PersistentMetadata::get();
+    (*metadata).former_native_store != 0 || (*metadata).former_native_store_64 != 0
+}
+
 /// The persistent word that holds the native-table store's first state page.
 pub unsafe fn native_store_location() -> &'static mut usize {
     let metadata = PersistentMetadata::get();

@@ -73,8 +73,12 @@ pub unsafe fn start_graph_stabilization<M: Memory>(
 ) {
     // Every install and upgrade ends by freeing the tables no field holds, and drops the store
     // when no field holds any, so a table exists exactly while the store does. The runtime
-    // without native tables checks too: a canister that made tables may have switched to it.
-    if *crate::persistence::native_store_location() != 0 {
+    // without native tables checks too: a canister that made tables may have switched to it. So
+    // does a store an earlier runtime wrote, which a later one ignores: graph copy would lose its
+    // tables, which a switch back to that runtime still reads.
+    if *crate::persistence::native_store_location() != 0
+        || crate::persistence::former_native_store()
+    {
         rts_trap_with(
             "native table: graph-copy stabilization is not possible while a table exists",
         );
