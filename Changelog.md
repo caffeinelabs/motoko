@@ -4,6 +4,8 @@
 
 * motoko (`moc`)
 
+  * perf: Candid decoding of variants with many cases is faster (#6513).
+
   * bugfix: storing a `?null` into a mutable location of type `?Null` (a
     `var`, a `[var ?Null]` element or a `var` field) skipped the garbage
     collector's write barrier, although `?null` is a heap object. A store
