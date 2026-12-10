@@ -45,6 +45,13 @@ unsafe fn initialize_incremental_gc<M: Memory>(mem: &mut M) {
     initialize(mem);
     // Instantiation reset the `__running_gc` global, but under EOP the persisted phase may be mid-cycle.
     get_incremental_gc_state().resync_running_gc_cache();
+    // A runtime the canister ran before this upgrade may have left other store partitions, or
+    // none, out of the allocation it recorded at its last collection start: growth counts from
+    // here.
+    let statistics = &mut get_incremental_gc_state().statistics;
+    statistics.last_allocations = statistics
+        .last_allocations
+        .min(scheduling::allocations_without_store());
 }
 
 #[cfg(feature = "ic")]
