@@ -19,8 +19,9 @@
 //! heap hands out. A freed page goes onto its own partition's stack, and that partition becomes
 //! the current one when it now has more pages in use. A partition left with no page in use goes
 //! back to the heap at once. The first partition stays while the store exists, since the state
-//! pages are in use, and so does every partition that holds a root-block map page, until that
-//! page records no table and goes back. Pages never move.
+//! pages are in use. A root-block map page goes back once it records no table; one that is the
+//! last page in use of its partition moves to another store partition with a free page, so that
+//! the partition goes back too. No other page ever moves.
 //!
 //! The state also names the root-block maps: pages of one bit per block of store memory, set for
 //! the root block of every table the store holds. A map page covers 32 partitions; the state
@@ -215,6 +216,40 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         get_partitioned_heap().free_store_partition(index * PARTITION_SIZE);
     }
 
+    /// Moves the root-block map page that is the last page in use of the store partition `index`
+    /// to another store partition with a free page, so that `index` goes back to the heap. Does
+    /// nothing for the first store partition, for a partition whose last page is no map page, or
+    /// when no other store partition has a free page.
+    unsafe fn move_lone_map(&mut self, index: usize) -> Result<(), Fault> {
+        let state = self.state();
+        if index == *self.store / PARTITION_SIZE {
+            return Ok(());
+        }
+        let Some(slot) = (*state)
+            .roots
+            .iter()
+            .position(|&map| map != 0 && map as usize / PARTITION_SIZE == index)
+        else {
+            return Ok(());
+        };
+        // The partition reads full while the new page is taken, so it comes from another one.
+        (*state).records[index].used = PAGES;
+        let new = if (*state).fullest() == 0 {
+            None
+        } else {
+            Some(self.page_alloc())
+        };
+        (*state).records[index].used = 1;
+        let Some(new) = new else {
+            return Ok(());
+        };
+        let new = new?;
+        let old = (*state).roots[slot];
+        core::ptr::copy_nonoverlapping(old as *const u8, new as *mut u8, PAGE as usize);
+        (*state).roots[slot] = new;
+        self.page_free(old)
+    }
+
     /// Creates the store when none exists: the first store partition, whose first pages become
     /// the state pages.
     unsafe fn init(&mut self) {
@@ -396,6 +431,9 @@ impl<'a, M: Memory> PageHost for StoreHost<'a, M> {
             }
             if used > (*state).records[(*state).current as usize].used {
                 (*state).current = index as u64;
+            }
+            if used == 1 {
+                return self.move_lone_map(index);
             }
         }
         Ok(())

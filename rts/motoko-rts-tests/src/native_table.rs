@@ -169,6 +169,8 @@ pub unsafe fn test() {
     assert_eq!(store.without_store(), without_store);
     test_root_map(&mut store);
     assert_eq!(store.without_store(), without_store);
+    test_map_moves(&mut store);
+    assert_eq!(store.without_store(), without_store);
 
     set_incremental_gc_state(None);
 }
@@ -420,4 +422,35 @@ fn test_root_map(store: &mut Store) {
     while !store.live.is_empty() {
         store.free(0);
     }
+}
+
+/// A root-block map page that is the last page in use of its partition moves to another store
+/// partition with a free page, so the partition goes back: table A's root takes the map page from a
+/// new partition, which A's rows then fill, and table B's root lies in a third partition; freeing A
+/// gives its partition back while B stays recorded.
+fn test_map_moves(store: &mut Store) {
+    println!("  Testing a map page left alone in its partition ...");
+    let a = partition_of(store.store as u64);
+    while store.live_in(a) < PAGES - STATE_PAGES as usize {
+        store.alloc();
+    }
+    let a_root = store.alloc();
+    let b = partition_of(a_root);
+    store.host().add_root(a_root).unwrap();
+    while store.live_in(b) < PAGES - 1 {
+        store.alloc();
+    }
+    let b_root = store.alloc();
+    assert!(a != b && b != partition_of(b_root));
+    store.host().add_root(b_root).unwrap();
+    store.host().remove_root(a_root).unwrap();
+    let n = store.live_in(b);
+    store.free_in(b, n);
+    assert!(!store.holds(b));
+    assert!(store.host().root(b_root).is_some());
+    store.host().remove_root(b_root).unwrap();
+    while !store.live.is_empty() {
+        store.free(0);
+    }
+    assert_eq!(store.counts().0, 1);
 }
