@@ -41,6 +41,8 @@
     `./` or a trailing slash, which before found no migration modules
     (#6492).
 
+  * perf: Candid decoding of variants with many cases is faster (#6513).
+
   * bugfix: storing a `?null` into a mutable location of type `?Null` (a
     `var`, a `[var ?Null]` element or a `var` field) skipped the garbage
     collector's write barrier, although `?null` is a heap object. A store
@@ -56,6 +58,9 @@
     field or `[var T]` element type from `Null` to an option type is now
     rejected as memory-incompatible. Another alias that kept `Null` could
     hold pointers that bypass the garbage collector's write barrier (#6583).
+
+  * bugfix: Object patterns on a type parameter bounded by an actor type
+    now work in compiled code (#6586).
 
 ## 2.2.8 (2026-12-07)
 
