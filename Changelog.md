@@ -7,7 +7,7 @@
   * bugfix: An un-annotated `let` or `var` whose initializer passes a function
     with an early `return` to a generic function could be given too narrow a
     type. Such declarations are now rejected (M0284) and need an annotation
-    (#NNNN).
+    (#6590).
 
 ## 2.2.9 (2026-12-10)
 
