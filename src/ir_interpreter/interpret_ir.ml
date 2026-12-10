@@ -751,7 +751,7 @@ and match_pat pat v : val_env option =
   | TupP pats ->
     match_pats pats (V.as_tup v) V.Env.empty
   | ObjP pfs ->
-    if T.is_actor pat.note then
+    if T.(is_actor (promote pat.note)) then
       match_pat_fields_actor pfs v V.Env.empty
     else
       match_pat_fields pfs (V.as_obj v) V.Env.empty
