@@ -1,6 +1,6 @@
 # Motoko compiler changelog
 
-## Next
+## 2.2.9 (2026-12-10)
 
 * motoko (`moc`)
 
