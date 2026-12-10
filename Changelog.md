@@ -1,5 +1,14 @@
 # Motoko compiler changelog
 
+## Next
+
+* motoko (`moc`)
+
+  * bugfix: An un-annotated `let` or `var` whose initializer passes a function
+    with an early `return` to a generic function could be given too narrow a
+    type. Such declarations are now rejected (M0284) and need an annotation
+    (#NNNN).
+
 ## 2.2.9 (2026-12-10)
 
 * motoko (`moc`)

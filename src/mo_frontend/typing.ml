@@ -5234,6 +5234,16 @@ and check_init env pat_opt exp at =
          "this uninitialized `let` can only use a simple identifier pattern `let <id> : <typ>`")
   | _ -> ()
 
+(* The pre-pass may skip parts of an initializer (non-final statements, loop
+   bodies, ...) and so miss a `return` that widens an inferred type argument.
+   The bound type came from the pre-pass; the full pass must not exceed it. *)
+and check_prepass_typ env at t t_bound =
+  if t_bound <> T.Pre && not (T.sub t t_bound) then
+    local_error env at "M0284"
+      "this initializer has type%a\nbut its declaration was first inferred to have type%a\n(a `return` in a function argument can cause this; annotate the declaration or the function's return type)"
+      display_typ_expand t
+      display_typ_expand t_bound
+
 and infer_dec env dec : T.typ =
   let t =
   match dec.it with
@@ -5275,7 +5285,10 @@ and infer_dec env dec : T.typ =
         {env with enclosing_modules = id.it :: env.enclosing_modules}
       | _ -> env in
     let t = infer_exp env' exp in
-    if not env.pre then check_init env (Some pat) exp dec.at;
+    if not env.pre then begin
+      check_init env (Some pat) exp dec.at;
+      check_prepass_typ env exp.at t pat.note
+    end;
     if !Flags.typechecker_combine_srcs then
       combine_pat_srcs env t pat;
     if not env.pre && T.is_unit (T.normalize t) then
@@ -5285,6 +5298,9 @@ and infer_dec env dec : T.typ =
     if not env.pre then begin
       let t = infer_exp env exp in
       check_init env None exp dec.at;
+      (match T.Env.find_opt id.it env.vals with
+       | Some (T.Mut t_bound, _, _, _) -> check_prepass_typ env exp.at t t_bound
+       | _ -> ());
       if !Flags.typechecker_combine_srcs then
         combine_id_srcs env t id;
       if T.is_unit (T.normalize t) then

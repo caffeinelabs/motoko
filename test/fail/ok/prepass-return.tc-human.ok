@@ -1,0 +1,32 @@
+error[M0284]: this initializer has type
+  Int
+but its declaration was first inferred to have type
+  Nat
+(a `return` in a function argument can cause this; annotate the declaration or the function's return type)
+    ┌─ prepass-return.mo:8:9
+  8 │  let r = app(1, func(v) { if c { return -5 }; v }); // reject
+    │          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 
+error[M0284]: this initializer has type
+  Int
+but its declaration was first inferred to have type
+  Nat
+(a `return` in a function argument can cause this; annotate the declaration or the function's return type)
+    ┌─ prepass-return.mo:11:9
+ 11 │  var w = app(1, func(v) { if c { return -5 }; v }); // reject
+    │          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 
+error[M0284]: this initializer has type
+  ?Nat
+but its declaration was first inferred to have type
+  Null
+(a `return` in a function argument can cause this; annotate the declaration or the function's return type)
+    ┌─ prepass-return.mo:13:9
+ 13 │  let l = app([1, 2], func(xs) { for x in xs.values() { if x > 1 { return ?x } }; null }); // reject
+    │          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 
+error[M0284]: this initializer has type
+  Any
+but its declaration was first inferred to have type
+  Nat
+(a `return` in a function argument can cause this; annotate the declaration or the function's return type)
+    ┌─ prepass-return.mo:15:9
+ 15 │  let t = app(1, func(v) { if c { return "five" }; v }); // reject
+    │          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 

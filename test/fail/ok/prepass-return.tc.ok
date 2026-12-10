@@ -1,0 +1,20 @@
+prepass-return.mo:8.9-8.50: type error [M0284], this initializer has type
+  Int
+but its declaration was first inferred to have type
+  Nat
+(a `return` in a function argument can cause this; annotate the declaration or the function's return type)
+prepass-return.mo:11.9-11.50: type error [M0284], this initializer has type
+  Int
+but its declaration was first inferred to have type
+  Nat
+(a `return` in a function argument can cause this; annotate the declaration or the function's return type)
+prepass-return.mo:13.9-13.88: type error [M0284], this initializer has type
+  ?Nat
+but its declaration was first inferred to have type
+  Null
+(a `return` in a function argument can cause this; annotate the declaration or the function's return type)
+prepass-return.mo:15.9-15.54: type error [M0284], this initializer has type
+  Any
+but its declaration was first inferred to have type
+  Nat
+(a `return` in a function argument can cause this; annotate the declaration or the function's return type)
