@@ -944,7 +944,7 @@ pub(crate) unsafe fn memory_compatible(
                 rel, old_format, variance, order, typtbl1, typtbl2, end1, end2, t11, t21, false,
             )
         }
-        (IDL_PRIM_null, IDL_CON_opt) => true,
+        (IDL_PRIM_null, IDL_CON_opt) => variance != TypeVariance::Invariance,
         (_, IDL_CON_opt) => false,
         (IDL_CON_vec, IDL_CON_vec) => {
             let t11 = sleb128_decode(&mut tb1);
