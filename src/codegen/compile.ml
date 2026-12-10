@@ -6210,14 +6210,18 @@ module RTS_Exports = struct
       })
     end;
 
-    (* Keep a memory reserve when in update or init state.
-       This reserve can be used by queries, composite queries, and upgrades. *)
+    (* Keep a memory reserve when in update state, or in init state outside an upgrade.
+       This reserve can be used by queries, composite queries, and upgrades, also by the
+       migrations and field initializers an upgrade runs in init state. *)
     let keep_memory_reserve_fi = E.add_fun env "keep_memory_reserve" (
       Func.of_body env [] [I32Type] (fun env ->
         Lifecycle.get env ^^
         compile_eq_const Lifecycle.(int_of_state InUpdate) ^^
         Lifecycle.get env ^^
         compile_eq_const Lifecycle.(int_of_state InInit) ^^
+        IC.get_run_post_upgrade env ^^
+        compile_eq_const 0L ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.And)) ^^
         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         Bool.to_rts_int32
       )
@@ -6269,12 +6273,16 @@ module RTS_Exports = struct
       edesc = nr (FuncExport (nr ic0_time_fi))
     });
 
-    (* Keep a memory reserve when in update or init state.
-    This reserve can be used by queries, composite queries, and (graph-copy) upgrades. *)
+    (* Keep a memory reserve when in update state, or in init state outside an upgrade.
+    This reserve can be used by queries, composite queries, and (graph-copy) upgrades, also by
+    the migrations and field initializers an upgrade runs in init state. *)
     let keep_memory_reserve_fi = E.add_fun env "keep_memory_reserve" (
       Func.of_body env [] [I32Type] (fun env ->
         Lifecycle.(is_in int_of_state InUpdate) ^^
         Lifecycle.(is_in int_of_state InInit) ^^
+        IC.get_run_post_upgrade env ^^
+        compile_eq_const 0L ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.And)) ^^
         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         Bool.to_rts_int32
       )
