@@ -24,7 +24,7 @@
     bounded by an actor type, e.g. `let { ping } = x` with
     `x : A` and `A <: actor { ping : shared () -> async () }`, now projects
     the actor's method. Compiled code read it as a record field instead,
-    trapping or yielding a wrong function reference (#NNNN).
+    trapping or yielding a wrong function reference (#6586).
 
 ## 2.2.8 (2026-12-07)
 
