@@ -277,12 +277,26 @@ pub fn image_page_alloc<H: PageHost>(h: &mut H, tbl: u64) -> Result<u64, Fault> 
     Ok(p)
 }
 
-/// Returns an image page to the host at once, and takes it off area 15's count.
+/// The blocks of a page, as the root's count of blocks freed counts them.
+const PAGE_BLOCKS: u32 = 16;
+const _: () = assert!(PAGE_BLOCKS as u64 == BLOCKS_PER_PAGE);
+
+/// Returns an image page to the host at once, and takes it off area 15's count. It counts toward the next sweep
+/// as its 16 blocks freed would: a table that gives back most of its memory as image pages, emptied for example,
+/// still gets its areas 0 and 1 swept once it has freed about a sixteenth of its memory.
 pub fn image_page_free<H: PageHost>(h: &mut H, tbl: u64, p: u64) -> Result<(), Fault> {
     let mut rec = AreaRecord::read(h, tbl, IMAGE_AREA)?;
     rec.pages = rec.pages.checked_sub(1).ok_or(corrupt(ImageId::Runtime, Corruption::Count, tbl))?;
     h.page_free(p)?;
-    rec.write(h, tbl, IMAGE_AREA)
+    rec.write(h, tbl, IMAGE_AREA)?;
+    let r = h.get_mut(Region::Block(tbl))?;
+    let was = rd_u32(r, root::FREED)?;
+    put_u32(r, root::FREED, was.wrapping_add(PAGE_BLOCKS))?;
+    // One of the page's blocks brings the count to SWEEP_DUE.
+    if SWEEP_DUE.wrapping_sub(was).wrapping_sub(1) < PAGE_BLOCKS {
+        put_u8(r, root::FREEING, rd_u8(r, root::FREEING)? | SWEEP)?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- giving back wholly free pages

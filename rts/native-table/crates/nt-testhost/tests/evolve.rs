@@ -495,7 +495,8 @@ fn a_dropped_field_queues_every_sealed_group_and_upkeep_rewrites_those_that_free
         assert_eq!((before.0.len(), tb.wake().unwrap()), (3, Wake::Later));
         assert_eq!(tb.maintain(&TestBudget::new(u64::MAX)).unwrap(), Progress::Done);
         assert_eq!(group_pages(&tb), before.0, "no group rewritten");
-        assert_eq!(tb.host().live_pages(), before.1);
+        // No page more; the sweep the old schema page's freeing counts toward may give some back.
+        assert!(tb.host().live_pages() <= before.1);
         for &pg in &before.0 {
             let flags = buffer::u16_of(tb.host(), pg, page::P_FLAGS).unwrap();
             assert_eq!(flags & u64::from(page::PF_QUEUED), 0, "group page {pg} no longer queued");

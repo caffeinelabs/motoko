@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 
 use native_table::area::{AreaRecord, IMAGE_AREA, SWEEP_DUE};
-use native_table::consts::{BUFFER_BLOCKS_MAX, COMPACT_DEAD, GROUP_SLOTS, HUGE_VALUE, LONG_VALUE, PATCH_UNITS_PER_DIR};
+use native_table::consts::{
+    BLOCKS_PER_PAGE, BUFFER_BLOCKS_MAX, COMPACT_DEAD, GROUP_SLOTS, HUGE_VALUE, LONG_VALUE, PATCH_UNITS_PER_DIR,
+};
 use native_table::fault::Fault;
 use native_table::host::SWEEP;
 use native_table::mem::{put_u16, put_u64, rd_u16, rd_u32, rd_u64};
@@ -2093,4 +2095,41 @@ fn rewritten_groups_read_back() {
     });
     // Both forms were written, and read in turn by later rewrites.
     assert!(forms.contains(&(false, true)) && forms.contains(&(true, true)), "{forms:?}");
+}
+
+/// The pages of area `a` whose blocks are all on its free stack.
+fn wholly_free_pages(h: &VecHost, tbl: u64, a: u32) -> usize {
+    let mut per: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut b = AreaRecord::read(h, tbl, a).unwrap().free_head;
+    while b != 0 {
+        *per.entry(b & !0xFFFF).or_default() += 1;
+        b = rd_u64(h.get(Region::Block(b)).unwrap(), 0).unwrap();
+    }
+    per.values().filter(|&&n| n == BLOCKS_PER_PAGE).count()
+}
+
+/// A table emptied of rows whose values lie on image pages gives back, in its upkeep, the pages of area 0 that
+/// the rows' groups held: each image page it frees counts toward the sweep as its 16 blocks would.
+#[test]
+fn an_emptied_table_gives_back_its_wholly_free_pages() {
+    let img = schema(&[t::scalar(ty::NAT), t::scalar(ty::BLOB), t::scalar(ty::NAT)]).0;
+    let data = vec![7u8; 131_072];
+    let mut h = VecHost::new(FILLS[0]);
+    let (mut tb, _) = Table::create(&mut h, 7, &img).unwrap();
+    let mut sc = VecScratch::new(FILLS[0]);
+    let n = 2_000u64;
+    for k in 0..n {
+        tb.write_step().unwrap();
+        tb.upsert(&mut sc, &mut Src::new(&[(id(0), V::U(k)), (id(1), V::Bytes(data.clone())), (id(2), V::U(k))]))
+            .unwrap();
+    }
+    let peak = AreaRecord::read(tb.host(), tb.root(), 0).unwrap().held;
+    for k in 0..n {
+        tb.write_step().unwrap();
+        tb.remove(&mut sc, &mut Src::new(&[(id(0), V::U(k))])).unwrap();
+    }
+    assert_eq!(tb.maintain(&TestBudget::new(u64::MAX)).unwrap(), Progress::Done);
+    let held = AreaRecord::read(tb.host(), tb.root(), 0).unwrap().held;
+    assert!(held * 10 <= peak, "area 0 keeps {held} of {peak} pages");
+    assert!(wholly_free_pages(tb.host(), tb.root(), 0) <= 1);
 }
