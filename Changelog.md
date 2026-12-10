@@ -4,6 +4,17 @@
 
 * motoko (`moc`)
 
+  * bugfix: An upgrade's migrations and field initializers can use the
+    memory the runtime keeps in reserve for upgrades. Near the memory limit,
+    an upgrade whose migration allocated could trap with "Cannot grow memory"
+    while the reserve sat unused (#6587).
+
+## 2.2.9 (2026-12-10)
+
+* motoko (`moc`)
+
+  * perf: Candid decoding of variants with many cases is faster (#6513).
+
   * bugfix: storing a `?null` into a mutable location of type `?Null` (a
     `var`, a `[var ?Null]` element or a `var` field) skipped the garbage
     collector's write barrier, although `?null` is a heap object. A store
@@ -20,10 +31,8 @@
     rejected as memory-incompatible. Another alias that kept `Null` could
     hold pointers that bypass the garbage collector's write barrier (#6583).
 
-  * bugfix: An upgrade's migrations and field initializers can use the
-    memory the runtime keeps in reserve for upgrades. Near the memory limit,
-    an upgrade whose migration allocated could trap with "Cannot grow memory"
-    while the reserve sat unused (#6587).
+  * bugfix: Object patterns on a type parameter bounded by an actor type
+    now work in compiled code (#6586).
 
 ## 2.2.8 (2026-12-07)
 
