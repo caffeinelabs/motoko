@@ -894,6 +894,11 @@ and build_actor at chain ts (exp_opt : Ir.exp option) self_id es obj_typ =
     | Some n ->
       with_self n.it obj_typ ds
     | None -> ds in
+  let sig_ = match sig_ with
+    | T.Multi {chain; post} when !Mo_config.Flags.full_migration_types ->
+      T.Multi {chain = T.full_migrations chain post; post}
+    | _ -> sig_
+  in
   let meta =
     I.{ candid = candid;
         sig_ = T.string_of_stab_sig sig_} in

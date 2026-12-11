@@ -4,6 +4,13 @@
 
 * motoko (`moc`)
 
+  * feat: `--full-migration-types` types each migration of an enhanced
+    migration chain in the `.most` file as its transition between full stable
+    states, so each entry's result is the complete stable state after it.
+    With `--stable-baseline`, a recorded migration now matches a local one
+    that makes the recorded transition when run from the recorded domain, so
+    projects check against baselines of either shape (#6592).
+
   * bugfix: type parameters no longer print under a name another type
     parameter or type in scope already has. A stable type such as
     `type P<T, T_1>` next to `type T` printed as `P<T_1, T_1>`, so

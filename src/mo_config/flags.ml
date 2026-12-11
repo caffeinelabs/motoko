@@ -58,6 +58,7 @@ let explicit_enhanced_orthogonal_persistence = ref false
 let enhanced_migration : string option ref = ref None
 (* Last deployed .most for the resume-point boundary check *)
 let stable_baseline : string option ref = ref None
+let full_migration_types = ref false
 let share_code = ref false
 let stabilization_instruction_limit_default = {
   upgrade = 180_000_000_000L; (* 200 billion limit with 10% reserve *)

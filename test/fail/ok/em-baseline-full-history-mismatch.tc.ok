@@ -1,0 +1,8 @@
+enhanced-migration/enh-mig-full/m1.mo:0.1: type error [M0268], migration `m1` no longer matches the deployed history: it now has type
+  {} -> {a : Nat}
+but the stable baseline records
+  {} -> {a : Nat; c : Text}
+enhanced-migration/enh-mig-full/m2.mo:0.1: type error [M0268], migration `m2` no longer matches the deployed history: it now has type
+  (old : {a : Nat}) -> {b : Nat}
+but the stable baseline records
+  {a : Int; c : Text} -> {b : Nat; c : Text}
