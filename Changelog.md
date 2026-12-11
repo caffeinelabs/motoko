@@ -1,5 +1,16 @@
 # Motoko compiler changelog
 
+## Next
+
+* motoko (`moc`)
+
+  * feat: `moc --stable-squash <file.most> <migration>` prints an
+    enhanced-migration signature with every chain entry up to and including
+    `<migration>` replaced by one entry from `{}` to the stable state right
+    after it. Later entries and the actor section stay unchanged. Use it to
+    build the `--stable-baseline` for a project that squashes its applied
+    migrations into one file (#PR).
+
 ## 2.2.9 (2026-12-10)
 
 * motoko (`moc`)

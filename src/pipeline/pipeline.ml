@@ -292,6 +292,19 @@ let stable_compatible pre post : unit Diag.result =
   let* s2 = load_stab_sig post in
   Stability.match_stab_sig s1 s2
 
+let stable_squash path mig_lab : (string, string) result Diag.result =
+  let open Diag.Syntax in
+  let* s = load_stab_sig path in
+  Diag.return (
+    match s with
+    | Type.Single _ | Type.PrePost _ ->
+      Error (Printf.sprintf "%s has no enhanced migration chain" path)
+    | Type.Multi {chain; post} ->
+      match Type.squash_chain mig_lab chain post with
+      | None ->
+        Error (Printf.sprintf "migration `%s` is not in the chain of %s" mig_lab path)
+      | Some chain -> Ok (Type.string_of_stab_sig (Type.Multi {chain; post})))
+
 (* basic sanity checking of emitted stable signatures *)
 let validate_stab_sig s : unit Diag.result =
   let open Diag.Syntax in

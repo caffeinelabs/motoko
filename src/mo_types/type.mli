@@ -345,6 +345,10 @@ val pres : mig_lab option -> field list -> field list ->
 val pre : mig_lab option -> stab_sig -> (bool * field) list
 val post : stab_sig -> field list * mig_lab option
 
+(* The chain with every migration up to and including the given one replaced by
+   one migration from {} to the stable state right after it; None if absent *)
+val squash_chain : mig_lab -> field list -> field list -> field list option
+
 val mem_typ_of_pre : (bool * field) list -> typ
 
 val match_stab_sig : stab_sig -> stab_sig -> bool

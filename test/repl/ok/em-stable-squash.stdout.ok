@@ -1,0 +1,43 @@
+--- full.most ---
+// Version: 4.0.0
+{
+  "20260101_000000" : {} -> {_a : Nat; _notes : [Text]};
+  "20260201_000000" : {} -> {_name : Text};
+  "20260301_000000" : (old : {_a : Nat}) -> {_a : Int; _currency : Text}
+}
+actor  {
+  stable _a : Int;
+  stable _currency : Text;
+  stable _name : Text;
+  stable _notes : [Text]
+};
+--- squashed at 20260201_000000, before a pending migration ---
+// Version: 4.0.0
+{
+  "20260201_000000" : {} -> {_a : Nat; _name : Text; _notes : [Text]};
+  "20260301_000000" : (old : {_a : Nat}) -> {_a : Int; _currency : Text}
+}
+actor  {
+  stable _a : Int;
+  stable _currency : Text;
+  stable _name : Text;
+  stable _notes : [Text]
+};
+--- squashed at the last migration ---
+// Version: 4.0.0
+{
+  "20260301_000000" :
+    {} -> {_a : Int; _currency : Text; _name : Text; _notes : [Text]}
+}
+actor  {
+  stable _a : Int;
+  stable _currency : Text;
+  stable _name : Text;
+  stable _notes : [Text]
+};
+squashed project emits the squashed signature
+--- errors ---
+moc: --stable-squash: migration `20260401_000000` is not in the chain of full.most
+exit 1
+moc: --stable-squash: v1.most has no enhanced migration chain
+exit 1

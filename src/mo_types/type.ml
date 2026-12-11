@@ -2633,6 +2633,16 @@ let post = function
     post,
     Some ((Lib.List.last chain).lab)
 
+let squash_chain mig_lab chain post =
+  if not (List.exists (fun mf -> mf.lab = mig_lab) chain) then None else
+  (* the state right after mig_lab, as the later migrations and post demand it *)
+  let state, _ = pres (Some mig_lab) chain post in
+  let typ =
+    Func (Local, Returns, [], [Obj (Object, [], [])], [Obj (Object, List.map snd state, [])])
+  in
+  let later = List.filter (fun mf -> String.compare mf.lab mig_lab > 0) chain in
+  Some ({lab = mig_lab; typ; src = empty_src} :: later)
+
 let mem_typ_of_pre pre =
   Obj(Memory,
       List.map (fun (required, tf) -> {tf with typ = Opt (as_immut tf.typ)}) pre,
