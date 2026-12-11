@@ -4,6 +4,13 @@
 
 * motoko (`moc`)
 
+  * Upgrading a canister from classical to enhanced orthogonal persistence through
+    an actor class now requires
+    `(system C)(#upgrade_with_persistence { wasm_memory_persistence = #replace; canister = a })`:
+    the IC refuses to keep classical Wasm main memory for an enhanced module
+    (dfinity/ic#11168), so a plain `#upgrade a` fails there. Stable variables still
+    migrate. Documentation only; `moc` is unchanged (#6564).
+
   * bugfix: With `--sanity-checks`, `decodeUtf8` and `Principal.fromBlob` no
     longer trap on a `Blob` returned by `encodeUtf8` (#6589).
 

@@ -11,7 +11,11 @@ ingress $ID upgradeNodesReplaceMainMemory "DIDL\x00\x00"
 ingress $ID upgradeNodesKeepMainMemory "DIDL\x00\x00"
 ingress $ID go "DIDL\x00\x00"
 upgrade $ID map-mixed-upgrades/map1.mo ""
+# This fails: the nodes are still classical, and the IC refuses to keep classical
+# main memory for an enhanced module (dfinity/ic#11168):
 ingress $ID upgradeNodes "DIDL\x00\x00"
+# Migrating classical nodes to enhanced persistence needs `#replace`:
+ingress $ID upgradeNodesReplaceMainMemory "DIDL\x00\x00"
 ingress $ID go "DIDL\x00\x00"
 upgrade $ID map-mixed-upgrades/map1.mo ""
 ingress $ID upgradeNodes "DIDL\x00\x00"
