@@ -9,7 +9,7 @@
     `<migration>` replaced by one entry from `{}` to the stable state right
     after it. Later entries and the actor section stay unchanged. Use it to
     build the `--stable-baseline` for a project that squashes its applied
-    migrations into one file (#PR).
+    migrations into one file (#6592).
 
 ## 2.2.9 (2026-12-10)
 
