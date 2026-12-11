@@ -4,11 +4,12 @@
 
 * motoko (`moc`)
 
-  * bugfix: An upgrade's migrations and field initializers can use the
-    general part (256 MiB) of the memory the runtime keeps in reserve for
-    upgrades; the collector keeps its part. Near the memory limit, an upgrade
-    whose migration allocated could trap with "Cannot grow memory" while the
-    reserve sat unused (#6587).
+  * bugfix: An upgrade's migrations, field initializers, `preupgrade` and
+    `postupgrade` can use the general part (256 MiB) of the memory the runtime
+    keeps in reserve for upgrades; the collector keeps its part. Near the memory
+    limit, an upgrade whose migration allocated could trap with "Cannot grow
+    memory" while the reserve sat unused, and an upgrade hook could use up the
+    collector's part, after which every update trapped (#6587).
 
 ## 2.2.9 (2026-12-10)
 
