@@ -2261,18 +2261,9 @@ and vars_of_binds vs bs =
   List.map (fun b -> name_of_var vs (b.var, 0)) bs
 
 and name_of_var vs v =
-  let rec shadow vs' v =
-    match vs' with
-    | [] -> v
-    | v'::vs' -> shadow vs' (if fst v = fst v' then (fst v, snd v + 1) else v)
-  in
-  (* a suffixed name can still spell another name in scope, e.g. a type `T_1` *)
-  let rec fresh v =
-    if List.exists (fun v' -> string_of_var v' = string_of_var v) vs
-    then fresh (fst v, snd v + 1)
-    else v
-  in
-  fresh (shadow vs v)
+  match vs with
+  | [] -> v
+  | v'::vs' -> name_of_var vs' (if fst v = fst v' then (fst v, snd v + 1) else v)
 
 and pp_bind vs ppf (v, {bound; _}) =
   if bound = Any then
@@ -2642,15 +2633,33 @@ let post = function
     post,
     Some ((Lib.List.last chain).lab)
 
-let squash_chain mig_lab chain post =
-  if not (List.exists (fun mf -> mf.lab = mig_lab) chain) then None else
-  (* the state right after mig_lab, as the later migrations and post demand it *)
-  let state, _ = pres (Some mig_lab) chain post in
-  let typ =
-    Func (Local, Returns, [], [Obj (Object, [], [])], [Obj (Object, List.map snd state, [])])
+(* the stable fields after a migration of type [mig_typ] runs on [tfs] *)
+let apply_migration mig_typ tfs =
+  let (dom, rng) = as_migration mig_typ in
+  rng @ List.filter (fun tf ->
+      lookup_val_field_opt tf.lab dom = None &&
+      lookup_val_field_opt tf.lab rng = None) tfs
+  |> List.sort compare_field
+
+let full_migrations chain post =
+  let start, _ = pres None chain post in
+  let _, rev_chain =
+    chain |> List.fold_left (fun (pre, acc) mf ->
+      let post = apply_migration mf.typ pre in
+      let typ = Func (Local, Returns, [], [Obj (Object, pre, [])], [Obj (Object, post, [])]) in
+      (post, {mf with typ} :: acc))
+      (List.map snd start, [])
   in
-  let later = List.filter (fun mf -> String.compare mf.lab mig_lab > 0) chain in
-  Some ({lab = mig_lab; typ; src = empty_src} :: later)
+  List.rev rev_chain
+
+let migration_matches mig_typ recorded =
+  let (dom, _) = as_migration mig_typ in
+  let (pre, post) = as_migration recorded in
+  List.for_all (fun tf ->
+    match lookup_val_field_opt tf.lab pre with
+    | Some t -> stable_sub (as_immut t) (as_immut tf.typ)
+    | None -> false) dom &&
+  eq (Obj (Object, post, [])) (Obj (Object, apply_migration mig_typ pre, []))
 
 let mem_typ_of_pre pre =
   Obj(Memory,
@@ -2679,17 +2688,11 @@ and match_stab_fields tfs1 tfs2 =
       | Lib.That (required, _) -> not required
       | Lib.Both (tf1, (_, tf2)) -> stable_sub (as_immut tf1.typ) (as_immut tf2.typ))
 
-let string_of_stab_sig ?(loaded = false) stab_sig : string =
-  (* a loaded signature's type names are already unique and stamped;
-     stamping them again would grow them on every load and print *)
-  let pp_stab_sig =
-    if loaded
-    then let module Pretty = MakePretty(ElideStamps) in Pretty.pp_stab_sig
-    else let module Pretty = MakePretty(ParseableStamps) in Pretty.pp_stab_sig
-  in
+let string_of_stab_sig stab_sig : string =
+  let module Pretty = MakePretty(ParseableStamps) in
   (match stab_sig with
   | Single _ -> "// Version: 1.0.0\n"
   | PrePost _ -> "// Version: 3.0.0\n"
   | Multi _ -> "// Version: 4.0.0\n") ^
-  Format.asprintf "@[<v 0>%a@]@\n" (fun ppf -> pp_stab_sig ppf) stab_sig
+  Format.asprintf "@[<v 0>%a@]@\n" (fun ppf -> Pretty.pp_stab_sig ppf) stab_sig
 

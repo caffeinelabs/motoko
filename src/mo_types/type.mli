@@ -345,17 +345,20 @@ val pres : mig_lab option -> field list -> field list ->
 val pre : mig_lab option -> stab_sig -> (bool * field) list
 val post : stab_sig -> field list * mig_lab option
 
-(* The chain with every migration up to and including the given one replaced by
-   one migration from {} to the stable state right after it; None if absent *)
-val squash_chain : mig_lab -> field list -> field list -> field list option
+(* The chain with each migration typed as its transition between full stable
+   states, starting from the state the chain demands before its first one *)
+val full_migrations : field list -> field list -> field list
+
+(* Whether a migration of the given type has the recorded type: its own, or the
+   transition between full stable states it makes from the recorded domain *)
+val migration_matches : typ -> typ -> bool
 
 val mem_typ_of_pre : (bool * field) list -> typ
 
 val match_stab_sig : stab_sig -> stab_sig -> bool
 val match_stab_fields : field list -> (bool * field) list -> bool
 
-(* ~loaded: print the type names of a signature loaded from a .most as they are *)
-val string_of_stab_sig : ?loaded:bool -> stab_sig -> string
+val string_of_stab_sig : stab_sig -> string
 
 val motoko_runtime_information_type : typ
 

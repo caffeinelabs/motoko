@@ -1,0 +1,33 @@
+--- default ---
+// Version: 4.0.0
+{
+  "20260101_000000" : {} -> {var count : Nat; total : Nat};
+  "20260201_000000" : {} -> {name : Text};
+  "20260301_000000" : (old : {total : Nat}) -> {total : Int}
+}
+actor  {
+  stable var count : Nat;
+  stable name : Text;
+  stable total : Int
+};
+--- --full-migration-types ---
+// Version: 4.0.0
+{
+  "20260101_000000" : {} -> {var count : Nat; total : Nat};
+  "20260201_000000" :
+    {var count : Nat; total : Nat} ->
+      {var count : Nat; name : Text; total : Nat};
+  "20260301_000000" :
+    {var count : Nat; name : Text; total : Nat} ->
+      {var count : Nat; name : Text; total : Int}
+}
+actor  {
+  stable var count : Nat;
+  stable name : Text;
+  stable total : Int
+};
+--- full baseline ---
+whole chain: ok
+last migration only: ok
+--- recorded {} -> full state ---
+emits the recorded signature

@@ -4,12 +4,12 @@
 
 * motoko (`moc`)
 
-  * feat: `moc --stable-squash <file.most> <migration>` prints an
-    enhanced-migration signature with every chain entry up to and including
-    `<migration>` replaced by one entry from `{}` to the stable state right
-    after it. Later entries and the actor section stay unchanged. Use it to
-    build the `--stable-baseline` for a project that squashes its applied
-    migrations into one file (#6592).
+  * feat: `--full-migration-types` types each migration of an enhanced
+    migration chain in the `.most` file as its transition between full stable
+    states, so each entry's result is the complete stable state after it.
+    With `--stable-baseline`, a recorded migration now matches a local one
+    that makes the same transition from the recorded domain, so baselines
+    of either shape check the same way (#6592).
 
 ## 2.2.9 (2026-12-10)
 

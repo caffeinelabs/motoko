@@ -4870,7 +4870,7 @@ and check_migration_history env chain recorded at =
       let lab = T.migration_lab_of_filename file in
       let cmp = String.compare lab rf.T.lab in
       if cmp = 0 then begin
-        if not (T.eq typ rf.T.typ) then
+        if not (T.migration_matches typ rf.T.typ) then
           warn env (file_at file) "M0268"
             "migration `%s` no longer matches the deployed history: it now has type%a\nbut the stable baseline records%a"
             lab display_typ typ display_typ rf.T.typ;

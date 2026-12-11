@@ -10,7 +10,7 @@ let usage = "Usage: " ^ name ^ " [option] [file]\n       " ^ name ^ " [option] -
 
 (* Argument handling *)
 
-type mode = Default | Check | StableCompatible | StableSquash | Compile | Run | Interact | PrintDeps | Explain
+type mode = Default | Check | StableCompatible | Compile | Run | Interact | PrintDeps | Explain
 
 let mode = ref Default
 let args = ref []
@@ -25,8 +25,6 @@ let out_file = ref ""
 let interpret_ir = ref false
 let gen_source_map = ref false
 let explain_code = ref ""
-let squash_sig = ref ""
-let squash_mig = ref ""
 let stable_types = ref false
 let idl = ref false
 
@@ -51,13 +49,6 @@ let argspec =
       Arg.Unit (set_mode StableCompatible);
       ],
     "<pre> <post> test upgrade compatibility between stable-type signatures <pre> and <post>";
-  "--stable-squash",
-    Arg.Tuple [
-      Arg.Set_string squash_sig;
-      Arg.Set_string squash_mig;
-      Arg.Unit (set_mode StableSquash);
-      ],
-    "<file.most> <migration> print <file.most> with every migration up to <migration> squashed into one migration `<migration> : {} -> <stable state after it>` (to stdout, or to the -o file)";
   "--idl", Arg.Unit (fun () ->
     idl := true;
     set_mode Compile ()), (* similar to --stable-types *)
@@ -245,15 +236,6 @@ let process_files files : unit =
         Diag.run (Pipeline.stable_compatible pre post); (* exit 1 on error *)
         exit 0;
       | _ -> assert false
-    end
-  | StableSquash ->
-    if files <> [] then fail "moc: --stable-squash takes no source files";
-    begin match Diag.run (Pipeline.stable_squash !squash_sig !squash_mig) with
-    | Error msg -> fail "moc: --stable-squash: %s" msg
-    | Ok txt when !out_file = "" -> print_string txt
-    | Ok txt ->
-      let oc = open_out !out_file in
-      output_string oc txt; close_out oc
     end
   | Compile ->
     let file = single_file "compilation" files in

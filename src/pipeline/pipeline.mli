@@ -19,7 +19,6 @@ val print_deps: string -> unit
 val check_files  : ?enable_recovery:bool -> string list -> unit Diag.result
 
 val stable_compatible : string -> string -> unit Diag.result
-val stable_squash : string -> string -> (string, string) result Diag.result
 
 val generate_idl : string -> Idllib.Syntax.prog Diag.result
 
