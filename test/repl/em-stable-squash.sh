@@ -27,6 +27,17 @@ for project in squashed:20260201_000000 squashed-last:20260301_000000; do
   echo "$dir builds against the signature squashed at $at"
 done
 
+echo "--- a type parameter never spells another type name ---"
+cat > "$out/names.most" <<'MOST'
+// Version: 4.0.0
+type T = Nat;
+type T_1 = Text;
+type Box<T> = {v : T; tag : T_1};
+{ "a" : {} -> {x : Box<Int>; y : T} }
+actor { stable x : Box<Int>; stable y : T };
+MOST
+moc --stable-squash "$out/names.most" a
+
 echo "--- errors ---"
 moc --stable-squash "$out/full.most" 20260401_000000 2>&1 | sed "s|$out/||"
 echo "exit ${PIPESTATUS[0]}"

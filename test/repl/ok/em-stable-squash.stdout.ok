@@ -65,6 +65,18 @@ actor  {
 squashing again: unchanged
 squashed builds against the signature squashed at 20260201_000000
 squashed-last builds against the signature squashed at 20260301_000000
+--- a type parameter never spells another type name ---
+// Version: 4.0.0
+type Box<T_2> = {tag : T_1; v : T_2};
+type T = Nat;
+type T_1 = Text;
+{
+  "a" : {} -> {x : Box<Int>; y : T}
+}
+actor  {
+  stable x : Box<Int>;
+  stable y : T
+};
 --- errors ---
 moc: --stable-squash: migration `20260401_000000` is not in the chain of full.most
 exit 1
