@@ -42,8 +42,19 @@ impl Store {
 
     /// Takes a page and writes each block's reference into the block's first word.
     fn alloc(&mut self) -> u64 {
+        let page = self.host().page_alloc().unwrap();
+        self.hand_out(page)
+    }
+
+    /// Takes a page near `near`, as `alloc` takes one.
+    fn alloc_near(&mut self, near: u64) -> u64 {
+        let page = self.host().page_alloc_near(near).unwrap();
+        self.hand_out(page)
+    }
+
+    /// Writes each block's reference into the block's first word of `page`, just taken, and records it.
+    fn hand_out(&mut self, page: u64) -> u64 {
         let mut host = self.host();
-        let page = host.page_alloc().unwrap();
         let bytes = host.get_mut(Region::Page(page)).unwrap();
         for block in 0..PAGE / BLOCK {
             let at = (block * BLOCK) as usize;
@@ -172,6 +183,8 @@ pub unsafe fn test() {
     test_map_moves(&mut store);
     assert_eq!(store.without_store(), without_store);
     test_maps_wait_for_room(&mut store);
+    assert_eq!(store.without_store(), without_store);
+    test_alloc_near(&mut store);
     assert_eq!(store.without_store(), without_store);
 
     set_incremental_gc_state(None);
@@ -495,6 +508,32 @@ fn test_maps_wait_for_room(store: &mut Store) {
     assert!(store.host().root(below).is_some());
     store.host().remove_root(below).unwrap();
     store.host().remove_root(past).unwrap();
+    while !store.live.is_empty() {
+        store.free(0);
+    }
+    assert_eq!(store.counts().0, 1);
+}
+
+/// A page taken near another comes from that page's store partition while it has a free page, and from where
+/// any page would come once it is full; the partition other pages come from stays as it was.
+fn test_alloc_near(store: &mut Store) {
+    println!("  Testing pages taken near another ...");
+    let a = partition_of(store.store as u64);
+    while store.live_in(a) < PAGES - STATE_PAGES as usize {
+        store.alloc();
+    }
+    let near = store.alloc();
+    let b = partition_of(near);
+    assert_ne!(a, b);
+    // A page freed in the first partition makes it the one other pages come from.
+    store.free_in(a, 1);
+    assert_eq!(partition_of(store.alloc_near(near)), b);
+    assert_eq!(partition_of(store.alloc()), a);
+    while store.live_in(b) < PAGES {
+        assert_eq!(partition_of(store.alloc_near(near)), b);
+    }
+    let c = partition_of(store.alloc_near(near));
+    assert!(c != a && c != b);
     while !store.live.is_empty() {
         store.free(0);
     }

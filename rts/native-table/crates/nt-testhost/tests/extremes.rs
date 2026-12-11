@@ -348,6 +348,7 @@ fn run(s: &Schema, steps: u64, seed: u64, h: &mut VecHost, lh: &mut LogHash) -> 
     }
     maintain_all(&mut tb);
     let (kept, read) = check(&tb, s, &model);
+    let seals = open_group(tb.host(), tb.root());
     // Every row removed: no extremes left.
     for k in model.keys().copied().collect::<Vec<_>>() {
         assert!(tb.remove(&mut key_scratch(), &mut Src::new(&[(id(0), V::U(k))])).unwrap().0.is_some());
@@ -356,7 +357,6 @@ fn run(s: &Schema, steps: u64, seed: u64, h: &mut VecHost, lh: &mut LogHash) -> 
     check(&tb, s, &BTreeMap::new());
     maintain_all(&mut tb);
     check(&tb, s, &BTreeMap::new());
-    let seals = open_group(tb.host(), tb.root());
     assert!(seals >= 2, "groups sealed: {seals}");
     assert!(sealed_updates > 0, "sealed rows updated");
     trace.push((seals, kept, read));

@@ -444,6 +444,23 @@ impl<'a, M: Memory> PageHost for StoreHost<'a, M> {
         }
     }
 
+    /// A page from the store partition of `near` when it has a free page; the current partition stays as it was.
+    fn page_alloc_near(&mut self, near: u64) -> Result<u64, Fault> {
+        unsafe {
+            self.init();
+            let state = self.state();
+            let index = (near / PARTITION_SIZE as u64) as usize;
+            if !(*state).is_store_partition(index) || (*state).records[index].used == PAGES {
+                return self.page_alloc();
+            }
+            let current = (*state).current;
+            (*state).current = index as u64;
+            let page = self.page_alloc();
+            (*state).current = current;
+            page
+        }
+    }
+
     fn page_free(&mut self, p: u64) -> Result<(), Fault> {
         self.check(Region::Page(p))?;
         unsafe {

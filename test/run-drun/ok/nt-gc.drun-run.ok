@@ -50,15 +50,17 @@ debug.print: ({removed = 80_000; returned = 0; size = 120_000}, {large = 9_000_0
 ingress Completed: Reply: 0x4449444c0000
 debug.print: ({removed = 100_000; returned = 0; size = 100_000}, {large = 9_000_000; round = 25; wrong = 0})
 ingress Completed: Reply: 0x4449444c0000
-debug.print: ({removed = 120_000; returned = 0; size = 80_000}, {large = 9_000_000; round = 26; wrong = 0})
+debug.print: ({removed = 120_000; returned = 1; size = 80_000}, {large = 9_000_000; round = 26; wrong = 0})
 ingress Completed: Reply: 0x4449444c0000
-debug.print: ({removed = 140_000; returned = 0; size = 60_000}, {large = 9_000_000; round = 27; wrong = 0})
+debug.print: ({removed = 140_000; returned = 1; size = 60_000}, {large = 9_000_000; round = 27; wrong = 0})
 ingress Completed: Reply: 0x4449444c0000
 debug.print: ({removed = 160_000; returned = 1; size = 40_000}, {large = 9_000_000; round = 28; wrong = 0})
 ingress Completed: Reply: 0x4449444c0000
-debug.print: ({removed = 180_000; returned = 1; size = 20_000}, {large = 9_000_000; round = 29; wrong = 0})
+debug.print: ({removed = 180_000; returned = 2; size = 20_000}, {large = 9_000_000; round = 29; wrong = 0})
 ingress Completed: Reply: 0x4449444c0000
 debug.print: ({removed = 200_000; returned = 2; size = 0}, {large = 9_000_000; round = 30; wrong = 0})
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {returned = 3; size = 0}
 ingress Completed: Reply: 0x4449444c0000
 debug.print: ({added = 220_000; partitions = 3; size = 20_000}, {large = 9_000_000; round = 31; wrong = 0})
 ingress Completed: Reply: 0x4449444c0000

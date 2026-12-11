@@ -34,6 +34,12 @@ pub trait PageHost {
     fn read_write(&mut self, r: Region, wr: Region) -> Result<(&[u8], &mut [u8]), Fault>;
     /// A fresh page; its contents are unspecified (the crate writes before it reads).
     fn page_alloc(&mut self) -> Result<u64, Fault>;
+    /// A fresh page, as `page_alloc`, taken near the page holding `near` when the host has room there, so that the
+    /// pages of a table's structures stay together.
+    fn page_alloc_near(&mut self, near: u64) -> Result<u64, Fault> {
+        let _ = near;
+        self.page_alloc()
+    }
     /// Returns page p; nothing references it any more. O(1). n consecutive frees onto one of the
     /// host's free-page stacks change at most 1 + ⌈n/511⌉ of its 4 KiB blocks, plus host state.
     fn page_free(&mut self, p: u64) -> Result<(), Fault>;

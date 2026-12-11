@@ -7,7 +7,8 @@ import NativeTable "mo:native-table/NativeTable";
 // runs with the debug runtime's checks, and the collector runs after every message. Every row then
 // reads back right, in batches each followed by more garbage, and the arrays kept alive stay intact.
 // Then every row is removed, in batches each followed by more garbage, and the partitions the table
-// empties go back to the heap at once; a last batch of rows is added and reads back right
+// empties go back to the heap at once, the last once the emptied table's upkeep has run; a last batch
+// of rows is added and reads back right
 actor {
   type Row = { text : Text; n : Nat };
 
@@ -97,6 +98,16 @@ actor {
     Prim.debugPrint(debug_show ({ removed; size = rows.size(); returned }, garbage()))
   };
 
+  // The upkeep of the emptied table, run to its end, gives back the partitions its structures
+  // still held, which the table took while rows were added
+  public func upkeep() : async () {
+    let before = Prim.rts_heap_size();
+    while rows.maintain(1_000_000_000) {};
+    let after = Prim.rts_heap_size();
+    if after < before { returned += (before - after) / (64 * 1024 * 1024) };
+    Prim.debugPrint(debug_show ({ returned; size = rows.size() }))
+  };
+
   public func check() : async () {
     let stop = checked + batch;
     var wrong = 0;
@@ -144,5 +155,6 @@ actor {
 //CALL ingress remove "DIDL\x00\x00"
 //CALL ingress remove "DIDL\x00\x00"
 //CALL ingress remove "DIDL\x00\x00"
+//CALL ingress upkeep "DIDL\x00\x00"
 //CALL ingress add "DIDL\x00\x00"
 //CALL ingress check "DIDL\x00\x00"

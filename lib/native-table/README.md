@@ -337,7 +337,9 @@ many changed fields; drops a group with no row left; gives back part of the memo
 `clear()` removed; or gives back pages that removed rows left empty, which it looks for once removals
 have freed about a sixteenth of the table's memory since it last looked; `maintain` can go past
 `budget` by the step it started last. Each write already runs one step when work is pending. Call
-`maintain`, from a timer for example, for a table that receives no writes.
+`maintain`, from a timer for example, for a table that receives no writes. A table that removals
+leave empty, once it has filled a group of rows since it was made or last cleared, is cleared as
+`clear()` clears it, so that its upkeep gives back all but an empty table's memory.
 
 The newest rows, up to 4,096 of them, are kept unpacked until a group of rows fills. Once removals
 take every one of them, the write that removes the last frees the memory they took. Once they take

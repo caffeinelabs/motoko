@@ -53,6 +53,10 @@ use crate::tree::{Dir, Path};
 use layout::{Shape, Ty};
 use primary::Primary;
 
+/// The pages of areas 0 and 1 a cleared table keeps once its maintenance has given back what `clear` let go of:
+/// the root block's page and a page of its new structures.
+const CLEARED_PAGES: u64 = 2;
+
 /// A cell a host gives, or a cell the table hands out. `Arg { len }` in: a Text or Blob still in the message's
 /// argument, read through `RowSource::fill`; out: a value that does not lie in one piece of table memory,
 /// read through `Table::read_large`.
@@ -880,7 +884,7 @@ impl<'h, H: PageHost> Table<'h, H> {
         if self.no_null_rows()?
             && self.drop_null(scratch, src, leaves, row, rid, found.0, (node, i), &mut path, &mut kb)?
         {
-            return Ok((Some(rid), self.settle()?));
+            return Ok((Some(rid), self.settle_removal()?));
         }
         self.set_leaves(scratch, rid, row, leaves, src, &mut kb, &mut path)
     }
@@ -1071,7 +1075,7 @@ impl<'h, H: PageHost> Table<'h, H> {
         let found = read::live(&*self.host, self.root, rid);
         let row = self.live_key::<true>(&found, rid, e)?;
         self.drop_row(row, rid, &mut p, (node, i), &mut path, &mut kb, scratch)?;
-        Ok((Some(rid), self.settle()?))
+        Ok((Some(rid), self.settle_removal()?))
     }
 
     /// Takes the live row `rid`, lying at `row`, out of the primary index `p` (its entry at `(node, i)`, which
@@ -1126,7 +1130,7 @@ impl<'h, H: PageHost> Table<'h, H> {
                 _ => return Err(rt(Corruption::Link, rid)),
             }
         }
-        Ok((n, self.settle()?))
+        Ok((n, self.settle_removal()?))
     }
 
     /// Changes the table's row type to the one schema image `image` gives (`evolve::change`): the same rows
@@ -1144,6 +1148,20 @@ impl<'h, H: PageHost> Table<'h, H> {
     /// The maintenance state, written when it changes.
     fn settle(&mut self) -> Result<Wake, Fault> {
         jobs::settle(&mut *self.host, self.root)
+    }
+
+    /// `settle` after a write that removed rows. A table they left empty that has sealed a group since it was
+    /// made or last cleared, and holds more pages of areas 0 and 1 than a cleared table keeps, is cleared, so that
+    /// its maintenance gives back the pages its structures held, wherever they lie, and the table keeps only an
+    /// empty table's. Rows added and removed one at a time clear it at most once a group.
+    fn settle_removal(&mut self) -> Result<Wake, Fault> {
+        if self.len()? == 0 && root::u64_at(&*self.host, self.root, root::NEXT_GROUP)? > 1 {
+            let held = |a| crate::area::AreaRecord::read(&*self.host, self.root, a).map(|r| u64::from(r.held));
+            if held(0)?.saturating_add(held(1)?) > CLEARED_PAGES {
+                return self.clear();
+            }
+        }
+        self.settle()
     }
 
     /// The maintenance state, the freeing byte included, O(1).

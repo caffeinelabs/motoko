@@ -162,7 +162,7 @@ pub fn alloc_block<H: PageHost>(h: &mut H, tbl: u64, a: u32) -> Result<u64, Faul
         return Ok(h.block_of(newest, u32::from(bump)));
     }
     let mut rec = AreaRecord::read(h, tbl, a)?;
-    let p = h.page_alloc()?;
+    let p = h.page_alloc_near(tbl)?;
     let index = match rec.reuse.checked_sub(1) {
         Some(i) => {
             // A given-back entry names the next one to reuse; writing it takes no radix block.

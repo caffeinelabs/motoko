@@ -2133,3 +2133,43 @@ fn an_emptied_table_gives_back_its_wholly_free_pages() {
     assert!(held * 10 <= peak, "area 0 keeps {held} of {peak} pages");
     assert!(wholly_free_pages(tb.host(), tb.root(), 0) <= 1);
 }
+
+/// A table that removals leave empty is cleared, so that once its maintenance is done it keeps only a cleared
+/// table's pages, wherever its structures' pages lay; a row added and removed again and again clears it at most
+/// once a group.
+#[test]
+fn a_table_removals_leave_empty_keeps_only_a_cleared_tables_pages() {
+    let img = schema(&[t::scalar(ty::NAT), t::scalar(ty::BLOB), t::scalar(ty::NAT)]).0;
+    let row = |k: u64| [(id(0), V::U(k)), (id(1), V::Bytes(vec![7u8; 1_000])), (id(2), V::U(k))];
+    let mut h = VecHost::new(FILLS[0]);
+    let (mut tb, _) = Table::create(&mut h, 7, &img).unwrap();
+    let mut sc = VecScratch::new(FILLS[0]);
+    for k in 0..20_000u64 {
+        tb.write_step().unwrap();
+        tb.upsert(&mut sc, &mut Src::new(&row(k))).unwrap();
+    }
+    for k in 0..20_000u64 {
+        tb.write_step().unwrap();
+        tb.remove(&mut sc, &mut Src::new(&[(id(0), V::U(k))])).unwrap();
+    }
+    assert_eq!(tb.maintain(&TestBudget::new(u64::MAX)).unwrap(), Progress::Done);
+    // The root block's page, the schema page and a page of the new structures.
+    assert_eq!(tb.host().live_pages(), 3);
+    // A row added and removed again and again: a clear at most once a group of positions, and no growth.
+    let next_group = |tb: &Table<'_, VecHost>| root::u64_at(tb.host(), tb.root(), root::NEXT_GROUP).unwrap();
+    let (mut seals, mut clears, mut most) = (0, 0, 0);
+    for k in 0..3 * GROUP_SLOTS {
+        tb.write_step().unwrap();
+        let before = next_group(&tb);
+        tb.upsert(&mut sc, &mut Src::new(&row(k))).unwrap();
+        let after = next_group(&tb);
+        seals += usize::from(after > before);
+        tb.remove(&mut sc, &mut Src::new(&[(id(0), V::U(k))])).unwrap();
+        clears += usize::from(next_group(&tb) < after);
+        most = most.max(tb.host().live_pages());
+    }
+    assert!(clears >= 1 && clears <= seals, "{clears} clears, {seals} seals");
+    assert!(most <= 8, "{most} pages");
+    assert_eq!(tb.maintain(&TestBudget::new(u64::MAX)).unwrap(), Progress::Done);
+    assert!(tb.host().live_pages() <= 7);
+}

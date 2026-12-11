@@ -1522,7 +1522,7 @@ struct Digest {
     inserts: u64,
     deletes: usize,
     refused: u64,
-    /// The groups sealed before the table was emptied.
+    /// The most groups the table had sealed at a time.
     sealed: u64,
     pages: usize,
     /// A hash of the row ids the inserts took.
@@ -1551,7 +1551,7 @@ fn run(seed: u64, key: Kind, ops: u64, fill: u8) -> Digest {
     let mut rids = std::collections::hash_map::DefaultHasher::new();
     let mut last_rid: Option<u64> = None;
     let mut sealed = 0u64;
-    let (mut inserts, mut refused) = (0u64, 0u64);
+    let (mut inserts, mut refused, mut deletes, mut most) = (0u64, 0u64, 0usize, 0u64);
     let key_kind = s.cols[0].kind;
     // About every thousand writes, and no more than 25 times in a long run.
     let check_every = (700 + r.below(600)).max(ops / 25);
@@ -1624,6 +1624,12 @@ fn run(seed: u64, key: Kind, ops: u64, fill: u8) -> Digest {
                 let (n, _) = tb.remove_range(&mut scratch, ix, from.as_deref(), to.as_deref()).unwrap();
                 assert_eq!(n, gone.len() as u64, "index {ix}: the rows from {from:?} to {to:?}");
                 dead.extend(gone.iter().map(|k| m.remove(k).unwrap().0));
+                deletes += gone.len();
+                if m.is_empty() {
+                    // A table removals leave empty may be cleared: its row ids start again.
+                    dead.clear();
+                    last_rid = None;
+                }
                 check(&tb, &s, &m, &dead, &mut r);
             }
         }
@@ -1793,6 +1799,12 @@ fn run(seed: u64, key: Kind, ops: u64, fill: u8) -> Digest {
                 let was = m.remove(key).map(|e| e.0);
                 assert_eq!(gone, was, "remove {key:?}");
                 dead.extend(gone);
+                deletes += usize::from(gone.is_some());
+                if m.is_empty() {
+                    // A table removals leave empty may be cleared: its row ids start again.
+                    dead.clear();
+                    last_rid = None;
+                }
             }
             None => match r.below(4) {
                 0 => {
@@ -1824,19 +1836,22 @@ fn run(seed: u64, key: Kind, ops: u64, fill: u8) -> Digest {
         let open = nt_testhost::open_group(tb.host(), tbl);
         if open != sealed || (i + 1) % check_every == 0 || (draining && m.is_empty()) {
             sealed = open;
+            most = most.max(open);
             check(&tb, &s, &m, &dead, &mut r);
         }
         i += 1;
     }
     // Every row deleted and all maintenance run, the open group is filled with rows deleted as they go in,
-    // until it is sealed and dropped; three times, the last two with the same rows from an empty open group.
-    // The table then holds the image pages it was made with, and the blocks in use do not grow.
+    // until it is sealed and dropped, or until the table, emptied, is cleared; four times, the last three with
+    // the same rows. The table then holds the image pages it was made with, and the blocks in use do not grow
+    // from one cycle to the one after next, as a clear ends every other cycle.
     let mut tb = Table::open(&mut h, tbl).unwrap();
     maintain_all(&mut tb);
     check(&tb, &s, &m, &dead, &mut r);
     let mut cycle = |tb: &mut Table<'_, VecHost>, mut r: XorShift| {
         let open = nt_testhost::open_group(tb.host(), tbl);
-        while nt_testhost::open_group(tb.host(), tbl) == open {
+        let cleared = |tb: &Table<'_, VecHost>| root::u64_at(tb.host(), tbl, root::PARK_FIRST).unwrap() != 0;
+        while nt_testhost::open_group(tb.host(), tbl) == open && !cleared(tb) {
             let k = value(&mut r, key_kind);
             let cells = row_cells(&s, &row_of(&s, &mut r, k.clone()), &mut r);
             tb.upsert(&mut scratch, &mut Src::new(&cells)).unwrap();
@@ -1849,19 +1864,20 @@ fn run(seed: u64, key: Kind, ops: u64, fill: u8) -> Digest {
     let rows = r.next_u64() | 1;
     cycle(&mut tb, XorShift(rows));
     let first = cycle(&mut tb, XorShift(rows));
+    cycle(&mut tb, XorShift(rows));
     let second = cycle(&mut tb, XorShift(rows));
     assert_eq!(first.2, empty.2, "image pages once every row is deleted");
     assert!(
         second.0 <= first.0 && second.1 <= first.1,
-        "blocks in use after emptying twice: {first:?}, then {second:?}"
+        "blocks in use after emptying: {first:?}, two cycles later {second:?}"
     );
     check_pages(&tb);
     Digest {
         schema: (key_kind, s.cols.len() - 1, s.indexes.iter().map(|x| x.1.len()).collect()),
         inserts,
-        deletes: dead.len(),
+        deletes,
         refused,
-        sealed,
+        sealed: most,
         pages: tb.host().live_pages(),
         rids: rids.finish(),
     }
