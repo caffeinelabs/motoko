@@ -1,5 +1,16 @@
 # Motoko compiler changelog
 
+## Next
+
+* motoko (`moc`)
+
+  * Upgrading a canister from classical to enhanced orthogonal persistence through
+    an actor class now requires
+    `(system C)(#upgrade_with_persistence { wasm_memory_persistence = #replace; canister = a })`:
+    the IC refuses to keep classical Wasm main memory for an enhanced module
+    (dfinity/ic#11168), so a plain `#upgrade a` fails there. Stable variables still
+    migrate. Documentation only; `moc` is unchanged (#6564).
+
 ## 2.2.9 (2026-12-10)
 
 * motoko (`moc`)
@@ -28,13 +39,6 @@
 ## 2.2.8 (2026-12-07)
 
 * motoko (`moc`)
-
-  * Upgrading a canister from classical to enhanced orthogonal persistence through
-    an actor class now requires
-    `(system C)(#upgrade_with_persistence { wasm_memory_persistence = #replace; canister = a })`:
-    the IC refuses to keep classical Wasm main memory for an enhanced module
-    (dfinity/ic#11168), so a plain `#upgrade a` fails there. Stable variables still
-    migrate. Documentation only; `moc` is unchanged (#6564).
 
   * perf: right shifts of constants are evaluated at compile time, so
     `performanceCounter(0)` costs no extra instructions after #6545 (#6546).
