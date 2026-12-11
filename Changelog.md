@@ -1,5 +1,12 @@
 # Motoko compiler changelog
 
+## Next
+
+* motoko (`moc`)
+
+  * bugfix: With `--sanity-checks`, `decodeUtf8` and `Principal.fromBlob` no
+    longer trap on a `Blob` returned by `encodeUtf8` (#6589).
+
 ## 2.3.0 (2026-12-11)
 
 * motoko (`moc`)
