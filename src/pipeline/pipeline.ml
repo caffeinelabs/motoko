@@ -303,7 +303,7 @@ let stable_squash path mig_lab : (string, string) result Diag.result =
       match Type.squash_chain mig_lab chain post with
       | None ->
         Error (Printf.sprintf "migration `%s` is not in the chain of %s" mig_lab path)
-      | Some chain -> Ok (Type.string_of_stab_sig (Type.Multi {chain; post})))
+      | Some chain -> Ok (Type.string_of_stab_sig ~loaded:true (Type.Multi {chain; post})))
 
 (* basic sanity checking of emitted stable signatures *)
 let validate_stab_sig s : unit Diag.result =

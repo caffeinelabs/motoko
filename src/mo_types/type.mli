@@ -354,7 +354,8 @@ val mem_typ_of_pre : (bool * field) list -> typ
 val match_stab_sig : stab_sig -> stab_sig -> bool
 val match_stab_fields : field list -> (bool * field) list -> bool
 
-val string_of_stab_sig : stab_sig -> string
+(* ~loaded: print the type names of a signature loaded from a .most as they are *)
+val string_of_stab_sig : ?loaded:bool -> stab_sig -> string
 
 val motoko_runtime_information_type : typ
 

@@ -2670,11 +2670,17 @@ and match_stab_fields tfs1 tfs2 =
       | Lib.That (required, _) -> not required
       | Lib.Both (tf1, (_, tf2)) -> stable_sub (as_immut tf1.typ) (as_immut tf2.typ))
 
-let string_of_stab_sig stab_sig : string =
-  let module Pretty = MakePretty(ParseableStamps) in
+let string_of_stab_sig ?(loaded = false) stab_sig : string =
+  (* a loaded signature's type names are already unique and stamped;
+     stamping them again would grow them on every load and print *)
+  let pp_stab_sig =
+    if loaded
+    then let module Pretty = MakePretty(ElideStamps) in Pretty.pp_stab_sig
+    else let module Pretty = MakePretty(ParseableStamps) in Pretty.pp_stab_sig
+  in
   (match stab_sig with
   | Single _ -> "// Version: 1.0.0\n"
   | PrePost _ -> "// Version: 3.0.0\n"
   | Multi _ -> "// Version: 4.0.0\n") ^
-  Format.asprintf "@[<v 0>%a@]@\n" (fun ppf -> Pretty.pp_stab_sig ppf) stab_sig
+  Format.asprintf "@[<v 0>%a@]@\n" (fun ppf -> pp_stab_sig ppf) stab_sig
 
