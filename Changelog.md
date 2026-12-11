@@ -1,5 +1,14 @@
 # Motoko compiler changelog
 
+## Next
+
+* motoko (`moc`)
+
+  * bugfix: type parameters no longer print under a name another type
+    parameter or type in scope already has. A stable type such as
+    `type P<T, T_1>` next to `type T` printed as `P<T_1, T_1>`, so
+    `--stable-types` rejected the program's own signature with M0044 (#PR).
+
 ## 2.2.9 (2026-12-10)
 
 * motoko (`moc`)
