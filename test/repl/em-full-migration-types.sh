@@ -22,6 +22,12 @@ mkdir "$out/last"; cp "$src/migrations/20260301_000000.mo" "$out/last/"
 build -A=M0254 --enhanced-migration "$out/last" --stable-baseline "$out/full.most" \
   -o "$out/b.wasm" "$src/main.mo" && echo "last migration only: ok"
 
+echo "--- upgrade check between full signatures ---"
+# count is wider in the actors than 20260101_000000 produces it
+mkdir "$out/first-two"; cp "$src/migrations/20260101_000000.mo" "$src/migrations/20260201_000000.mo" "$out/first-two/"
+build --full-migration-types --enhanced-migration "$out/first-two" -o "$out/v1.wasm" "$src/v1.mo" &&
+moc --stable-compatible "$out/v1.most" "$out/full.most" && echo "adding a migration: compatible"
+
 echo "--- recorded {} -> full state ---"
 # from-empty.most records 20260201_000000 from {} to the full state after it;
 # replaced/ makes that transition in one local migration

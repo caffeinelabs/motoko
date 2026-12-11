@@ -1,5 +1,5 @@
 module {
-  public func migration(_ : {}) : { var count : Nat; name : Text; total : Nat } {
+  public func migration(_ : {}) : { var count : Int; name : Text; total : Nat } {
     { var count = 0; name = ""; total = 0 }
   }
 }
