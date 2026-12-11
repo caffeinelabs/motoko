@@ -84,4 +84,7 @@ let migration_args = [
   "--stable-baseline",
   Arg.String (fun s -> Flags.stable_baseline := Some s),
   "<file.most>  last deployed stable signature; with --enhanced-migration, checks the fields demanded at the chain's resume point against it: unexplained fields error (M0267), incompatible ones M0170/M0216, and deployed fields the upgrade would drop M0169";
+  "--full-migration-types",
+  Arg.Set Flags.full_migration_types,
+  " in the stable signature, type each migration of an --enhanced-migration chain as its transition between full stable states, rather than by the fields it consumes and produces"
 ]
