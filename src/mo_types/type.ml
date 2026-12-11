@@ -2633,33 +2633,37 @@ let post = function
     post,
     Some ((Lib.List.last chain).lab)
 
-(* the stable fields after a migration of type [mig_typ] runs on [tfs] *)
-let apply_migration mig_typ tfs =
-  let (dom, rng) = as_migration mig_typ in
-  rng @ List.filter (fun tf ->
-      lookup_val_field_opt tf.lab dom = None &&
-      lookup_val_field_opt tf.lab rng = None) tfs
-  |> List.sort compare_field
-
 let full_migrations chain post =
-  let start, _ = pres None chain post in
-  let _, rev_chain =
-    chain |> List.fold_left (fun (pre, acc) mf ->
-      let post = apply_migration mf.typ pre in
-      let typ = Func (Local, Returns, [], [Obj (Object, pre, [])], [Obj (Object, post, [])]) in
-      (post, {mf with typ} :: acc))
-      (List.map snd start, [])
+  (* the states the chain demands before each migration, then after the last *)
+  let _, states = pres None chain post in
+  let rec go mfs states =
+    match mfs, states with
+    | mf :: mfs', pre :: (post :: _ as states') ->
+      let obj tfs = Obj (Object, List.map snd tfs, []) in
+      {mf with typ = Func (Local, Returns, [], [obj pre], [obj post])} :: go mfs' states'
+    | _ -> []
   in
-  List.rev rev_chain
+  go chain states
 
 let migration_matches mig_typ recorded =
-  let (dom, _) = as_migration mig_typ in
+  is_migration mig_typ &&
+  let (dom, rng) = as_migration mig_typ in
   let (pre, post) = as_migration recorded in
-  List.for_all (fun tf ->
+  let sub_field t1 t2 = stable_sub (as_immut t1) (as_immut t2) in
+  (* run from the recorded domain, the migration makes the recorded transition *)
+  dom |> List.for_all (fun tf ->
     match lookup_val_field_opt tf.lab pre with
-    | Some t -> stable_sub (as_immut t) (as_immut tf.typ)
-    | None -> false) dom &&
-  eq (Obj (Object, post, [])) (Obj (Object, apply_migration mig_typ pre, []))
+    | Some t -> sub_field t tf.typ
+    | None -> false) &&
+  let out = rng @ List.filter (fun tf ->
+      lookup_val_field_opt tf.lab dom = None &&
+      lookup_val_field_opt tf.lab rng = None) pre
+  in
+  List.length out = List.length post &&
+  out |> List.for_all (fun tf ->
+    match lookup_val_field_opt tf.lab post with
+    | Some t -> sub_field tf.typ t
+    | None -> false)
 
 let mem_typ_of_pre pre =
   Obj(Memory,

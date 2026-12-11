@@ -26,5 +26,5 @@ echo "--- recorded {} -> full state ---"
 # from-empty.most records 20260201_000000 from {} to the full state after it;
 # replaced/ makes that transition in one local migration
 build --full-migration-types --enhanced-migration "$src/replaced/migrations" \
-  --stable-baseline "$src/from-empty.most" -o "$out/replaced.wasm" "$src/replaced/main.mo" &&
+  --stable-baseline "$src/from-empty.most" -o "$out/replaced.wasm" "$src/main.mo" &&
 diff "$src/from-empty.most" "$out/replaced.most" && echo "emits the recorded signature"

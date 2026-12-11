@@ -8,8 +8,8 @@
     migration chain in the `.most` file as its transition between full stable
     states, so each entry's result is the complete stable state after it.
     With `--stable-baseline`, a recorded migration now matches a local one
-    that makes the same transition from the recorded domain, so baselines
-    of either shape check the same way (#6592).
+    that makes the recorded transition when run from the recorded domain, so
+    projects check against baselines of either shape (#6592).
 
 ## 2.2.9 (2026-12-10)
 

@@ -4843,7 +4843,8 @@ and check_migration_function env typ at =
 
    On upgrade the chain resumes after the recorded head, so a recorded migration
    may be deleted only along with every older one (trimming), a kept one must
-   still have its recorded type, and a local migration sorting before the head
+   still make its recorded transition (see T.migration_matches), and a local
+   migration sorting before the head
    without being part of the history can never run. Each disagreement warns
    M0268 — an error by default — against the offending file.
    Both the directory and the recorded chain are sorted by the labels the

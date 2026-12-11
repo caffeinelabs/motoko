@@ -1,7 +1,7 @@
 error[M0268]: migration `m1` no longer matches the deployed history: it now has type
-  {} -> {a : Nat; c : Text}
+  {} -> {a : Nat}
 but the stable baseline records
-  {} -> {a : Int; c : Text}
+  {} -> {a : Nat; c : Text}
     ┌─ enhanced-migration/enh-mig-full/m1.mo:1:1
   1 │  module {
     │  ^ 

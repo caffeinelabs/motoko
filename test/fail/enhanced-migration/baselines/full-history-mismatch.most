@@ -1,6 +1,6 @@
 // Version: 4.0.0
 {
-  "m1" : {} -> {a : Int; c : Text};
+  "m1" : {} -> {a : Nat; c : Text};
   "m2" : {a : Int; c : Text} -> {b : Nat; c : Text}
 }
 actor  {

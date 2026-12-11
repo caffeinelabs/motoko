@@ -1,4 +1,4 @@
 module {
-  // Introduce a and c.
-  public func migration(_ : {}) : { a : Nat; c : Text } { { a = 0; c = "" } }
+  // Introduce a.
+  public func migration(_ : {}) : { a : Nat } { { a = 0 } }
 }
