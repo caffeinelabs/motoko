@@ -1,4 +1,5 @@
 use crate::constants::{GB, WASM_PAGE_SIZE};
+use crate::memory::GENERAL_MEMORY_RESERVE;
 use crate::memory::ic::keep_memory_reserve;
 use crate::rts_trap_with;
 use crate::types::Bytes;
@@ -22,25 +23,30 @@ const IC_MEMORY_CAPACITY_GRANULARITY: usize = 2 * GB;
 
 /// Page allocation. Ensures that the memory up to, but excluding, the given pointer is allocated.
 /// Ensure a memory reserve of at least one Wasm page depending on the canister state.
-/// `memory_reserve`: A memory reserve in bytes ensured during update and initialization calls.
-/// The reserve can be used by queries and upgrade calls.
+/// `memory_reserve`: A memory reserve in bytes ensured during update calls and installs. The
+/// reserve can be used by queries and upgrade calls; while an upgrade initializes the actor, only
+/// the general part of it, so the collector keeps the memory it needs afterwards.
 pub(crate) unsafe fn grow_memory(ptr: usize, memory_reserve: usize) {
     debug_assert!(memory_reserve <= GUARANTEED_MEMORY_CAPACITY);
-    let memory_demand =
-        if keep_memory_reserve() && ptr > GUARANTEED_MEMORY_CAPACITY - memory_reserve {
-            // Detect overflow of `ptr + memory_reserve`.
-            if ptr > usize::MAX - memory_reserve {
-                rts_trap_with("Cannot grow memory");
-            }
-            // The reserve will be pre-allocated as a way to check the main memory capacity.
-            // As the reserve can be substantial, this is only done when memory demand has
-            // grown beyond `GUARANTEED_MEMORY_CAPACITY`.
-            ptr + memory_reserve
-        } else {
-            // Either no reserve is needed or there is enough guaranteed memory capacity for the reserve,
-            // we can skip the pre-allocation of a reserve.
-            ptr
-        };
+    let memory_reserve = match keep_memory_reserve() {
+        0 => 0,
+        1 => memory_reserve.saturating_sub(GENERAL_MEMORY_RESERVE),
+        _ => memory_reserve,
+    };
+    let memory_demand = if memory_reserve > 0 && ptr > GUARANTEED_MEMORY_CAPACITY - memory_reserve {
+        // Detect overflow of `ptr + memory_reserve`.
+        if ptr > usize::MAX - memory_reserve {
+            rts_trap_with("Cannot grow memory");
+        }
+        // The reserve will be pre-allocated as a way to check the main memory capacity.
+        // As the reserve can be substantial, this is only done when memory demand has
+        // grown beyond `GUARANTEED_MEMORY_CAPACITY`.
+        ptr + memory_reserve
+    } else {
+        // Either no reserve is needed or there is enough guaranteed memory capacity for the reserve,
+        // we can skip the pre-allocation of a reserve.
+        ptr
+    };
     allocate_wasm_memory(Bytes(memory_demand));
 }
 
