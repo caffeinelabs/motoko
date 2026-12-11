@@ -350,6 +350,14 @@ val pres : mig_lab option -> field list -> field list ->
 val pre : mig_lab option -> stab_sig -> (bool * field) list
 val post : stab_sig -> field list * mig_lab option
 
+(* The chain with each migration typed as its transition between the full
+   stable states the chain demands before and after it *)
+val full_migrations : field list -> field list -> field list
+
+(* Whether a migration of the given type makes the recorded transition when run
+   from the recorded domain; a recorded own type matches it exactly *)
+val migration_matches : typ -> typ -> bool
+
 val mem_typ_of_pre : (bool * field) list -> typ
 
 val match_stab_sig : stab_sig -> stab_sig -> bool

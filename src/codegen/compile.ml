@@ -2047,22 +2047,29 @@ module Tagged = struct
     load_forwarding_pointer env ^^
     Heap.load_field tag_field
 
-  let sanity_check_tag line env tag =
-    let tag = int_of_tag tag in
-    let name = "sanity_check_tag_" ^ Int64.to_string tag ^
+  (* Traps unless the object carries one of the given tags *)
+  let sanity_check_tags line env tags =
+    let tags = List.map int_of_tag tags in
+    let name = "sanity_check_tag_" ^ String.concat "_" (List.map Int64.to_string tags) ^
                  (if TaggingScheme.debug then Int.to_string line else "")
     in
     if TaggingScheme.debug || !Flags.sanity then
       Func.share_code1 Func.Always env name ("obj", I64Type) [I64Type]
         (fun env get_obj ->
-         get_obj ^^
-         load_tag env  ^^
-         compile_unboxed_const tag ^^
-         compile_comparison I64Op.Eq ^^
+         let has_tag tag =
+           get_obj ^^
+           load_tag env  ^^
+           compile_unboxed_const tag ^^
+           compile_comparison I64Op.Eq in
+         has_tag (List.hd tags) ^^
+         G.concat_map (fun tag ->
+           has_tag tag ^^ G.i (Binary (Wasm_exts.Values.I64 I64Op.Or))) (List.tl tags) ^^
          E.else_trap_with env name ^^
          get_obj)
     else
       G.nop
+
+  let sanity_check_tag line env tag = sanity_check_tags line env [tag]
 
   let check_forwarding env unskewed =
     let name = "check_forwarding_" ^ if unskewed then "unskewed" else "skewed" in
@@ -3902,7 +3909,10 @@ module Blob = struct
        let (set_dst, get_dst) = new_local env "dst" in
        alloc env dst_sort (get_src ^^ len env) ^^ set_dst ^^
        get_dst ^^ payload_ptr_unskewed env ^^
-       get_src ^^ Tagged.sanity_check_tag __LINE__ env (Tagged.Blob src_sort) ^^
+       get_src ^^
+       (* A `Blob` from `encodeUtf8` keeps the text tag, see `Text.to_blob` *)
+       Tagged.sanity_check_tags __LINE__ env
+         (if src_sort = Tagged.B then Tagged.[Blob B; Blob T] else [Tagged.Blob src_sort]) ^^
        as_ptr_len env ^^
        Heap.memcpy env ^^
        get_dst

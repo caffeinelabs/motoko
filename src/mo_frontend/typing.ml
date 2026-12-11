@@ -4976,7 +4976,8 @@ and check_migration_function env typ at =
 
    On upgrade the chain resumes after the recorded head, so a recorded migration
    may be deleted only along with every older one (trimming), a kept one must
-   still have its recorded type, and a local migration sorting before the head
+   still make its recorded transition (see T.migration_matches), and a local
+   migration sorting before the head
    without being part of the history can never run. Each disagreement warns
    M0268 — an error by default — against the offending file.
    Both the directory and the recorded chain are sorted by the labels the
@@ -5003,7 +5004,7 @@ and check_migration_history env chain recorded at =
       let lab = T.migration_lab_of_filename file in
       let cmp = String.compare lab rf.T.lab in
       if cmp = 0 then begin
-        if not (T.eq typ rf.T.typ) then
+        if not (T.migration_matches typ rf.T.typ) then
           warn env (file_at file) "M0268"
             "migration `%s` no longer matches the deployed history: it now has type%a\nbut the stable baseline records%a"
             lab display_typ typ display_typ rf.T.typ;
