@@ -171,6 +171,8 @@ pub unsafe fn test() {
     assert_eq!(store.without_store(), without_store);
     test_map_moves(&mut store);
     assert_eq!(store.without_store(), without_store);
+    test_maps_wait_for_room(&mut store);
+    assert_eq!(store.without_store(), without_store);
 
     set_incremental_gc_state(None);
 }
@@ -449,6 +451,50 @@ fn test_map_moves(store: &mut Store) {
     assert!(!store.holds(b));
     assert!(store.host().root(b_root).is_some());
     store.host().remove_root(b_root).unwrap();
+    while !store.live.is_empty() {
+        store.free(0);
+    }
+    assert_eq!(store.counts().0, 1);
+}
+
+/// Map pages that are the only pages in use of their partition move once all of them fit in free
+/// pages of other store partitions: here two map pages, of the root blocks below and past 2 GiB,
+/// share a partition whose last other page is freed while the first partition has one free page,
+/// and they move when a second page there is freed.
+fn test_maps_wait_for_room(store: &mut Store) {
+    println!("  Testing map pages that wait for room ...");
+    // The root block past 2 GiB is never read, but the memory reaches it, as a table's would.
+    let past = 2 << 30;
+    let pages = |bytes: u64| bytes.div_ceil(PAGE) as usize;
+    let have = core::arch::wasm64::memory_size(0);
+    if have < pages(past + PAGE) {
+        assert_ne!(
+            core::arch::wasm64::memory_grow(0, pages(past + PAGE) - have),
+            usize::MAX
+        );
+    }
+    let a = partition_of(store.store as u64);
+    while store.live_in(a) < PAGES - STATE_PAGES as usize {
+        store.alloc();
+    }
+    let data = store.alloc();
+    let b = partition_of(data);
+    let below = *store
+        .live
+        .iter()
+        .rev()
+        .find(|&&p| partition_of(p) == a)
+        .unwrap();
+    store.host().add_root(below).unwrap();
+    store.host().add_root(past).unwrap();
+    store.free_in(a, 1);
+    store.free(store.live.iter().position(|&p| p == data).unwrap());
+    assert!(store.holds(b));
+    store.free_in(a, 1);
+    assert!(!store.holds(b));
+    assert!(store.host().root(below).is_some());
+    store.host().remove_root(below).unwrap();
+    store.host().remove_root(past).unwrap();
     while !store.live.is_empty() {
         store.free(0);
     }

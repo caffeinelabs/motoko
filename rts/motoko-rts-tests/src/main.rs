@@ -2,7 +2,7 @@
 #![allow(static_mut_refs)]
 // Edition-2024 defer: rewriting every unsafe-op-in-unsafe-fn call site is a separate task.
 #![allow(unsafe_op_in_unsafe_fn)]
-#![feature(proc_macro_hygiene)]
+#![feature(proc_macro_hygiene, simd_wasm64)]
 
 #[macro_use]
 mod print;

@@ -19,9 +19,10 @@
 //! heap hands out. A freed page goes onto its own partition's stack, and that partition becomes
 //! the current one when it now has more pages in use. A partition left with no page in use goes
 //! back to the heap at once. The first partition stays while the store exists, since the state
-//! pages are in use. A root-block map page goes back once it records no table; one that is the
-//! last page in use of its partition moves to another store partition with a free page, so that
-//! the partition goes back too. No other page ever moves.
+//! pages are in use. A root-block map page goes back once it records no table. When the pages in
+//! use of a partition other than the first are all map pages, they move to free pages of other
+//! store partitions as soon as all of them fit, so that the partition goes back too. No other page
+//! ever moves.
 //!
 //! The state also names the root-block maps: pages of one bit per block of store memory, set for
 //! the root block of every table the store holds. A map page covers 32 partitions; the state
@@ -67,6 +68,9 @@ const MAP_BLOCKS: u64 = PAGE * 8;
 /// Partitions one root-block map page covers.
 const MAP_PARTITIONS: usize = (MAP_BLOCKS * BLOCK) as usize / PARTITION_SIZE;
 
+/// Root-block map pages of the largest memory: the slots of `State::roots`.
+const MAP_SLOTS: usize = MAX_PARTITIONS / MAP_PARTITIONS;
+
 /// Pages at the start of the first store partition that hold the `State`: its record of each
 /// partition takes more than one page.
 pub const STATE_PAGES: u16 = 2;
@@ -80,7 +84,7 @@ struct State {
     /// at a fixed place.
     partitions: StorePartitions,
     /// The root-block map page of each run of `MAP_PARTITIONS` partitions, 0 for none.
-    roots: [u64; MAX_PARTITIONS / MAP_PARTITIONS],
+    roots: [u64; MAP_SLOTS],
     /// The partition new pages come from. 0 when none is picked: partition 0 holds the static
     /// space and is never a store partition, and its record reads full, so the next page taken
     /// picks a partition.
@@ -216,38 +220,70 @@ impl<'a, M: Memory> StoreHost<'a, M> {
         get_partitioned_heap().free_store_partition(index * PARTITION_SIZE);
     }
 
-    /// Moves the root-block map page that is the last page in use of the store partition `index`
-    /// to another store partition with a free page, so that `index` goes back to the heap. Does
-    /// nothing for the first store partition, for a partition whose last page is no map page, or
-    /// when no other store partition has a free page.
-    unsafe fn move_lone_map(&mut self, index: usize) -> Result<(), Fault> {
+    /// Moves the root-block map pages out of every store partition, other than the first, whose
+    /// pages in use are all map pages, into free pages of other store partitions, so that those
+    /// partitions go back to the heap. A partition's map pages move only when all of them fit.
+    unsafe fn move_maps(&mut self) -> Result<(), Fault> {
         let state = self.state();
-        if index == *self.store / PARTITION_SIZE {
+        let first = *self.store / PARTITION_SIZE;
+        // No root block, and so no map page slot in use, lies past the memory.
+        let bytes = core::arch::wasm64::memory_size(0) as u64 * PAGE;
+        let slots = MAP_SLOTS.min(bytes.div_ceil(MAP_BLOCKS * BLOCK) as usize);
+        let maps_in = move |index: usize| {
+            let roots = unsafe { &(&(*state).roots)[..slots] };
+            roots
+                .iter()
+                .filter(|&&map| map != 0 && map as usize / PARTITION_SIZE == index)
+                .count()
+        };
+        let maps_only = move |map: u64| {
+            let index = map as usize / PARTITION_SIZE;
+            let used = unsafe { (*state).records[index].used } as usize;
+            map != 0 && index != first && used <= slots && used == maps_in(index)
+        };
+        if !(&(*state).roots)[..slots].iter().any(|&map| maps_only(map)) {
             return Ok(());
         }
-        let Some(slot) = (*state)
-            .roots
-            .iter()
-            .position(|&map| map != 0 && map as usize / PARTITION_SIZE == index)
-        else {
-            return Ok(());
-        };
-        // The partition reads full while the new page is taken, so it comes from another one.
-        (*state).records[index].used = PAGES;
-        let new = if (*state).fullest() == 0 {
-            None
-        } else {
-            Some(self.page_alloc())
-        };
-        (*state).records[index].used = 1;
-        let Some(new) = new else {
-            return Ok(());
-        };
-        let new = new?;
-        let old = (*state).roots[slot];
-        core::ptr::copy_nonoverlapping(old as *const u8, new as *mut u8, PAGE as usize);
-        (*state).roots[slot] = new;
-        self.page_free(old)
+        // Such a partition reads full while map pages move, so that none moves into one.
+        let mut sources = [0u16; MAP_SLOTS];
+        let mut count = 0;
+        for slot in 0..slots {
+            let map = (*state).roots[slot];
+            if maps_only(map) {
+                let index = map as usize / PARTITION_SIZE;
+                sources[count] = index as u16;
+                count += 1;
+                (*state).records[index].used = PAGES;
+            }
+        }
+        let mut free = 0;
+        for (word, &bits) in (*state).partitions.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let index = word * 64 + bits.trailing_zeros() as usize;
+                free += (PAGES - (*state).records[index].used) as usize;
+                bits &= bits - 1;
+            }
+        }
+        for &index in &sources[..count] {
+            let index = index as usize;
+            let maps = maps_in(index);
+            if maps > free {
+                (*state).records[index].used = maps as u16;
+                continue;
+            }
+            for slot in 0..slots {
+                let old = (*state).roots[slot];
+                if old != 0 && old as usize / PARTITION_SIZE == index {
+                    let new = self.page_alloc()?;
+                    core::ptr::copy_nonoverlapping(old as *const u8, new as *mut u8, PAGE as usize);
+                    (*state).roots[slot] = new;
+                }
+            }
+            free -= maps;
+            self.free_partition(index);
+        }
+        Ok(())
     }
 
     /// Creates the store when none exists: the first store partition, whose first pages become
@@ -273,7 +309,7 @@ impl<'a, M: Memory> StoreHost<'a, M> {
     /// bit in that page; `None` before the store exists or past the largest memory.
     fn map_bit(&self, address: u64) -> Option<(usize, u64)> {
         let slot = (address / BLOCK / MAP_BLOCKS) as usize;
-        if *self.store == 0 || slot >= MAX_PARTITIONS / MAP_PARTITIONS {
+        if *self.store == 0 || slot >= MAP_SLOTS {
             return None;
         }
         Some((slot, address / BLOCK % MAP_BLOCKS))
@@ -432,10 +468,7 @@ impl<'a, M: Memory> PageHost for StoreHost<'a, M> {
             if used > (*state).records[(*state).current as usize].used {
                 (*state).current = index as u64;
             }
-            if used == 1 {
-                return self.move_lone_map(index);
-            }
+            self.move_maps()
         }
-        Ok(())
     }
 }
