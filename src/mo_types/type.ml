@@ -2258,12 +2258,22 @@ and pp_tag vs ppf {lab; typ; src} =
     fprintf ppf "@[<2>#%s :@ %a@]" lab (pp_typ' vs) typ
 
 and vars_of_binds vs bs =
-  List.map (fun b -> name_of_var vs (b.var, 0)) bs
+  (* each binder also avoids the names chosen for its earlier siblings *)
+  List.fold_left (fun vs' b -> vs' @ [name_of_var (vs' @ vs) (b.var, 0)]) [] bs
 
 and name_of_var vs v =
-  match vs with
-  | [] -> v
-  | v'::vs' -> name_of_var vs' (if fst v = fst v' then (fst v, snd v + 1) else v)
+  let rec shadow vs' v =
+    match vs' with
+    | [] -> v
+    | v'::vs' -> shadow vs' (if fst v = fst v' then (fst v, snd v + 1) else v)
+  in
+  (* a suffixed name can still spell another name in scope, e.g. a type `T_1` *)
+  let rec fresh v =
+    if List.exists (fun v' -> string_of_var v' = string_of_var v) vs
+    then fresh (fst v, snd v + 1)
+    else v
+  in
+  fresh (shadow vs v)
 
 and pp_bind vs ppf (v, {bound; _}) =
   if bound = Any then
