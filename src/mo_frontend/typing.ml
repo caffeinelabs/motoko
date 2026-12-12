@@ -5235,6 +5235,25 @@ and check_init env pat_opt exp at =
          "this uninitialized `let` can only use a simple identifier pattern `let <id> : <typ>`")
   | _ -> ()
 
+(* The pre-pass may skip parts of an initializer (non-final statements, loop
+   bodies, ...) and so miss a `return` that widens an inferred type argument.
+   The bound type came from the pre-pass; the full pass must not exceed it.
+   The full-pass type [t] is the right one, so suggest annotating with it. *)
+and check_prepass_typ env binder t t_bound =
+  if t_bound <> T.Pre && not (T.sub t t_bound) then
+    let typ = T.string_of_typ t in
+    let at, what, annot = match binder with
+      | `Let {it = VarP id; at; _} ->
+        at, Printf.sprintf "`%s`" id.it, Printf.sprintf "%s : %s" id.it typ
+      | `Let pat ->
+        pat.at, "this pattern", Printf.sprintf "<pattern> : %s" typ
+      | `Var (id : id) ->
+        id.at, Printf.sprintf "`%s`" id.it, Printf.sprintf "var %s : %s" id.it typ
+    in
+    local_error env at "M0284"
+      ~spans:[primary env at "help: add a type annotation: `%s`" annot]
+      "cannot infer the type of %s because of a `return` in a function argument" what
+
 and infer_dec env dec : T.typ =
   let t =
   match dec.it with
@@ -5276,7 +5295,10 @@ and infer_dec env dec : T.typ =
         {env with enclosing_modules = id.it :: env.enclosing_modules}
       | _ -> env in
     let t = infer_exp env' exp in
-    if not env.pre then check_init env (Some pat) exp dec.at;
+    if not env.pre then begin
+      check_init env (Some pat) exp dec.at;
+      check_prepass_typ env (`Let pat) t pat.note
+    end;
     if !Flags.typechecker_combine_srcs then
       combine_pat_srcs env t pat;
     if not env.pre && T.is_unit (T.normalize t) then
@@ -5286,6 +5308,9 @@ and infer_dec env dec : T.typ =
     if not env.pre then begin
       let t = infer_exp env exp in
       check_init env None exp dec.at;
+      (match T.Env.find_opt id.it env.vals with
+       | Some (T.Mut t_bound, _, _, _) -> check_prepass_typ env (`Var id) t t_bound
+       | _ -> ());
       if !Flags.typechecker_combine_srcs then
         combine_id_srcs env t id;
       if T.is_unit (T.normalize t) then

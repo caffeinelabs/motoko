@@ -4,6 +4,11 @@
 
 * motoko (`moc`)
 
+  * bugfix: An un-annotated `let` or `var` whose initializer passes a function
+    with an early `return` to a generic function could be given too narrow a
+    type. Such declarations are now rejected (M0284) and need an annotation
+    (#6590).
+
   * bugfix: With `--sanity-checks`, `decodeUtf8` and `Principal.fromBlob` no
     longer trap on a `Blob` returned by `encodeUtf8` (#6589).
 

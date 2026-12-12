@@ -228,6 +228,7 @@ let error_codes : (string * string option) list =
     "M0274", Some([%blob "lang_utils/error_codes/M0274.md"]); (* Reserved keyword used as an identifier *)
     "M0275", Some([%blob "lang_utils/error_codes/M0275.md"]); (* Unparenthesized head requires braced branches/body *)
     "M0277", Some([%blob "lang_utils/error_codes/M0277.md"]); (* Function body spells out the implicit `async` *)
+    "M0284", Some([%blob "lang_utils/error_codes/M0284.md"]); (* Declaration type cannot be inferred because of a `return` in a function argument *)
   ]
 
 (** Message codes that can be both used as warnings and errors *)
