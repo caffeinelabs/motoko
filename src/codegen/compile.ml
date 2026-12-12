@@ -6254,10 +6254,10 @@ module RTS_Exports = struct
     end;
 
     (* How much of the memory reserve to keep: 2, all of it, in update state and in init state
-       outside an upgrade; 1, the collector's part, in init state during an upgrade and in the
-       upgrade hooks, so the migrations, field initializers and hooks an upgrade runs can use the
-       general part; 0, none. The reserve can be used by queries, composite queries, and
-       upgrades. *)
+       outside an upgrade; 1, the collector's part, in init state during an upgrade, in the
+       upgrade hooks and in the stabilization before a graph-copy upgrade, so the migrations,
+       field initializers and hooks an upgrade runs can use the general part; 0, none. The
+       reserve can be used by queries, composite queries, and upgrades. *)
     let keep_memory_reserve_fi = E.add_fun env "keep_memory_reserve" (
       Func.of_body env [] [I32Type] (fun env ->
         Lifecycle.get env ^^
@@ -6280,6 +6280,9 @@ module RTS_Exports = struct
         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         Lifecycle.get env ^^
         compile_eq_const Lifecycle.(int_of_state InPostUpgrade) ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+        Lifecycle.get env ^^
+        compile_eq_const Lifecycle.(int_of_state InStabilization) ^^
         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         Bool.to_rts_int32
@@ -6333,10 +6336,10 @@ module RTS_Exports = struct
     });
 
     (* How much of the memory reserve to keep: 2, all of it, in update state and in init state
-    outside an upgrade; 1, the collector's part, in init state during an upgrade and in the
-    upgrade hooks, so the migrations, field initializers and hooks an upgrade runs can use the
-    general part; 0, none. The reserve can be used by queries, composite queries, and
-    (graph-copy) upgrades. *)
+    outside an upgrade; 1, the collector's part, in init state during an upgrade, in the
+    upgrade hooks and in the stabilization before a graph-copy upgrade, so the migrations,
+    field initializers and hooks an upgrade runs can use the general part; 0, none. The
+    reserve can be used by queries, composite queries, and (graph-copy) upgrades. *)
     let keep_memory_reserve_fi = E.add_fun env "keep_memory_reserve" (
       Func.of_body env [] [I32Type] (fun env ->
         Lifecycle.(is_in int_of_state InUpdate) ^^
@@ -6354,6 +6357,8 @@ module RTS_Exports = struct
         Lifecycle.(is_in int_of_state InPreUpgrade) ^^
         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         Lifecycle.(is_in int_of_state InPostUpgrade) ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+        Lifecycle.(is_in int_of_state InStabilization) ^^
         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         Bool.to_rts_int32
