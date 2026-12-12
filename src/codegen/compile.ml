@@ -9964,14 +9964,25 @@ module FuncDec = struct
   let cleanup_callback env =
     let name = "@cleanup_callback" in
     Func.define_built_in env name ["env", I64Type] [] (fun env ->
+        let set_cont, get_cont = new_local env "cont" in
         G.i (LocalGet (nr 0l)) ^^
         ContinuationTable.recall env ^^
-        Arr.load_field env 2L ^^ (* get the cleanup closure *)
-        let set_closure, get_closure = new_local env "closure" in
-        set_closure ^^ get_closure ^^
-        Closure.prepare_closure_call env ^^
-        get_closure ^^
-        Closure.call_closure env 0 0);
+        set_cont ^^
+        (* Like the reply and reject callbacks, run no Motoko code on a heap that
+           stabilization has invalidated; only free the table slot, so that the
+           upgrade does not see an outstanding callback. *)
+        Lifecycle.during_explicit_upgrade env ^^
+        E.if0
+          G.nop
+          begin
+            get_cont ^^
+            Arr.load_field env 2L ^^ (* get the cleanup closure *)
+            let set_closure, get_closure = new_local env "closure" in
+            set_closure ^^ get_closure ^^
+            Closure.prepare_closure_call env ^^
+            get_closure ^^
+            Closure.call_closure env 0 0
+          end);
     compile_unboxed_const (Wasm.I64_convert.extend_i32_u (E.add_fun_ptr env (E.built_in env name)))
 
   let ic_call_threaded env purpose get_meth_pair push_continuations
