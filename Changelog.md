@@ -4,6 +4,13 @@
 
 * motoko (`moc`)
 
+  * bugfix: A `finally` block whose awaited call's callback traps no longer
+    runs while a graph-copy upgrade is copying the heap, where it read and
+    wrote memory the copy had already moved and could corrupt persisted data;
+    elsewhere it keeps the memory reserve, as an update does, so near the
+    memory limit it can no longer take the memory the garbage collector needs
+    (#6597).
+
   * bugfix: With `--sanity-checks`, `decodeUtf8` and `Principal.fromBlob` no
     longer trap on a `Blob` returned by `encodeUtf8` (#6589).
 
