@@ -12,4 +12,6 @@ var w = app(1, func(v) { if c { return -5 }; v }); // reject
 
 let l = app([1, 2], func(xs) { for x in xs.values() { if x > 1 { return ?x } }; null }); // reject
 
-let t = app(1, func(v) { if c { return "five" }; v }); // reject
+let (a, _) = app(1, func(v) { if c { return (-5, 0) }; (v, v) }); // reject
+
+let t = app(1, func(v) { if c { return "five" }; v }) // reject
