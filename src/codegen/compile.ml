@@ -5239,8 +5239,12 @@ module IC = struct
     assert (E.mode env = Flags.ICMode);
     let fi = E.add_fun env "canister_on_low_wasm_memory"
       (Func.of_body env [] [] (fun env ->
+        (* The hook runs like an update: it keeps the whole memory reserve, so what it
+           allocates and keeps cannot take the memory the collector needs later. *)
+        Lifecycle.trans env Lifecycle.InUpdate ^^
         G.i (Call (nr (E.built_in env "low_memory_exp"))) ^^
-        GC.collect_garbage env))
+        GC.collect_garbage env ^^
+        Lifecycle.trans env Lifecycle.Idle))
     in
     E.add_export env (nr {
       name = Lib.Utf8.decode "canister_on_low_wasm_memory";
