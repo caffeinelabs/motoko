@@ -10091,13 +10091,18 @@ module FuncDec = struct
         E.if0
           G.nop
           begin
+            (* Like the reply and reject callbacks, run in the update state: keep the whole
+               memory reserve, so what the cleanup allocates and keeps cannot take the memory
+               the collector needs later, and run a collector step at the end. *)
+            callback_start env ^^
             get_cont ^^
             Arr.load_field env 2L ^^ (* get the cleanup closure *)
             let set_closure, get_closure = new_local env "closure" in
             set_closure ^^ get_closure ^^
             Closure.prepare_closure_call env ^^
             get_closure ^^
-            Closure.call_closure env 0 0
+            Closure.call_closure env 0 0 ^^
+            callback_cleanup env
           end);
     compile_unboxed_const (Wasm.I64_convert.extend_i32_u (E.add_fun_ptr env (E.built_in env name)))
 
