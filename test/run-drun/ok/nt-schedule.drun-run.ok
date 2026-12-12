@@ -1,0 +1,42 @@
+ingress Completed: Reply: 0x4449444c016c01b3c4b1f204680100010a00000000000000000101
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {kept = 83_886_080; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {kept = 83_886_080; ran = true}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {added = 30_000; partitions = 1; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {added = 60_000; partitions = 2; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {added = 90_000; partitions = 3; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {added = 120_000; partitions = 5; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {added = 150_000; partitions = 6; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {added = 180_000; partitions = 7; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {dropped = 37_500_000; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {ran = true; size = 180_000}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {past = false; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {past = false; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {past = false; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {past = true; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {past = true; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {past = true; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {past = true; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {past = true; ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {ran = false}
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {ran = false; size = 191_111}
+ingress Completed: Reply: 0x4449444c0000

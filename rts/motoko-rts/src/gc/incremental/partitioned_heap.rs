@@ -627,6 +627,22 @@ impl PartitionedHeap {
         result.unwrap()
     }
 
+    /// Whether the partition the next allocation in a new partition takes, with `reserve` bytes
+    /// after it, fits in the Wasm memory. Grows the memory to that end when it fits, as that
+    /// allocation would.
+    #[cfg(feature = "ic")]
+    pub unsafe fn next_partition_fits(&mut self, reserve: usize) -> bool {
+        use crate::memory::ic::enhanced_memory::probe_wasm_memory;
+        let end = match self.scan_for_free_partition(PARTITION_SIZE) {
+            Some(index) => self.get_partition(index).end_address(),
+            None => (self.number_of_partitions + 1) * PARTITION_SIZE,
+        };
+        match end.checked_add(reserve) {
+            Some(demand) => probe_wasm_memory(Bytes(demand)),
+            None => false,
+        }
+    }
+
     fn scan_for_temporary_partition(&mut self) -> Option<usize> {
         for partition in self.partitions() {
             if partition.is_completely_free() {
@@ -645,6 +661,50 @@ impl PartitionedHeap {
         partition.free = false;
         partition.temporary = true;
         partition
+    }
+
+    /// Takes a completely free partition as store memory that the runtime manages outside
+    /// the garbage-collected heap, until `free_store_partition` gives it back. The whole
+    /// partition becomes static space, so it has no dynamic space: the collector never
+    /// iterates, marks, evacuates, updates or frees it. It counts toward the heap size.
+    /// Returns its start address.
+    pub unsafe fn take_store_partition<M: Memory>(&mut self, mem: &mut M) -> usize {
+        let index = self.allocate_partition(mem, &Self::scan_for_temporary_partition);
+        debug_assert!(self.free_partitions > 0);
+        self.free_partitions -= 1;
+        let partition = self.mutable_partition(index);
+        debug_assert_eq!(partition.static_size, 0);
+        debug_assert_eq!(partition.dynamic_size, 0);
+        partition.free = false;
+        partition.static_size = PARTITION_SIZE;
+        let start_address = partition.start_address();
+        mem.grow_memory(partition.end_address());
+        self.precomputed_heap_size += PARTITION_SIZE;
+        start_address
+    }
+
+    /// Gives back the store partition at `start_address`, which `take_store_partition` took. It
+    /// becomes a free partition as the collector leaves one it has freed, so this may run during a
+    /// collection. Its 64 MiB leave the heap size and count as reclaimed, so the total allocation
+    /// never falls.
+    pub unsafe fn free_store_partition(&mut self, start_address: usize) {
+        let partition = self.mutable_partition(start_address / PARTITION_SIZE);
+        debug_assert!(!partition.free);
+        debug_assert!(!partition.large_content && !partition.temporary);
+        debug_assert_eq!(partition.static_size, PARTITION_SIZE);
+        debug_assert_eq!(partition.dynamic_size, 0);
+        debug_assert_eq!(partition.marked_size, 0);
+        partition.static_size = 0;
+        partition.free = true;
+        partition.update = false;
+        partition.evacuate = false;
+
+        #[cfg(feature = "memory_check")]
+        partition.clear_free_remainder();
+
+        self.free_partitions += 1;
+        self.precomputed_heap_size -= PARTITION_SIZE;
+        self.reclaimed += PARTITION_SIZE as u64;
     }
 
     /// The returned bitmap address is guaranteed to be 64-bit-aligned.

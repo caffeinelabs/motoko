@@ -1,0 +1,8 @@
+# A table built in a stable field's initializer traps there, and the install fails, when an index
+# names a field the row type does not have, names no field, or names an array field. A table with an
+# index the row type allows installs
+install $ID nt-build-traps/traps.mo "DIDL\x01\x6d\x71\x01\x00\x01\x04nope"
+install $ID nt-build-traps/traps.mo "DIDL\x01\x6d\x71\x01\x00\x00"
+install $ID nt-build-traps/traps.mo "DIDL\x01\x6d\x71\x01\x00\x01\x05codes"
+install $ID nt-build-traps/traps.mo "DIDL\x01\x6d\x71\x01\x00\x01\x04name"
+query $ID size "DIDL\x00\x00"

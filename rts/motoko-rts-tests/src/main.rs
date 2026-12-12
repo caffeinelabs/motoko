@@ -2,7 +2,7 @@
 #![allow(static_mut_refs)]
 // Edition-2024 defer: rewriting every unsafe-op-in-unsafe-fn call site is a separate task.
 #![allow(unsafe_op_in_unsafe_fn)]
-#![feature(proc_macro_hygiene)]
+#![feature(proc_macro_hygiene, simd_wasm64)]
 
 #[macro_use]
 mod print;
@@ -14,6 +14,7 @@ mod crc32;
 mod gc;
 mod leb128;
 mod memory;
+mod native_table;
 mod principal_id;
 mod stabilization;
 mod stable_option;
@@ -31,6 +32,7 @@ fn main() {
         gc::test();
         leb128::test();
         memory::test();
+        native_table::test();
         principal_id::test();
         persistence_test();
         stable_option::test();
@@ -147,6 +149,13 @@ pub extern "C" fn test_memory() {
     check_architecture();
     unsafe {
         memory::test();
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn test_native_table() {
+    check_architecture();
+    unsafe {
+        native_table::test();
     }
 }
 #[unsafe(no_mangle)]

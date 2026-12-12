@@ -20,6 +20,10 @@ pub(crate) const VERSION_STABLE_HEAP_REGIONS: usize = 6;
 // last-page record carrying extra GC roots (dedup table, migrations list).
 pub(crate) const VERSION_GRAPH_COPY_V1_NO_REGIONS: usize = 7;
 pub(crate) const VERSION_GRAPH_COPY_V1_REGIONS: usize = 8;
+// V2 graph-copy: the V1 record with one more word in front of it, the count of native tables the
+// canister has made. Written only when that count is not 0.
+pub(crate) const VERSION_GRAPH_COPY_V2_NO_REGIONS: usize = 9;
+pub(crate) const VERSION_GRAPH_COPY_V2_REGIONS: usize = 10;
 
 const _: () = assert!(meta_data::size::PAGE_IN_BYTES == crate::stable_mem::PAGE_SIZE);
 const _: () = assert!(meta_data::size::PAGES_IN_BLOCK <= u8::MAX as u32);

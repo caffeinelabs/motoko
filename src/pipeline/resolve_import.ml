@@ -139,10 +139,18 @@ let resolve_lib_import at full_path append_extension : (string, Diag.message) re
   then Ok full_path
   else Error (err_file_does_not_exist' at full_path)
 
+(* A file of the --enhanced-migration directory takes the path the migration chain gives it,
+   however an import spells it, so it loads as one library *)
+let migration_file_path full_path =
+  match !Mo_config.Flags.enhanced_migration with
+  | Some dir when Lib.FilePath.in_dir dir full_path ->
+    Lib.FilePath.normalise (Filename.concat dir (Filename.basename full_path))
+  | _ -> full_path
+
 let add_lib_import msgs imported ri_ref at lib_path =
   match resolve_lib_import at lib_path.path append_mo_extension with
   | Ok full_path -> begin
-      let ri = LibPath {lib_path with path = full_path} in
+      let ri = LibPath {lib_path with path = migration_file_path full_path} in
       ri_ref := ri;
       imported := RIM.add ri at !imported
     end
@@ -250,7 +258,7 @@ let get_migration_files dir : string list Diag.result =
     |> Array.to_list
     |> List.sort String.compare
     |> List.filter (fun fname -> Filename.check_suffix fname ".mo")
-    |> List.map (Filename.concat dir)
+    |> List.map (fun fname -> Lib.FilePath.normalise (Filename.concat dir fname))
     |> Diag.return
 
 (* Resolve the argument to `--actor-alias` and `--actor-env/id-alias`. Check eagerly for well-formedness *)

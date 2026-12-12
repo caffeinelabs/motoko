@@ -1,0 +1,16 @@
+error[M0283]: the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+    ┌─ em-nt-migration-actor.mo:6:10
+  6 │  import { migration } "enhanced-migration/nt-tables/1";
+    │           ^^^^^^^^^ 
+error[M0283]: the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+    ┌─ em-nt-migration-actor.mo:17:46
+ 17 │    public func again() : async () { ignore M1.migration({}) };
+    │                                               ^^^^^^^^^ 
+error[M0283]: the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+    ┌─ em-nt-migration-actor.mo:18:27
+ 18 │    transient let step = M1.migration;
+    │                            ^^^^^^^^^ 
+error[M0283]: migration module M1 can be used only to reach its fields other than `migration`
+    ┌─ em-nt-migration-actor.mo:19:25
+ 19 │    transient let whole = M1
+    │                          ^^ 

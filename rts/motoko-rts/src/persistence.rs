@@ -10,13 +10,17 @@ use crate::gc::incremental::mark_stack::MarkStack;
 use crate::{
     barriers::write_with_barrier,
     constants::{KB, MB},
-    gc::incremental::{State, partitioned_heap::allocate_initial_memory},
+    gc::incremental::{
+        State, StoreCounts, StorePartitions, get_partitioned_heap,
+        partitioned_heap::{PARTITION_SIZE, allocate_initial_memory},
+    },
     memory::{Memory, alloc_blob},
     persistence::compatibility::memory_compatible,
     region::{
         LEGACY_VERSION_NO_STABLE_MEMORY, LEGACY_VERSION_REGIONS, LEGACY_VERSION_SOME_STABLE_MEMORY,
         VERSION_GRAPH_COPY_NO_REGIONS, VERSION_GRAPH_COPY_REGIONS,
         VERSION_GRAPH_COPY_V1_NO_REGIONS, VERSION_GRAPH_COPY_V1_REGIONS,
+        VERSION_GRAPH_COPY_V2_NO_REGIONS, VERSION_GRAPH_COPY_V2_REGIONS,
         VERSION_STABLE_HEAP_NO_REGIONS, VERSION_STABLE_HEAP_REGIONS,
     },
     rts_trap_with,
@@ -68,6 +72,26 @@ struct PersistentMetadata {
     /// This is for the purpose of multi-migration tracking such that a single migration function
     /// cannot be executed multiple times, removing the risk of data loss.
     migration_functions: Value,
+    /// The word in which earlier runtimes kept the address of a native-table store of an older
+    /// layout. This runtime leaves it as it is: such a store is ignored, never misread, and its
+    /// partitions stay taken.
+    former_native_store: usize,
+    /// The word in which earlier runtimes kept the address of a store whose memory ended at
+    /// 64 GiB. This runtime leaves it as it is, as `former_native_store`.
+    former_native_store_64: usize,
+    /// The count of native tables the canister has made, from a start `nt_create` takes from the
+    /// time while the count is 0. Each table's id holds the count before it, so no table's id
+    /// equals an earlier table's, also once the store is gone and built again, and after an
+    /// upgrade by graph copy, which carries the count. An upgrade from a runtime without it reads
+    /// 0, as below.
+    native_tables_made: u64,
+    /// Address of the first state page of the native-table store whose memory ends at 500 GiB, 0
+    /// while no store exists; a store of another size has another layout and needs another word.
+    /// Every runtime has this field, also one without native tables, so a canister keeps its
+    /// tables when it switches runtimes across upgrades. The version is unchanged: an upgrade
+    /// from a runtime without the field reads 0, since the metadata reserve is zero there. It is
+    /// the last field.
+    native_store: usize,
 }
 
 /// Location of the persistent metadata. Prereserved and fixed forever.
@@ -120,6 +144,10 @@ impl PersistentMetadata {
         (*self).dedup_table = NULL_POINTER;
         // Initialize the migration functions list as the null pointer.
         (*self).migration_functions = NULL_POINTER;
+        (*self).former_native_store = 0;
+        (*self).former_native_store_64 = 0;
+        (*self).native_tables_made = 0;
+        (*self).native_store = 0;
     }
 }
 
@@ -161,6 +189,8 @@ unsafe fn use_enhanced_orthogonal_persistence() -> bool {
         | VERSION_GRAPH_COPY_REGIONS
         | VERSION_GRAPH_COPY_V1_NO_REGIONS
         | VERSION_GRAPH_COPY_V1_REGIONS
+        | VERSION_GRAPH_COPY_V2_NO_REGIONS
+        | VERSION_GRAPH_COPY_V2_REGIONS
         | LEGACY_VERSION_NO_STABLE_MEMORY
         | LEGACY_VERSION_SOME_STABLE_MEMORY
         | LEGACY_VERSION_REGIONS => false,
@@ -404,4 +434,52 @@ pub(crate) unsafe fn set_migration_functions_ptr<M: Memory>(
         &mut (*metadata).migration_functions,
         migration_functions,
     );
+}
+
+/// Whether a store that an earlier runtime wrote, which this one ignores, still holds tables.
+pub unsafe fn former_native_store() -> bool {
+    let metadata = PersistentMetadata::get();
+    (*metadata).former_native_store != 0 || (*metadata).former_native_store_64 != 0
+}
+
+/// The persistent word that holds the native-table store's first state page.
+pub unsafe fn native_store_location() -> &'static mut usize {
+    let metadata = PersistentMetadata::get();
+    &mut (*metadata).native_store
+}
+
+/// The persistent count of native tables the canister has made.
+pub unsafe fn native_tables_made() -> &'static mut u64 {
+    let metadata = PersistentMetadata::get();
+    &mut (*metadata).native_tables_made
+}
+
+/// Drops the native-table store whose state page `store` names, when one exists: every store
+/// partition goes back to the heap, and `store` becomes 0. It reads only the state page's
+/// partition bits, which follow its counts in every runtime, and copies them first: the state page
+/// lies in the first store partition, which goes back with the others.
+pub unsafe fn drop_native_store(store: &mut usize) {
+    if *store == 0 {
+        return;
+    }
+    let bits = *((*store as *const StoreCounts).add(1) as *const StorePartitions);
+    let heap = get_partitioned_heap();
+    for (word, &bits) in bits.iter().enumerate() {
+        let mut bits = bits;
+        while bits != 0 {
+            let index = word * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            heap.free_store_partition(index * PARTITION_SIZE);
+        }
+    }
+    *store = 0;
+}
+
+/// At the end of an install or upgrade, after the migration: drops the native-table store, when
+/// one exists. A program that links this runtime, without native tables, has no field that holds
+/// a table; the runtime with native tables frees only the tables no such field holds.
+#[cfg(not(feature = "native_table"))]
+#[ic_mem_fn]
+pub unsafe fn free_unheld_tables<M: Memory>(_mem: &mut M, _ids: Value) {
+    drop_native_store(native_store_location());
 }

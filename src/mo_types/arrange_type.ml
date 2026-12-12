@@ -52,6 +52,7 @@ module Make (Cfg : Config) = struct
     | Error -> Atom "Error"
     | Principal -> Atom "Principal"
     | Region -> Atom "Region"
+    | NtCreate -> Atom "NtCreate"
 
   let con c = Atom (Type.string_of_con c)
 
@@ -96,6 +97,7 @@ module Make (Cfg : Config) = struct
     | Pre                    -> Atom "Pre"
     | Named (n, t)           -> "Name" $$ [Atom n; typ t]
     | Weak t                 -> "Weak" $$ [ typ t]
+    | NtCodec t              -> "NtCodec" $$ [typ t]
 
   and typ_bind (tb : Type.bind) =
     tb.var $$ [typ tb.bound]

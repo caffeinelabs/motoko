@@ -45,6 +45,13 @@ unsafe fn initialize_incremental_gc<M: Memory>(mem: &mut M) {
     initialize(mem);
     // Instantiation reset the `__running_gc` global, but under EOP the persisted phase may be mid-cycle.
     get_incremental_gc_state().resync_running_gc_cache();
+    // A runtime the canister ran before this upgrade may have left other store partitions, or
+    // none, out of the allocation it recorded at its last collection start: growth counts from
+    // here.
+    let statistics = &mut get_incremental_gc_state().statistics;
+    statistics.last_allocations = statistics
+        .last_allocations
+        .min(scheduling::allocations_without_store());
 }
 
 #[cfg(feature = "ic")]
@@ -81,10 +88,8 @@ unsafe fn incremental_gc<M: Memory>(mem: &mut M) {
 
 #[cfg(feature = "ic")]
 unsafe fn record_gc_start<M: Memory>() {
-    use crate::memory::ic::partitioned_memory;
-
     let state = get_incremental_gc_state();
-    state.statistics.last_allocations = partitioned_memory::get_total_allocations();
+    state.statistics.last_allocations = scheduling::allocations_without_store();
 }
 
 #[cfg(feature = "ic")]
@@ -103,10 +108,44 @@ unsafe fn record_gc_stop<M: Memory>() {
 // Part of the persistent GC state: use a long-term representation by relying on C layout.
 #[repr(C)]
 struct Statistics {
-    // Total number of allocation at the start of the last GC run.
+    // Total number of allocation at the start of the last GC run, without the partitions the
+    // native-table store has taken.
     last_allocations: Bytes<u64>,
     // Maximum heap size the end of a GC run.
     max_live: Bytes<usize>,
+}
+
+/// Two counts the native-table store keeps for the collector's schedule, which leaves store
+/// memory out of the heap size and out of the allocation it compares. They sit at the start of
+/// the store's state page in every runtime, also in one without native tables.
+#[repr(C)]
+pub struct StoreCounts {
+    /// The store partitions the store holds.
+    pub held: u64,
+    /// The bytes of all the partitions the store has ever taken from the heap. Taking a partition
+    /// adds as much to the heap's total allocation, and giving one back leaves that total as it is.
+    pub taken: u64,
+}
+
+/// The partition bits of the native-table store: bit i is set when partition i is a store
+/// partition. They follow `StoreCounts` at the start of the store's state page, so every runtime
+/// finds them there, also one without native tables, to drop the whole store.
+pub type StorePartitions =
+    [u64; crate::memory::MAXIMUM_MEMORY_SIZE.0 as usize / partitioned_heap::PARTITION_SIZE / 64];
+
+impl StoreCounts {
+    /// The bytes of the partitions the store whose state page is at `store` holds, and the bytes
+    /// of all the partitions it has taken; both 0 when `store` is 0, no store.
+    pub unsafe fn of(store: usize) -> (Bytes<usize>, Bytes<u64>) {
+        if store == 0 {
+            return (Bytes(0), Bytes(0));
+        }
+        let counts = store as *const StoreCounts;
+        (
+            Bytes((*counts).held as usize * partitioned_heap::PARTITION_SIZE),
+            Bytes((*counts).taken),
+        )
+    }
 }
 
 /// GC phases per run. Each of the following phases is performed in potentially multiple increments.
@@ -526,8 +565,12 @@ pub unsafe fn memory_reserve() -> usize {
         // 16 free partitions in 32-bit. 8 free partitions in 64-bit.
         const EVACUATION_RESERVE: usize = 512 * MB;
         // Reserve space for the mark bitmap, the evacuation space, and
-        // extra space for query and (stabilization) upgrade calls.
-        get_partitioned_heap().maximum_mark_bitmap_size()
+        // extra space for query and (stabilization) upgrade calls. The partitions of the
+        // native-table store never get a mark bitmap.
+        let (store_size, _) = StoreCounts::of(*crate::persistence::native_store_location());
+        let store_bitmaps =
+            store_size.as_usize() / partitioned_heap::PARTITION_SIZE * mark_bitmap::BITMAP_SIZE;
+        get_partitioned_heap().maximum_mark_bitmap_size() - store_bitmaps
             + EVACUATION_RESERVE
             + GENERAL_MEMORY_RESERVE
     }

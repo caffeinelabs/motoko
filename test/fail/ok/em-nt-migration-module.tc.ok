@@ -1,0 +1,5 @@
+enhanced-migration/nt-uses/2.mo:10.15-10.24: type error [M0283], the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+enhanced-migration/nt-uses/2.mo:11.68-11.70: type error [M0281], a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function
+enhanced-migration/nt-uses/2.mo:15.72-15.81: type error [M0283], the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+enhanced-migration/nt-uses/2.mo:17.21-17.30: type error [M0283], the `migration` function of a migration module is called only by the upgrade: a program cannot call it or use it as a value
+enhanced-migration/nt-uses/2.mo:19.73-19.75: type error [M0281], a native table can be built only in the initializer of a stable actor field or in an enhanced-migration function

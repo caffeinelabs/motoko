@@ -94,6 +94,7 @@ module MakeState() = struct
     | Blob -> BlobT
     | Principal -> PrincipalT
     | Region
+    | NtCreate
     | Error -> assert false
 
   let rec typ t =
@@ -173,6 +174,7 @@ module MakeState() = struct
     | Async _
     | Mut _
     | Weak _
+    | NtCodec _
     | Pre -> assert false
     ) @@ no_region
   and field {lab; typ = t; src = {region; _}} =

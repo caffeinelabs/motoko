@@ -22,7 +22,7 @@
 //!   Serialized data length L (u64)
 //!   Type descriptor address M (u64)
 //!   First word of page 0
-//!   Version 3, 4, 7, or 8 (u32) (match with `VERSION_GRAPH_COPY_{,V1_}{NO_REGIONS,REGIONS}` in `region.rs` and `compile.ml`.
+//!   Version 3, 4, 7, 8, 9 or 10 (u32) (match with `VERSION_GRAPH_COPY_{,V1_,V2_}{NO_REGIONS,REGIONS}` in `region.rs` and `compile.ml`.
 //! -- page end
 //!
 //! V1 addendum (versions 7/8): a 16-byte extension block is written
@@ -32,6 +32,12 @@
 //!   Migrations list address (u64)
 //! V0 records (versions 3/4) carry no extension; the reader clears those
 //! fields back to zero after reading when it sees a V0 `Version`.
+//!
+//! V2 addendum (versions 9/10): one more word immediately before the V1 record:
+//!   Count of native tables the canister has made (u64)
+//! A V2 record is written only when that count is not 0, so a canister that
+//! never made a table writes a V1 record as before. The reader clears the
+//! count back to zero when it sees a V0 or V1 `Version`.
 
 use crate::{
     barriers::allocation_barrier,
@@ -40,6 +46,7 @@ use crate::{
     region::{
         VERSION_GRAPH_COPY_NO_REGIONS, VERSION_GRAPH_COPY_REGIONS,
         VERSION_GRAPH_COPY_V1_NO_REGIONS, VERSION_GRAPH_COPY_V1_REGIONS,
+        VERSION_GRAPH_COPY_V2_NO_REGIONS, VERSION_GRAPH_COPY_V2_REGIONS,
         VERSION_STABLE_HEAP_NO_REGIONS, VERSION_STABLE_HEAP_REGIONS,
     },
     stabilization::{StableValue, clear_stable_memory, grant_stable_space},
@@ -58,11 +65,12 @@ pub struct UpgradeStatistics {
     pub stabilization_instructions: u64,
 }
 
-/// `#[repr(C)]` laid out to mirror the full V1 last-page record in stable
-/// memory: the 16-byte extension (extra GC roots) sits in the first two
-/// fields, followed by the legacy 40-byte core ending with `first_word_backup`
-/// and `version` at the compiler-hard-coded offsets. This ordering lets a
-/// single `ic0_stable64_read`/`write` move the whole record in one go.
+/// `#[repr(C)]` laid out to mirror the full V2 last-page record in stable
+/// memory: the count of native tables made comes first, then the 16-byte
+/// extension (extra GC roots), followed by the legacy 40-byte core ending with
+/// `first_word_backup` and `version` at the compiler-hard-coded offsets. This
+/// ordering lets a single `ic0_stable64_read`/`write` move the whole record in
+/// one go; a V1 record is the same bytes without the first word.
 ///
 /// The extension must be at the *start* of the struct because the record is
 /// anchored at the *end* of the last stable-memory page (so that `version`
@@ -73,6 +81,10 @@ pub struct UpgradeStatistics {
 #[repr(C)]
 #[derive(Default)]
 pub struct LastPageRecord {
+    /// The count of native tables the canister has made, so the ids of tables
+    /// made after the upgrade differ from the ids of earlier ones. 0 in V0 and
+    /// V1 records.
+    pub native_tables_made: u64,
     /// Extra arguments to handle extra GC roots:
     ///     * dedup_table_address
     ///     * migrations_list_address
@@ -173,12 +185,23 @@ impl StabilizationMetadata {
         last_page_start + (PAGE_SIZE - size)
     }
 
-    fn write_metadata(value: &LastPageRecord) {
-        let offset = Self::metadata_location();
-        let size = size_of::<LastPageRecord>().to_bytes().as_usize() as u64;
+    /// The bytes in front of the record that a record of `version` leaves out:
+    /// all but a V2 record lack the count of native tables made.
+    fn skipped_bytes(version: usize) -> u64 {
+        match version {
+            VERSION_GRAPH_COPY_V2_NO_REGIONS | VERSION_GRAPH_COPY_V2_REGIONS => 0,
+            _ => core::mem::size_of::<u64>() as u64,
+        }
+    }
+
+    /// Writes the bytes of `value` that a record of version `version` has.
+    fn write_metadata(value: &LastPageRecord, version: usize) {
+        let skip = Self::skipped_bytes(version);
+        let offset = Self::metadata_location() + skip;
+        let size = size_of::<LastPageRecord>().to_bytes().as_usize() as u64 - skip;
         Self::ensure_space(offset, size);
         unsafe {
-            ic0_stable64_write(offset, value as *const LastPageRecord as u64, size);
+            ic0_stable64_write(offset, value as *const LastPageRecord as u64 + skip, size);
         }
     }
 
@@ -199,11 +222,16 @@ impl StabilizationMetadata {
             value.dedup_table_address = StableValue::from_raw(0);
             value.migrations_list_address = StableValue::from_raw(0);
         }
+        // Likewise, only V2 records wrote the count of native tables made.
+        if Self::skipped_bytes(value.version as usize) != 0 {
+            value.native_tables_made = 0;
+        }
         value
     }
 
-    fn clear_metadata() {
-        Self::write_metadata(&LastPageRecord::default());
+    /// Clears the bytes a record of `version` has.
+    fn clear_metadata(version: usize) {
+        Self::write_metadata(&LastPageRecord::default(), version);
     }
 
     pub fn store(
@@ -211,6 +239,7 @@ impl StabilizationMetadata {
         measurement: &mut InstructionMeter,
         dedup_table_address: StableValue,
         migrations_list_address: StableValue,
+        native_tables_made: u64,
     ) {
         measurement.start();
         let mut offset = self.serialized_data_start + self.serialized_data_length;
@@ -227,7 +256,9 @@ impl StabilizationMetadata {
         let statistics = UpgradeStatistics {
             stabilization_instructions: measurement.total_elapsed(),
         };
+        let version = Self::stabilization_version(native_tables_made);
         let last_page_record = LastPageRecord {
+            native_tables_made,
             statistics,
             serialized_data_address: self.serialized_data_start,
             serialized_data_length: self.serialized_data_length,
@@ -235,21 +266,23 @@ impl StabilizationMetadata {
             dedup_table_address,
             migrations_list_address,
             first_word_backup,
-            version: Self::stabilization_version() as u32,
+            version: version as u32,
         };
-        Self::write_metadata(&last_page_record);
+        Self::write_metadata(&last_page_record, version);
     }
 
     pub fn load<M: Memory>(mem: &mut M) -> (StabilizationMetadata, LastPageRecord) {
         let last_page_record = Self::read_metadata();
-        Self::clear_metadata();
         let version = last_page_record.version as usize;
+        Self::clear_metadata(version);
         assert!(matches!(
             version,
             VERSION_GRAPH_COPY_NO_REGIONS
                 | VERSION_GRAPH_COPY_REGIONS
                 | VERSION_GRAPH_COPY_V1_NO_REGIONS
                 | VERSION_GRAPH_COPY_V1_REGIONS
+                | VERSION_GRAPH_COPY_V2_NO_REGIONS
+                | VERSION_GRAPH_COPY_V2_REGIONS
         ));
         set_version(version);
         write_u32(0, last_page_record.first_word_backup);
@@ -263,10 +296,13 @@ impl StabilizationMetadata {
         (metadata, last_page_record)
     }
 
-    fn stabilization_version() -> usize {
-        match get_version() {
-            VERSION_STABLE_HEAP_NO_REGIONS => VERSION_GRAPH_COPY_V1_NO_REGIONS,
-            VERSION_STABLE_HEAP_REGIONS => VERSION_GRAPH_COPY_V1_REGIONS,
+    /// V2 when the canister has made a native table, else V1.
+    fn stabilization_version(native_tables_made: u64) -> usize {
+        match (get_version(), native_tables_made) {
+            (VERSION_STABLE_HEAP_NO_REGIONS, 0) => VERSION_GRAPH_COPY_V1_NO_REGIONS,
+            (VERSION_STABLE_HEAP_REGIONS, 0) => VERSION_GRAPH_COPY_V1_REGIONS,
+            (VERSION_STABLE_HEAP_NO_REGIONS, _) => VERSION_GRAPH_COPY_V2_NO_REGIONS,
+            (VERSION_STABLE_HEAP_REGIONS, _) => VERSION_GRAPH_COPY_V2_REGIONS,
             _ => unreachable!(),
         }
     }

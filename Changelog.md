@@ -4,6 +4,43 @@
 
 * motoko (`moc`)
 
+  * feat: native tables. The `NativeTable` library, in `lib/native-table`,
+    keeps a table's rows outside the garbage-collected heap, across upgrades
+    that keep main memory, and answers reads by key, scans, index walks and
+    counts, filters, and totals of integer fields; see its `README.md`. A
+    stable table's row type changes in an upgrade through `evolve` in the
+    migration function, which adds fields of an option type and drops fields.
+    A view of a table reads only some fields of each row, and `update` sets
+    some fields of a row and keeps the others. A field can hold an array of
+    scalars, of options of scalars, or of records of those, read and written
+    whole, and a key can be a tuple of 2 to 7 scalars. Scans go in the order
+    keys were first added. Also: `upsert`, `append`, `clear`, `reverseEntries`,
+    `withoutNullRows`, unique indexes with `tryAdd`, counts by an index's first fields,
+    `indexEntriesAt`, `reverseIndexEntriesAt`, `removeIndexRange`, the
+    `first…` variants of scans and walks that read only the rows asked for, and
+    upkeep that gives back the memory of removed rows, a group of rows rewritten
+    without them once half its rows are removed; the newest rows give back their
+    memory once all of them are removed, and are packed into a group when
+    replacing them would take more memory; `evolve` frees an index that goes
+    with a dropped field at once, and upkeep gives back the dropped field's
+    memory; table memory goes back to the heap in steps of 64 MiB once a step
+    holds no table data, and growing tables neither start nor put off garbage
+    collection; a table no actor field holds at the end of an install or
+    upgrade is freed, and when no field holds a table, all table memory
+    goes back to the heap. The compiler
+    supplies a table's codec from its key and row types and rejects types a
+    table cannot have with the new error M0279; `moc.js` rejects a program
+    that uses native tables with the new error M0280. A table is built only in
+    the initializer of a stable actor field or in an enhanced-migration
+    function, so each table is built once (new error M0281); an actor field
+    holds a table only as the field's own type, not inside another value (new
+    error M0282); and only the upgrade calls an enhanced-migration function,
+    which no program can call or use as a value (new error M0283) (#6492).
+
+  * bugfix: `--enhanced-migration` accepts its directory also with a leading
+    `./` or a trailing slash, which before found no migration modules
+    (#6492).
+
   * bugfix: With `--sanity-checks`, `decodeUtf8` and `Principal.fromBlob` no
     longer trap on a `Blob` returned by `encodeUtf8` (#6589).
 

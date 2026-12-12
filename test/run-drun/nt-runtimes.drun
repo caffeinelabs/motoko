@@ -1,0 +1,43 @@
+# One canister switches between the runtime without native tables and the runtime with them across
+# upgrades. Graph copy works while it has no table. A version that drops the last table field frees
+# the table with the whole store, so graph copy works again and the runtime without native tables
+# can follow
+install $ID nt-runtimes/plain.mo ""
+ingress $ID put "DIDL\x00\x00"
+ingress $ID __motoko_stabilize_before_upgrade "DIDL\x00\x00"
+upgrade $ID nt-runtimes/tables.mo ""
+ingress $ID fill "DIDL\x00\x00"
+ingress $ID check "DIDL\x00\x00"
+upgrade $ID nt-runtimes/tables.mo ""
+ingress $ID write "DIDL\x00\x00"
+ingress $ID check "DIDL\x00\x00"
+ingress $ID __motoko_stabilize_before_upgrade "DIDL\x00\x00"
+upgrade $ID nt-runtimes/dropped.mo ""
+ingress $ID stale "DIDL\x00\x00"
+ingress $ID check "DIDL\x00\x00"
+# The field appears again, and a new table is built at the root block of the freed one: a call
+# through the freed table's id traps
+upgrade $ID nt-runtimes/tables.mo ""
+ingress $ID check "DIDL\x00\x00"
+ingress $ID stale "DIDL\x00\x00"
+upgrade $ID nt-runtimes/dropped.mo ""
+ingress $ID __motoko_stabilize_before_upgrade "DIDL\x00\x00"
+upgrade $ID nt-runtimes/plain.mo ""
+ingress $ID check "DIDL\x00\x00"
+# The canister moves to release 2.2.1 by an upgrade that keeps main memory, and comes back by graph
+# copy, which that release writes without the count of tables made. The table built afterwards at
+# the root block of the freed ones does not take the id `kept` holds: a call through it traps
+upgrade $ID nt-runtimes/plain-2.2.1.wasm ""
+ingress $ID __motoko_stabilize_before_upgrade "DIDL\x00\x00"
+upgrade $ID nt-runtimes/tables.mo ""
+ingress $ID __motoko_destabilize_after_upgrade "DIDL\x00\x00"
+ingress $ID check "DIDL\x00\x00"
+ingress $ID stale "DIDL\x00\x00"
+# A canister of release 2.2.1, whose persistent metadata has no word for native tables, makes a
+# table at its upgrade and keeps it (`plain-2.2.1.wasm`, see note.txt)
+reinstall $ID nt-runtimes/plain-2.2.1.wasm ""
+ingress $ID put "DIDL\x00\x00"
+upgrade $ID nt-runtimes/tables.mo ""
+ingress $ID fill "DIDL\x00\x00"
+upgrade $ID nt-runtimes/tables.mo ""
+ingress $ID check "DIDL\x00\x00"

@@ -671,6 +671,12 @@ and build_actor at chain ts (exp_opt : Ir.exp option) self_id es obj_typ =
   let pairs = List.map2 stabilize stabs ds in
   let idss = List.map fst pairs in
   let ids = List.concat idss in
+  let transient_ids = List.concat (List.map2 (fun stab_opt d ->
+      match stab_opt, d.it with
+      | Some {it = S.Stable; _}, _ -> []
+      | _, I.VarD (i, t, _) -> [(i, T.Mut t)]
+      | _, I.LetD (p, _) -> Freevars.M.bindings (Freevars.pat p))
+    stabs ds) in
   let stab_fields = List.sort T.compare_field
     (List.map (fun (i, t) -> T.{lab = i; typ = t; src = empty_src}) ids)
   in
@@ -876,6 +882,21 @@ and build_actor at chain ts (exp_opt : Ir.exp option) self_id es obj_typ =
         (* not in upgrade, read record of nulls *)
         (primE (I.ICStableRead mem_ty) [])
   in
+  (* Once every field holds its final value, the native tables no field of a table type holds are
+     freed, at install and at every upgrade, also when no field has a table type. A transient field
+     counts too: a stable field's initializer can give it a table, which it then holds until the
+     next upgrade sets it again *)
+  let table_ids =
+    List.filter_map (fun (i, t) ->
+        if T.nt_table (T.as_immut t) then Some (dotE (varE (var i t)) "id" T.nat64) else None)
+      (ids @ transient_ids)
+  in
+  let free_unheld_tables =
+    primE (I.OtherPrim "free_unheld_tables")
+      [{ it = I.PrimE (I.ArrayPrim (I.Const, T.nat64), table_ids);
+         at = no_region;
+         note = Note.{ def with typ = T.Array T.nat64 } }]
+  in
   let ds =
     varD state (optE migration)
     ::
@@ -888,7 +909,8 @@ and build_actor at chain ts (exp_opt : Ir.exp option) self_id es obj_typ =
     ::
     ds
     @
-    [expD (assignE state (nullE()))]
+    [expD free_unheld_tables;
+     expD (assignE state (nullE()))]
   in
   let ds' = match self_id with
     | Some n ->

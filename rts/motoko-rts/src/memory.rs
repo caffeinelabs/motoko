@@ -16,8 +16,8 @@ use crate::constants::MB;
 use crate::constants::GB;
 
 // TODO: Redesign for 64-bit support by using a dynamic partition list.
-/// Currently limited to 64 GB.
-pub const MAXIMUM_MEMORY_SIZE: Bytes<u64> = Bytes(64u64 * GB as u64);
+/// Currently limited to 500 GB.
+pub const MAXIMUM_MEMORY_SIZE: Bytes<u64> = Bytes(500u64 * GB as u64);
 
 // Memory reserve in bytes ensured during update and initialization calls.
 // For use by queries and upgrade calls.

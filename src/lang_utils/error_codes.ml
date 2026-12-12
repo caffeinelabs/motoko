@@ -228,6 +228,11 @@ let error_codes : (string * string option) list =
     "M0274", Some([%blob "lang_utils/error_codes/M0274.md"]); (* Reserved keyword used as an identifier *)
     "M0275", Some([%blob "lang_utils/error_codes/M0275.md"]); (* Unparenthesized head requires braced branches/body *)
     "M0277", Some([%blob "lang_utils/error_codes/M0277.md"]); (* Function body spells out the implicit `async` *)
+    "M0279", Some([%blob "lang_utils/error_codes/M0279.md"]); (* Native table key or row type not accepted *)
+    "M0280", Some([%blob "lang_utils/error_codes/M0280.md"]); (* Native tables need the native compiler *)
+    "M0281", Some([%blob "lang_utils/error_codes/M0281.md"]); (* Native table built outside a stable field's initializer or an enhanced-migration function *)
+    "M0282", Some([%blob "lang_utils/error_codes/M0282.md"]); (* Native table inside the value of an actor field *)
+    "M0283", Some([%blob "lang_utils/error_codes/M0283.md"]); (* Use of a migration module's migration function *)
   ]
 
 (** Message codes that can be both used as warnings and errors *)

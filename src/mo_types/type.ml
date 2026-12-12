@@ -48,6 +48,7 @@ type prim =
   | Error
   | Principal
   | Region
+  | NtCreate (* the argument of a native table's build, made only by the compiler *)
 
 type t = typ
 and typ =
@@ -66,6 +67,7 @@ and typ =
   | Non                                       (* bottom *)
   | Named of name * typ                       (* named type *)
   | Weak of typ                               (* weak reference *)
+  | NtCodec of typ                            (* native table codec, made only by the compiler *)
   | Pre                                       (* pre-type *)
 
 and scope = typ
@@ -112,7 +114,8 @@ let tag_prim = function
   | Error -> 16
   | Principal -> 17
   | Region -> 18
-  (* next free: 20 *)
+  | NtCreate -> 20
+  (* next free: 21 *)
 
 let tag_func_sort = function
   | Local -> 0
@@ -149,6 +152,7 @@ let tag = function
   | Pre -> 13
   | Named _ -> 14
   | Weak _ -> 15
+  | NtCodec _ -> 16
 
 let compare_prim p1 p2 =
   let d = tag_prim p1 - tag_prim p2 in
@@ -244,9 +248,11 @@ let rec compare_typ (t1 : typ) (t2 : typ) =
      | ord -> ord)
   | Weak t1, Weak t2 ->
     compare_typ t1 t2
+  | NtCodec t1, NtCodec t2 ->
+    compare_typ t1 t2
   (* Exhaustive, so a new constructor can't silently fall back to tag order *)
   | ( Prim _ | Var _ | Con _ | Array _ | Tup _ | Func _ | Opt _ | Async _
-    | Obj _ | Variant _ | Mut _ | Any | Non | Pre | Named _ | Weak _ ), _ ->
+    | Obj _ | Variant _ | Mut _ | Any | Non | Pre | Named _ | Weak _ | NtCodec _ ), _ ->
     Int.compare (tag t1) (tag t2)
 
 and compare_tb tb1 tb2 =
@@ -424,6 +430,7 @@ let prim = function
   | "Error" -> Error
   | "Principal" -> Principal
   | "Region" -> Region
+  | "NtCreate" -> NtCreate
   | s -> raise (Invalid_argument ("Type.prim: " ^ s))
 
 let seq = function [t] -> t | ts -> Tup ts
@@ -461,6 +468,7 @@ let rec shift i n t =
   | Pre -> Pre
   | Named (name, t) -> Named (name, shift i n t)
   | Weak t -> Weak (shift i n t)
+  | NtCodec t -> NtCodec (shift i n t)
 
 and shift_bind i n tb =
   {tb with bound = shift i n tb.bound}
@@ -518,6 +526,7 @@ let rec subst sigma t =
   | Pre -> Pre
   | Named (name, t) -> Named (name, subst sigma t)
   | Weak t -> Weak (subst sigma t)
+  | NtCodec t -> NtCodec (subst sigma t)
 
 and subst_bind sigma tb =
   { tb with bound = subst sigma tb.bound}
@@ -568,6 +577,7 @@ let rec open' i ts t =
   | Pre -> Pre
   | Named (name, t) -> Named (name, open' i ts t)
   | Weak t -> Weak (open' i ts t)
+  | NtCodec t -> NtCodec (open' i ts t)
 
 and open_bind i ts tb  =
   {tb with bound = open' i ts tb.bound}
@@ -777,7 +787,7 @@ let rec span = function
   | Con _ as t -> span (promote t)
   | Prim Null -> Some 1
   | Prim Bool -> Some 2
-  | Prim (Nat | Int | Float | Float32 | Text | Blob | Error | Principal | Region) -> None
+  | Prim (Nat | Int | Float | Float32 | Text | Blob | Error | Principal | Region | NtCreate) -> None
   | Prim (Nat8 | Int8) -> Some 0x100
   | Prim (Nat16 | Int16) -> Some 0x10000
   | Prim (Nat32 | Int32 | Nat64 | Int64 | Char) -> None  (* for all practical purposes *)
@@ -789,6 +799,7 @@ let rec span = function
   | Non -> Some 0
   | Named (_, t) -> span t
   | Weak t -> span t (* TBR *)
+  | NtCodec _ -> None
 
 
 (* Collecting type constructors *)
@@ -803,7 +814,7 @@ let rec cons' inTyp t cs =
   | Var _ | Prim _ | Any | Non | Pre -> cs
   | Con (c, ts) ->
     List.fold_right (cons' inTyp) ts (cons_con' inTyp c cs)
-  | Opt t | Mut t | Array t | Weak t ->
+  | Opt t | Mut t | Array t | Weak t | NtCodec t ->
     cons' inTyp t cs
   | Async (_, t1, t2) ->
     cons' inTyp t2 (cons' inTyp t1 cs)
@@ -885,6 +896,7 @@ let concrete t =
         List.for_all go (List.map (open_ ts) ts2)
       | Named (_, t) -> go t
       | Weak t -> go t
+      | NtCodec t -> go t
     end
   in go t
 
@@ -927,7 +939,8 @@ let paths p t =
       | Tup _
       | Variant _
       | Func _
-      | Weak _ -> ()
+      | Weak _
+      | NtCodec _ -> ()
     end
   in
   go p t;
@@ -944,11 +957,13 @@ let serializable allow_mut t =
       | Var _ | Pre -> assert false
       | Prim Error -> false
       | Prim Region -> allow_mut (* stable, but not shared *)
+      | Prim NtCreate -> false
       | Any | Non | Prim _ -> true
       | Async _ -> false
       | Weak t ->
          (* weak references are stable if content is stable *)
          allow_mut && go t
+      | NtCodec t -> allow_mut && go t (* stable, but not shared *)
       | Mut t -> allow_mut && go t
       | Con (c, ts) ->
         (match Cons.kind c with
@@ -977,9 +992,9 @@ let find_unshared t =
       seen := S.add t !seen;
       match t with
       | Var _ | Pre -> assert false
-      | Prim Error -> Some t
+      | Prim (Error | NtCreate) -> Some t
       | Any | Non | Prim _ -> None
-      | Async _ | Mut _ | Weak _ -> Some t
+      | Async _ | Mut _ | Weak _ | NtCodec _ -> Some t
       | Con (c, ts) ->
         (match Cons.kind c with
         | Abs _ -> None
@@ -1021,6 +1036,50 @@ let is_local_async_func typ =
 
 let shared t = serializable false t
 let stable t = serializable true t
+
+(* A native table: a record with a field `id : Nat64` and a field `codec : NtCodec<(K, R)>`, as a
+   table of the native-table library is, a view of one, or a record that adds fields to them *)
+let nt_table t =
+  match normalize t with
+  | Obj (Object, fs, _) ->
+    (match lookup_val_field_opt "id" fs, lookup_val_field_opt "codec" fs with
+     | Some id, Some codec ->
+       (match normalize id, normalize codec with
+        | Prim Nat64, NtCodec t1 -> (match normalize t1 with Tup [_; _] -> true | _ -> false)
+        | _ -> false)
+     | _ -> false)
+  | _ -> false
+
+(* Whether a value of type [t] can hold a native table below its top: in a record, array, option,
+   tuple, variant, mutable or weak reference, also through type definitions. Function types, and
+   objects with a non-shared function, are not entered, nor are actors and modules *)
+let nt_table_inside t =
+  let seen = ref S.empty in
+  let local_func f =
+    match normalize (as_immut f.typ) with
+    | Func (s, _, _, _, _) -> not (is_shared_sort s)
+    | _ -> false
+  in
+  let rec go t =
+    not (S.mem t !seen) &&
+    begin
+      seen := S.add t !seen;
+      nt_table t || inside t
+    end
+  and inside t =
+    match t with
+    | Var _ | Pre | Any | Non | Prim _ | Async _ | Func _ | NtCodec _ -> false
+    | Con (c, ts) ->
+      (match Cons.kind c with
+      | Abs _ -> false
+      | Def (_, t) -> inside (open_ ts t))
+    | Named (_, t) -> inside t
+    | Mut t | Weak t | Array t | Opt t -> go t
+    | Tup ts -> List.exists go ts
+    | Variant fs -> List.exists (fun f -> go f.typ) fs
+    | Obj (Object, fs, _) -> not (List.exists local_func fs) && List.exists (fun f -> go f.typ) fs
+    | Obj ((Actor | Module | Mixin | Memory), _, _) -> false
+  in inside t
 
 (* Forward declare
    TODO: haul string_of_typ before the lub/glb business, if possible *)
@@ -1298,6 +1357,9 @@ let rec rel_typ d rel eq t1 t2 =
     rel_typ d rel eq t1' t2'
   | Weak t1', Weak t2' ->
     rel_typ d rel eq t1' t2'
+  | NtCodec t1', NtCodec t2' ->
+    (* invariant: a codec's bytes are fixed by its key and row types *)
+    eq_typ d rel eq t1' t2'
   | Prim Null, Opt t2' when rel != eq ->
     true
   | Variant fs1, Variant fs2 ->
@@ -1458,6 +1520,8 @@ let rec compatible_typ co t1 t2 =
     compatible_typ co t1' t2'
   | Weak t1', Weak t2' ->
     compatible_typ co t1' t2' (* TBR *)
+  | NtCodec t1', NtCodec t2' ->
+    compatible_typ co t1' t2'
   | Prim Null, Opt _ | Opt _, Prim Null  ->
     true
   | Variant tfs1, Variant tfs2 ->
@@ -1503,7 +1567,7 @@ let rec inhabited_typ co t =
   match promote t with
   | Pre -> assert false
   | Non -> false
-  | Any | Prim _ | Array _ | Opt _ | Async _ | Func _ -> true
+  | Any | Prim _ | Array _ | Opt _ | Async _ | Func _ | NtCodec _ -> true
   | Weak t' (* TBR *)
   | Mut t' -> inhabited_typ co t'
   | Tup ts -> List.for_all (inhabited_typ co) ts
@@ -1536,6 +1600,7 @@ let rec singleton_typ co t =
   | Non -> false
   | Prim _ | Array _ | Opt _ | Async _ | Func _ -> false
   | Weak _
+  | NtCodec _
   | Mut _ -> false
   | Obj (_, _, _) -> false
   | Variant _ -> false
@@ -1567,7 +1632,7 @@ let rec has_no_subtypes_or_supertypes m co = function
         has_no_subtypes_or_supertypes m co (reduce tbs def ts)
       end
     )
-  | Mut _ -> true
+  | Mut _ | NtCodec _ -> true
   | Named (_, t) -> has_no_subtypes_or_supertypes m co t
   | Prim
     ( Bool
@@ -1587,6 +1652,7 @@ let rec has_no_subtypes_or_supertypes m co = function
     | Error
     | Principal
     | Region
+    | NtCreate
     ) -> true
   (* Null <: ?T so Null has no proper subtypes and ?T has no proper supertypes. *)
   | Opt t -> m = NoSupertypes && has_no_subtypes_or_supertypes m co t
@@ -1916,6 +1982,7 @@ let string_of_prim = function
   | Error -> "Error"
   | Principal -> "Principal"
   | Region -> "Region"
+  | NtCreate -> "NtCreate"
 
 let string_of_obj_sort = function
   | Object -> ""
@@ -2068,7 +2135,7 @@ and can_omit n t =
     | Pre -> assert false
     | Prim _ | Any | Non -> true
     | Con (c, ts) -> List.for_all (go i ) ts
-    | Array t | Opt t | Mut t | Weak t -> go i t
+    | Array t | Opt t | Mut t | Weak t | NtCodec t -> go i t
     | Async (s, Var (_, j), t2) when j = i && i <= n -> go i t2 (* t1 is a phantom type *)
     | Async (s, t1, t2) -> go i t1 && go i t2
     | Tup ts -> List.for_all (go i ) ts
@@ -2130,6 +2197,8 @@ and pp_typ_nullary vs ppf t =
   | Con (c, ts) ->
     fprintf ppf "@[%s<@[<1>%a@]>@]" (string_of_con c)
       (pp_print_list ~pp_sep:comma (pp_typ' vs)) ts
+  | NtCodec t ->
+    fprintf ppf "@[NtCodec<@[<1>%a@]>@]" (pp_typ' vs) t
   | Array (Mut t) ->
     fprintf ppf "@[<1>[var %a]@]" (pp_typ' vs) t
   | Array t ->

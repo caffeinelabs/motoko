@@ -38,6 +38,7 @@ type prim =
   | Error
   | Principal
   | Region
+  | NtCreate (* the argument of a native table's build, made only by the compiler *)
 
 type t = typ
 
@@ -57,6 +58,7 @@ and typ =
   | Non                                       (* bottom *)
   | Named of name * typ
   | Weak of typ                               (* weak references *)
+  | NtCodec of typ                            (* native table codec, made only by the compiler *)
   | Pre                                       (* pre-type *)
 
 and scope = typ
@@ -237,6 +239,9 @@ val is_shared_func : typ -> bool
 val is_local_async_func : typ -> bool
 
 val stable : typ -> bool
+
+val nt_table : typ -> bool
+val nt_table_inside : typ -> bool
 
 val inhabited : typ -> bool
 val singleton : typ -> bool

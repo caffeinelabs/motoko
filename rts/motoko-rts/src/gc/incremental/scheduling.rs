@@ -12,9 +12,18 @@
 //! A heuristics for capacity probing is used to determine the minimum amount of memory capacity.
 //! This is necessary because the IC does not provide runtime information about the implemented
 //! Wasm memory capacity in 64-bit. This capacity may also increase over time with newer IC versions.
+//!
+//! The heap growth leaves the partitions of the native-table store out, which a GC run never
+//! scans: they are neither in the heap size the growth is a share of, nor in the allocation it
+//! compares, and the 64 MiB minimum heap size applies to the heap without them. So table memory
+//! neither starts nor delays a GC run. The heap without them also tells whether memory is medium
+//! full; only whether it is critically full counts them.
 
-use crate::gc::incremental::{get_incremental_gc_state, partitioned_heap::PARTITION_SIZE};
+use crate::gc::incremental::{
+    StoreCounts, get_incremental_gc_state, partitioned_heap::PARTITION_SIZE,
+};
 use crate::memory::ic::partitioned_memory::{get_heap_size, get_total_allocations};
+use crate::persistence::native_store_location;
 use crate::types::Bytes;
 
 struct HeapThresholds {
@@ -62,6 +71,12 @@ impl HeapThresholds {
     }
 }
 
+/// The total allocation without the partitions the native-table store has taken.
+pub unsafe fn allocations_without_store() -> Bytes<u64> {
+    let (_, taken) = StoreCounts::of(*native_store_location());
+    get_total_allocations() - taken
+}
+
 /// Determine whether a new GC run should be started based on the heap growth since
 /// the last GC completion.
 pub unsafe fn should_start_gc() -> bool {
@@ -71,19 +86,31 @@ pub unsafe fn should_start_gc() -> bool {
     const MEDIUM_GROWTH_THRESHOLD: f64 = 0.35;
     const LOW_GROWTH_THRESHOLD: f64 = 0.65;
 
+    let (store_size, store_taken) = StoreCounts::of(*native_store_location());
+    let heap_without_store = heap_size - store_size;
+
     let heap_thresholds = HeapThresholds::get();
     let growth_threshold = if heap_size > heap_thresholds.critical_heap_limit {
         CRITICAL_GROWTH_THRESHOLD
-    } else if heap_size > heap_thresholds.medium_heap_limit {
+    } else if heap_without_store > heap_thresholds.medium_heap_limit {
         MEDIUM_GROWTH_THRESHOLD
     } else {
         LOW_GROWTH_THRESHOLD
     };
 
-    let current_allocations = get_total_allocations();
+    let current_allocations = get_total_allocations() - store_taken;
     let state = get_incremental_gc_state();
     debug_assert!(current_allocations >= state.statistics.last_allocations);
     let absolute_growth = current_allocations - state.statistics.last_allocations;
-    let relative_growth = absolute_growth.0 as f64 / heap_size.as_usize() as f64;
-    relative_growth > growth_threshold && heap_size.as_usize() >= PARTITION_SIZE
+    let relative_growth = absolute_growth.0 as f64 / heap_without_store.as_usize() as f64;
+    if relative_growth > growth_threshold && heap_without_store.as_usize() >= PARTITION_SIZE {
+        return true;
+    }
+    // When no update can take another partition under its memory reserve, an update that needs
+    // one traps before its allocation adds to the growth, so values dropped there would never be
+    // collected: start a run there once anything was allocated since the last one started.
+    absolute_growth.0 > 0
+        && heap_size > heap_thresholds.critical_heap_limit
+        && !crate::gc::incremental::get_partitioned_heap()
+            .next_partition_fits(crate::gc::incremental::memory_reserve())
 }

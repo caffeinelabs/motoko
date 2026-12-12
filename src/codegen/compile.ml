@@ -420,7 +420,7 @@ module E = struct
     (* Global fields *)
     (* Static *)
     mode : Flags.compile_mode;
-    rts : Wasm_exts.CustomModule.extended_module; (* The rts. Re-used when compiling actors *)
+    rts : bool -> Wasm_exts.CustomModule.extended_module; (* The rts, given whether the program calls the native table *)
     trap_with : t -> string -> G.t;
       (* Trap with message; in the env for dependency injection *)
 
@@ -478,6 +478,10 @@ module E = struct
     (* Signals that blob dedup functionality should be enabled. *)
     requires_blob_dedup : bool ref;
 
+    (* Signals that the stable type holds a native-table codec, so only the runtime that
+       contains the native table can check its compatibility on upgrade. *)
+    requires_native_table : bool ref;
+
     enhanced_migration : string option;
   }
 
@@ -516,6 +520,7 @@ module E = struct
     constant_functions = ref 0l;
     dedup = ref None;
     requires_blob_dedup = ref false;
+    requires_native_table = ref false;
     enhanced_migration;
   }
 
@@ -1089,6 +1094,34 @@ module Func = struct
 
 end (* Func *)
 
+(* The native-table primitives the runtime implements, by name: how each takes its arguments, a
+   Nat64 passed unboxed (`W`) or any other value (`V`), and what it gives back, a Nat64 (`W`), a
+   Nat made of a Nat64 (`N`), a Bool (`B`) or any other value (`V`) *)
+let native_table_prims = [
+  "nt_create", ([`V; `V; `V], `V);
+  "nt_size", ([`W; `V], `N);
+  "nt_put", ([`W; `V; `V; `V], `B);
+  "nt_try_put", ([`W; `V; `V; `V], `B);
+  "nt_get", ([`W; `V; `V], `V);
+  "nt_remove", ([`W; `V; `V], `B);
+  "nt_remove_range", ([`W; `V; `V; `V; `V; `V], `N);
+  "nt_scan", ([`W; `V; `W; `V; `W; `W], `V);
+  "nt_count", ([`W; `V; `V; `V; `V], `N);
+  "nt_walk", ([`W; `V; `V; `V; `V; `W; `V; `V; `V; `W], `V);
+  "nt_sum", ([`W; `V; `V; `V], `V);
+  "nt_extreme", ([`W; `V; `V; `V], `V);
+  "nt_scan_cells", ([`W; `V; `V; `V; `V; `W; `W], `V);
+  "nt_count_where", ([`W; `V; `V; `V], `N);
+  "nt_group_counts", ([`W; `V; `V; `V; `V; `W], `V);
+  "nt_maintain", ([`W; `V; `W], `B);
+  "nt_clear", ([`W; `V], `B);
+  "nt_evolve", ([`W; `V; `V], `B);
+  "nt_view", ([`V; `V], `V);
+  "nt_update", ([`W; `V; `V; `V; `V], `B);
+  "nt_upsert", ([`W; `V; `V; `V; `V], `B);
+  "nt_append", ([`W; `V; `V; `V; `V], `B);
+]
+
 module RTS = struct
   (* The connection to the C and Rust parts of the RTS *)
   let system_imports env =
@@ -1251,6 +1284,10 @@ module RTS = struct
     add_rts_import "set_dedup_table" [I64Type] [];
     add_rts_import "get_migrations" [] [I64Type];
     add_rts_import "set_migrations" [I64Type] [];
+    add_rts_import "free_unheld_tables" [I64Type] [];
+    List.iter (fun (name, (args, _)) ->
+      add_rts_import name (List.map (fun _ -> I64Type) args) [I64Type]
+    ) native_table_prims;
     ()
 
 end (* RTS *)
@@ -5202,8 +5239,12 @@ module IC = struct
     assert (E.mode env = Flags.ICMode);
     let fi = E.add_fun env "canister_on_low_wasm_memory"
       (Func.of_body env [] [] (fun env ->
+        (* The hook runs like an update: it keeps the whole memory reserve, so what it
+           allocates and keeps cannot take the memory the collector needs later. *)
+        Lifecycle.trans env Lifecycle.InUpdate ^^
         G.i (Call (nr (E.built_in env "low_memory_exp"))) ^^
-        GC.collect_garbage env))
+        GC.collect_garbage env ^^
+        Lifecycle.trans env Lifecycle.Idle))
     in
     E.add_export env (nr {
       name = Lib.Utf8.decode "canister_on_low_wasm_memory";
@@ -5855,7 +5896,10 @@ module StableMem = struct
   (* V1 graph-copy: last-page record carries a 16-byte extension with extra GC roots. *)
   let version_graph_copy_v1_no_regions = Int64.of_int 7
   let version_graph_copy_v1_regions = Int64.of_int 8
-  let version_max = version_graph_copy_v1_regions
+  (* V2 graph-copy: the V1 record with the count of native tables made in front of it. *)
+  let version_graph_copy_v2_no_regions = Int64.of_int 9
+  let version_graph_copy_v2_regions = Int64.of_int 10
+  let version_max = version_graph_copy_v2_regions
 
   let register_globals env =
     (* size (in pages) *)
@@ -6209,14 +6253,37 @@ module RTS_Exports = struct
       })
     end;
 
-    (* Keep a memory reserve when in update or init state.
-       This reserve can be used by queries, composite queries, and upgrades. *)
+    (* How much of the memory reserve to keep: 2, all of it, in update state and in init state
+       outside an upgrade; 1, the collector's part, in init state during an upgrade, in the
+       upgrade hooks and in the stabilization before a graph-copy upgrade, so the migrations,
+       field initializers and hooks an upgrade runs can use the general part; 0, none. The
+       reserve can be used by queries, composite queries, and upgrades. *)
     let keep_memory_reserve_fi = E.add_fun env "keep_memory_reserve" (
       Func.of_body env [] [I32Type] (fun env ->
         Lifecycle.get env ^^
         compile_eq_const Lifecycle.(int_of_state InUpdate) ^^
         Lifecycle.get env ^^
         compile_eq_const Lifecycle.(int_of_state InInit) ^^
+        IC.get_run_post_upgrade env ^^
+        compile_eq_const 0L ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.And)) ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+        compile_shl_const 1L ^^
+        Lifecycle.get env ^^
+        compile_eq_const Lifecycle.(int_of_state InInit) ^^
+        IC.get_run_post_upgrade env ^^
+        compile_eq_const 0L ^^
+        compile_eq_const 0L ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.And)) ^^
+        Lifecycle.get env ^^
+        compile_eq_const Lifecycle.(int_of_state InPreUpgrade) ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+        Lifecycle.get env ^^
+        compile_eq_const Lifecycle.(int_of_state InPostUpgrade) ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+        Lifecycle.get env ^^
+        compile_eq_const Lifecycle.(int_of_state InStabilization) ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         Bool.to_rts_int32
       )
@@ -6256,12 +6323,43 @@ module RTS_Exports = struct
       edesc = nr (FuncExport (nr ic0_performance_counter_fi))
     });
 
-    (* Keep a memory reserve when in update or init state.
-    This reserve can be used by queries, composite queries, and (graph-copy) upgrades. *)
+    let ic0_time_fi =
+      if E.mode env = Flags.WASIMode then
+        E.add_fun env "ic0_time" (
+            Func.of_body env [] [I64Type]
+              (fun _ -> compile_unboxed_zero)
+          )
+      else E.reuse_import env "ic0" "time" in
+    E.add_export env (nr {
+      name = Lib.Utf8.decode "ic0_time";
+      edesc = nr (FuncExport (nr ic0_time_fi))
+    });
+
+    (* How much of the memory reserve to keep: 2, all of it, in update state and in init state
+    outside an upgrade; 1, the collector's part, in init state during an upgrade, in the
+    upgrade hooks and in the stabilization before a graph-copy upgrade, so the migrations,
+    field initializers and hooks an upgrade runs can use the general part; 0, none. The
+    reserve can be used by queries, composite queries, and (graph-copy) upgrades. *)
     let keep_memory_reserve_fi = E.add_fun env "keep_memory_reserve" (
       Func.of_body env [] [I32Type] (fun env ->
         Lifecycle.(is_in int_of_state InUpdate) ^^
         Lifecycle.(is_in int_of_state InInit) ^^
+        IC.get_run_post_upgrade env ^^
+        compile_eq_const 0L ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.And)) ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+        compile_shl_const 1L ^^
+        Lifecycle.(is_in int_of_state InInit) ^^
+        IC.get_run_post_upgrade env ^^
+        compile_eq_const 0L ^^
+        compile_eq_const 0L ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.And)) ^^
+        Lifecycle.(is_in int_of_state InPreUpgrade) ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+        Lifecycle.(is_in int_of_state InPostUpgrade) ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+        Lifecycle.(is_in int_of_state InStabilization) ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
         Bool.to_rts_int32
       )
@@ -7351,6 +7449,7 @@ module Serialization = struct
   let idl_tuple     = -130l
   let idl_weak     = -131l (* UNUSED FOR NOW, might need eventually *)
   let idl_var_vec  = -133l
+  let idl_nt_codec = -134l
 
   (*
   Note [persistence type descriptor]
@@ -7412,6 +7511,9 @@ module Serialization = struct
             List.iter go ts1; List.iter go ts2
           | Prim Blob -> ()
           | Weak t -> go t
+          | NtCodec t ->
+            if mode = Persistence then env.E.requires_native_table := true;
+            go t
           | Mut t -> go t
           | _ ->
             Printf.eprintf "type_desc: unexpected type %s\n" (string_of_typ t);
@@ -7536,6 +7638,8 @@ module Serialization = struct
          add_sleb128 idl_alias; add_idx t
       | Weak t ->
          add_sleb128 idl_weak; add_idx t
+      | NtCodec t ->
+         add_sleb128 idl_nt_codec; add_idx t
       | _ -> assert false in
 
     Buffer.add_string buf (match mode with
@@ -7744,6 +7848,8 @@ module Serialization = struct
       | Weak t ->
          E.trap_with env "buffer_size: Weak" ^^
          size_alias (fun () -> get_x ^^ WeakRef.load_field env ^^ size env t)
+      | NtCodec _ ->
+         E.trap_with env "buffer_size: NtCodec"
       | _ -> todo "buffer_size" (Arrange_ir.typ t) G.nop
       end ^^
       (* Check 32-bit overflow of buffer_size *)
@@ -7928,6 +8034,8 @@ module Serialization = struct
         write_alias (fun () ->
           get_x ^^ WeakRef.load_field env ^^ write env t
         )
+      | NtCodec _ ->
+        E.trap_with env "serialize_go: NtCodec"
       | _ -> todo "serialize" (Arrange_ir.typ t) G.nop
       end ^^
       get_data_buf ^^
@@ -8764,6 +8872,8 @@ module Serialization = struct
           get_arg_typ ^^ go env t ^^
           WeakRef.store_field env
         )
+      | NtCodec _ ->
+        E.trap_with env "deserialize_go: NtCodec"
       | Non ->
         skip get_idltyp ^^
         coercion_failed "IDL error: deserializing value of type None"
@@ -9436,6 +9546,9 @@ module NewStableMemory = struct
     StableMem.get_version env ^^
     compile_eq_const StableMem.version_graph_copy_v1_no_regions ^^
     G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+    StableMem.get_version env ^^
+    compile_eq_const StableMem.version_graph_copy_v2_no_regions ^^
+    G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
     E.if1 I64Type
     begin
       compile_unboxed_const StableMem.version_stable_heap_no_regions
@@ -9445,6 +9558,9 @@ module NewStableMemory = struct
       compile_eq_const StableMem.version_graph_copy_regions ^^
       StableMem.get_version env ^^
       compile_eq_const StableMem.version_graph_copy_v1_regions ^^
+      G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+      StableMem.get_version env ^^
+      compile_eq_const StableMem.version_graph_copy_v2_regions ^^
       G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
       E.else_trap_with env "Unsupported stable memory version when upgrading from graph-copy-based stabilization" ^^
       compile_unboxed_const StableMem.version_stable_heap_regions
@@ -9964,14 +10080,30 @@ module FuncDec = struct
   let cleanup_callback env =
     let name = "@cleanup_callback" in
     Func.define_built_in env name ["env", I64Type] [] (fun env ->
+        let set_cont, get_cont = new_local env "cont" in
         G.i (LocalGet (nr 0l)) ^^
         ContinuationTable.recall env ^^
-        Arr.load_field env 2L ^^ (* get the cleanup closure *)
-        let set_closure, get_closure = new_local env "closure" in
-        set_closure ^^ get_closure ^^
-        Closure.prepare_closure_call env ^^
-        get_closure ^^
-        Closure.call_closure env 0 0);
+        set_cont ^^
+        (* Like the reply and reject callbacks, run no Motoko code on a heap that
+           stabilization has invalidated; only free the table slot, so that the
+           upgrade does not see an outstanding callback. *)
+        Lifecycle.during_explicit_upgrade env ^^
+        E.if0
+          G.nop
+          begin
+            (* Like the reply and reject callbacks, run in the update state: keep the whole
+               memory reserve, so what the cleanup allocates and keeps cannot take the memory
+               the collector needs later, and run a collector step at the end. *)
+            callback_start env ^^
+            get_cont ^^
+            Arr.load_field env 2L ^^ (* get the cleanup closure *)
+            let set_closure, get_closure = new_local env "closure" in
+            set_closure ^^ get_closure ^^
+            Closure.prepare_closure_call env ^^
+            get_closure ^^
+            Closure.call_closure env 0 0 ^^
+            callback_cleanup env
+          end);
     compile_unboxed_const (Wasm.I64_convert.extend_i32_u (E.add_fun_ptr env (E.built_in env name)))
 
   let ic_call_threaded env purpose get_meth_pair push_continuations
@@ -10555,6 +10687,12 @@ module Persistence = struct
     G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
     get_persistence_version env ^^
     compile_eq_const StableMem.version_graph_copy_v1_regions ^^
+    G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+    get_persistence_version env ^^
+    compile_eq_const StableMem.version_graph_copy_v2_no_regions ^^
+    G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+    get_persistence_version env ^^
+    compile_eq_const StableMem.version_graph_copy_v2_regions ^^
     G.i (Binary (Wasm_exts.Values.I64 I64Op.Or))
 
   let use_enhanced_orthogonal_persistence env =
@@ -12490,6 +12628,11 @@ and compile_prim_invocation (env : E.t) ae p es at =
     compile_exp_vanilla env ae pointer ^^
     E.call_rts env "set_migrations"
 
+  | OtherPrim "free_unheld_tables", [ids] ->
+    SR.unit,
+    compile_exp_vanilla env ae ids ^^
+    E.call_rts env "free_unheld_tables"
+
   (* Regions *)
 
   | OtherPrim "regionNew", [] ->
@@ -12642,6 +12785,32 @@ and compile_prim_invocation (env : E.t) ae p es at =
     SR.UnboxedWord64 Type.Nat32,
     IC.subnet_self_node_count env ^^
     TaggedSmallWord.msb_adjust Type.Nat32
+
+  (* A native-table codec is a tuple of its layout and its hash list *)
+  | OtherPrim "nt_codec", [layout; labels] ->
+    SR.Vanilla,
+    compile_exp_vanilla env ae layout ^^
+    compile_exp_vanilla env ae labels ^^
+    Tuple.from_stack env 2
+
+  | OtherPrim "nt_codec_layout", [codec] ->
+    SR.Vanilla,
+    compile_exp_vanilla env ae codec ^^
+    Tuple.load_n env 0L
+
+  | OtherPrim p, es when (match List.assoc_opt p native_table_prims with
+      | Some (args, _) -> List.length args = List.length es
+      | None -> false) ->
+    let args, result = List.assoc p native_table_prims in
+    let arg kind e = match kind with
+      | `W -> compile_exp_as env ae (SR.UnboxedWord64 Type.Nat64) e
+      | `V -> compile_exp_vanilla env ae e in
+    let sr, convert = match result with
+      | `W -> SR.UnboxedWord64 Type.Nat64, G.nop
+      | `N -> SR.Vanilla, BigNum.from_word64 env
+      | `B -> SR.bool, G.nop
+      | `V -> SR.Vanilla, G.nop in
+    sr, G.concat (List.map2 arg args es) ^^ E.call_rts env p ^^ convert
 
   | OtherPrim "crc32Hash", [e] ->
     SR.UnboxedWord64 Type.Nat32,
@@ -14120,7 +14289,14 @@ and conclude_module env set_serialization_globals =
   (* For debugging *)
   if !Flags.verbose then E.object_pool_report env;
 
-  Linking.LinkModule.link emodule "rts" (E.get_rts env)
+  (* Only programs that still call the native table, or keep a codec in stable variables,
+     link the larger runtime that contains it *)
+  let uses_native_table = !(env.E.requires_native_table) || List.exists (fun (imp : import) ->
+      let open Wasm.Source in
+      imp.it.module_name = Lib.Utf8.decode "rts" &&
+      String.starts_with ~prefix:"nt_" (Lib.Utf8.encode imp.it.item_name)
+    ) func_imports in
+  Linking.LinkModule.link emodule "rts" (E.get_rts env uses_native_table)
 
 let compile mode ~(enhanced_migration:string option) rts (prog : Ir.prog) : Wasm_exts.CustomModule.extended_module =
   (* Enhanced orthogonal persistence requires a fixed layout. *)
