@@ -72,6 +72,8 @@ pub enum TestCommand {
         canister_id: String,
         wasm_path: PathBuf,
         upgrade_args: String,
+        /// Pass `skip_pre_upgrade = opt true` to `install_code`.
+        skip_pre_upgrade: bool,
     },
     Ingress {
         canister_id: String,
@@ -405,6 +407,7 @@ impl TestCommand {
         canister_id: &str,
         wasm_path: &PathBuf,
         upgrade_args: &str,
+        skip_pre_upgrade: bool,
     ) -> std::io::Result<()> {
         let canister_principal = Self::principal_from_text(canister_id)?;
         let wasm_bytes = Self::read_wasm_file(wasm_path)?;
@@ -420,12 +423,12 @@ impl TestCommand {
         .unwrap_or(false)
         {
             Some(UpgradeFlags {
-                skip_pre_upgrade: Some(false),
+                skip_pre_upgrade: Some(skip_pre_upgrade),
                 wasm_memory_persistence: Some(WasmMemoryPersistence::Keep),
             })
         } else {
             Some(UpgradeFlags {
-                skip_pre_upgrade: Some(false),
+                skip_pre_upgrade: Some(skip_pre_upgrade),
                 wasm_memory_persistence: None,
             })
         };
@@ -598,7 +601,14 @@ impl TestCommand {
                 canister_id,
                 wasm_path,
                 upgrade_args,
-            } => self.upgrade_command(server, canister_id, wasm_path, upgrade_args),
+                skip_pre_upgrade,
+            } => self.upgrade_command(
+                server,
+                canister_id,
+                wasm_path,
+                upgrade_args,
+                *skip_pre_upgrade,
+            ),
             TestCommand::Ingress {
                 canister_id,
                 method_name,
@@ -671,17 +681,18 @@ pub fn parse_commands(content: &str) -> std::io::Result<Vec<TestCommand>> {
                     init_args: parts[3].to_string(),
                 }
             }
-            "upgrade" => {
+            "upgrade" | "upgrade_skip_pre_upgrade" => {
                 if parts.len() != 4 {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
-                        "upgrade command requires 3 arguments",
+                        format!("{} command requires 3 arguments", parts[0]),
                     ));
                 }
                 TestCommand::Upgrade {
                     canister_id: parts[1].to_string(),
                     wasm_path: PathBuf::from(parts[2]),
                     upgrade_args: parts[3].to_string(),
+                    skip_pre_upgrade: parts[0] == "upgrade_skip_pre_upgrade",
                 }
             }
             "ingress" => {
