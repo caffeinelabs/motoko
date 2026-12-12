@@ -3,11 +3,11 @@
     "candid-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796303121,
-        "narHash": "sha256-RKohBmfolxOfRMqdEi5g4ofqEY1o4oTSfK9xKqs+H/A=",
+        "lastModified": 1796899525,
+        "narHash": "sha256-ehodfPSCtBSvaGR8jSRHQIPQSlvqbaC/Dn/muGgB6sI=",
         "owner": "dfinity",
         "repo": "candid",
-        "rev": "43a1f68206b9a877ef75ed1ac129ef1ef07d5063",
+        "rev": "d39cf826754057ab0137384bb864e0faca9f5772",
         "type": "github"
       },
       "original": {
@@ -117,11 +117,11 @@
     "motoko-core-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796636373,
-        "narHash": "sha256-bIlzF88L5aKz8U1/3jA9JRguTYskkpRIGwOeuaA6nig=",
+        "lastModified": 1796910913,
+        "narHash": "sha256-6Rn0fPBZ2uktgNgKTt5GnDp+f1oI4MGA9LtnuE4yVwQ=",
         "owner": "caffeinelabs",
         "repo": "motoko-core",
-        "rev": "41453430e4e55d59ab07b2b0462e0e9a4ca88643",
+        "rev": "8565e77750c8d948b15f938894cb690061149487",
         "type": "github"
       },
       "original": {

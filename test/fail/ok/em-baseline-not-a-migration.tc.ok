@@ -1,0 +1,6 @@
+enhanced-migration/enh-mig-not-a-migration/m1.mo:0.1: type error [M0268], migration `m1` no longer matches the deployed history: it now has type
+  (x : Nat) -> Nat
+but the stable baseline records
+  {} -> {a : Nat}
+enhanced-migration/enh-mig-not-a-migration/m1.mo:0.1: type error [M0202], expected object type, but migration expression produces non-object type
+  Nat

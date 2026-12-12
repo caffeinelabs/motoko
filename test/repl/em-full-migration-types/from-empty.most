@@ -1,0 +1,12 @@
+// Version: 4.0.0
+{
+  "20260201_000000" : {} -> {var count : Int; name : Text; total : Nat};
+  "20260301_000000" :
+    {var count : Int; name : Text; total : Nat} ->
+      {var count : Int; name : Text; total : Int}
+}
+actor  {
+  stable var count : Int;
+  stable name : Text;
+  stable total : Int
+};
