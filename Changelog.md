@@ -4,6 +4,16 @@
 
 * motoko (`moc`)
 
+  * bugfix: `system func lowmemory` keeps the memory reserve, as an update
+    does, so what it allocates near the memory limit can no longer take the
+    memory the garbage collector needs; during a graph-copy upgrade it is
+    refused before running (#6596).
+
+  * bugfix: A canister whose memory is so full that no update can take more
+    starts a garbage collection again once anything was allocated, so values it
+    dropped are reclaimed; before, it stayed stuck, also across upgrades
+    (#6596).
+
   * bugfix: With `--sanity-checks`, `decodeUtf8` and `Principal.fromBlob` no
     longer trap on a `Blob` returned by `encodeUtf8` (#6589).
 
