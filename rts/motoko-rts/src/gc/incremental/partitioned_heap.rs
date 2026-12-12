@@ -627,6 +627,22 @@ impl PartitionedHeap {
         result.unwrap()
     }
 
+    /// Whether the partition the next allocation in a new partition takes, with `reserve` bytes
+    /// after it, fits in the Wasm memory. Grows the memory to that end when it fits, as that
+    /// allocation would.
+    #[cfg(feature = "ic")]
+    pub unsafe fn next_partition_fits(&mut self, reserve: usize) -> bool {
+        use crate::memory::ic::enhanced_memory::probe_wasm_memory;
+        let end = match self.scan_for_free_partition(PARTITION_SIZE) {
+            Some(index) => self.get_partition(index).end_address(),
+            None => (self.number_of_partitions + 1) * PARTITION_SIZE,
+        };
+        match end.checked_add(reserve) {
+            Some(demand) => probe_wasm_memory(Bytes(demand)),
+            None => false,
+        }
+    }
+
     fn scan_for_temporary_partition(&mut self) -> Option<usize> {
         for partition in self.partitions() {
             if partition.is_completely_free() {
