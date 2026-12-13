@@ -1,0 +1,10 @@
+ingress Completed: Reply: 0x4449444c016c01b3c4b1f204680100010a00000000000000000101
+ingress Completed: Reply: 0x4449444c0000
+debug.print: {heap_diff = 0; hits = 2_500; instr_diff = 2_205_311; name = "isNull"}
+debug.print: {heap_diff = 0; hits = 7_500; instr_diff = 2_425_311; name = "notNull"}
+debug.print: {heap_diff = 0; hits = 1_668; instr_diff = 2_815_355; name = "isSome"}
+debug.print: {heap_diff = 0; hits = 3_334; instr_diff = 2_273_667; name = "isTag"}
+debug.print: {heap_diff = 0; hits = 6_667; instr_diff = 2_426_993; name = "notTag"}
+debug.print: {heap_diff = 0; hits = 1_666; instr_diff = 2_931_947; name = "isShape"}
+debug.print: {heap_diff = 0; hits = 833; instr_diff = 3_231_133; name = "isPair"}
+ingress Completed: Reply: 0x4449444c0000
