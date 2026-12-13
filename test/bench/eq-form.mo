@@ -23,7 +23,7 @@ actor {
 
   transient let colors : [Color] = [#red, #green, #blue];
   transient let opts : [?Nat] = [null, ?1, ?2, ?3];
-  transient let shapes : [Shape] = [#dot, #circle 1, #rect(1, 2), #rect(2, 2)];
+  transient let shapes : [Shape] = [#dot, #circle(1), #rect(1, 2), #rect(2, 2)];
 
   public func go() : async () {
     bench("isNull", func i = opts[i % 4] == null);
