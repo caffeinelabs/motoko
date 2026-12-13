@@ -85,5 +85,14 @@ pub unsafe fn should_start_gc() -> bool {
     debug_assert!(current_allocations >= state.statistics.last_allocations);
     let absolute_growth = current_allocations - state.statistics.last_allocations;
     let relative_growth = absolute_growth.0 as f64 / heap_size.as_usize() as f64;
-    relative_growth > growth_threshold && heap_size.as_usize() >= PARTITION_SIZE
+    if relative_growth > growth_threshold && heap_size.as_usize() >= PARTITION_SIZE {
+        return true;
+    }
+    // When no update can take another partition under its memory reserve, an update that needs
+    // one traps before its allocation adds to the growth, so values dropped there would never be
+    // collected: start a run there once anything was allocated since the last one started.
+    absolute_growth.0 > 0
+        && heap_size > heap_thresholds.critical_heap_limit
+        && !crate::gc::incremental::get_partitioned_heap()
+            .next_partition_fits(crate::gc::incremental::memory_reserve())
 }
