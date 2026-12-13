@@ -7,6 +7,9 @@
   * bugfix: With `--sanity-checks`, `decodeUtf8` and `Principal.fromBlob` no
     longer trap on a `Blob` returned by `encodeUtf8` (#6589).
 
+  * perf: `==` and `!=` against `null`, `#tag`, `?v` or a tuple no longer
+    build that value and call a generic equality function (#6599).
+
 ## 2.3.0 (2026-12-11)
 
 * motoko (`moc`)
