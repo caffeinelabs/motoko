@@ -6651,29 +6651,38 @@ module VarEnv = struct
   type t = {
     lvl : lvl;
     vars : (varloc * Type.typ) NameEnv.t; (* variables ↦ their location and type *)
+    local_vars : NameEnv.Dom.t; (* the variables in `vars` that are not `is_non_local` *)
     labels : G.depth NameEnv.t; (* jump label ↦ their depth *)
   }
 
   let empty_ae = {
     lvl = TopLvl;
     vars = NameEnv.empty;
+    local_vars = NameEnv.Dom.empty;
     labels = NameEnv.empty;
   }
 
   (* Creating a local environment, resetting the local fields,
-     and removing bindings for local variables (unless they are at global locations)
+     and removing bindings for local variables (unless they are at global locations).
+     Only the local variables are visited, not everything in scope.
   *)
 
   let mk_fun_ae ae = { ae with
     lvl = NotTopLvl;
-    vars = NameEnv.filter (fun v (l, _) ->
-      let non_local = is_non_local l in
-      (* For debugging, enable this:
-      (if not non_local then Printf.eprintf "VarEnv.mk_fun_ae: Removing %s\n" v);
-      *)
-      non_local
-    ) ae.vars;
+    vars = NameEnv.Dom.fold NameEnv.remove ae.local_vars ae.vars;
+    local_vars = NameEnv.Dom.empty;
   }
+
+  (* All bindings go through here, to keep `local_vars` up to date *)
+  let add_var (ae : t) name (l : varloc) typ =
+    { ae with
+      vars = NameEnv.add name (l, typ) ae.vars;
+      local_vars =
+        if is_non_local l
+        then NameEnv.Dom.remove name ae.local_vars
+        else NameEnv.Dom.add name ae.local_vars;
+    }
+
   let lookup ae var =
     match NameEnv.find_opt var ae.vars with
       | Some e -> Some e
@@ -6691,19 +6700,19 @@ module VarEnv = struct
   let add_local_with_heap_ind env (ae : t) name typ =
       let i = E.add_anon_local env I64Type in
       E.add_local_name env i name;
-      ({ ae with vars = NameEnv.add name ((HeapInd i), typ) ae.vars }, i)
+      (add_var ae name (HeapInd i) typ, i)
 
   let add_static_variable (ae : t) name index typ =
-      { ae with vars = NameEnv.add name ((Static index), typ) ae.vars }
+      add_var ae name (Static index) typ
 
   let add_local_public_method (ae : t) name (fi, exported_name) typ =
-      { ae with vars = NameEnv.add name ((PublicMethod (fi, exported_name) : varloc), typ) ae.vars }
+      add_var ae name (PublicMethod (fi, exported_name)) typ
 
   let add_local_const (ae : t) name cv typ =
-      { ae with vars = NameEnv.add name ((Const cv : varloc), typ) ae.vars }
+      add_var ae name (Const cv) typ
 
   let add_local_local env (ae : t) name sr i typ =
-      { ae with vars = NameEnv.add name ((Local (sr, i)), typ) ae.vars }
+      add_var ae name (Local (sr, i)) typ
 
   let add_direct_local env (ae : t) name sr typ =
       let i = E.add_anon_local env (SR.to_var_type sr) in
@@ -6717,7 +6726,7 @@ module VarEnv = struct
       if as_local name then
         let i = E.add_anon_local env I64Type in
         E.add_local_name env i name;
-        let ae' = { ae with vars = NameEnv.add name ((Local (SR.Vanilla, i)), typ) ae.vars } in
+        let ae' = add_var ae name (Local (SR.Vanilla, i)) typ in
         add_arguments env ae' as_local remainder
       else
         let index = MutBox.add_global_mutbox env in
