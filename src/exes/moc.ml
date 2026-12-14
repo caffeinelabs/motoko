@@ -250,7 +250,7 @@ let process_files files : unit =
     } in
 
     let oc = open_out !out_file in
-    let (source_map, wasm) = CustomModuleEncode.encode module_ in
+    let (source_map, wasm) = CustomModuleEncode.encode ~source_map:!gen_source_map module_ in
     output_string oc wasm; close_out oc;
 
     if !gen_source_map then begin
