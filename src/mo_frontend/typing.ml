@@ -2417,7 +2417,8 @@ let rec path_names ~const e =
 
 let check_can_dot env m0236_prep tys exp at =
   match m0236_prep, tys with
-  | Some (id, e, es_rest, Some inferred), receiver_ty :: _ ->
+  (* Only a function whose first parameter is named `self` can be called with the dot notation *)
+  | Some (id, e, es_rest, Some inferred), (T.Named ("self", _) as receiver_ty) :: _ ->
     (match exp.it, path_names ~const:true exp with
      | DotE (old_receiver, _, _), Some written ->
        (* Suggest `M.f(e, ...)` -> `e.f(...)` only when `e` infers to the SAME receiver type —
