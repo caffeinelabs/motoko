@@ -82,6 +82,8 @@ type env =
        Their fields are all directly in scope there, so nested implicit search
        must not reach the same bindings again through `M.` *)
     enclosing_modules : string list;
+    (* Source files read for suggestions, each read once per type check *)
+    src_cache : Source_cache.t;
   }
 and ret_env =
   | NoRet
@@ -118,6 +120,7 @@ let env_of_scope msgs scope =
     stable_baseline_sig = None;
     enclosing_removal = false;
     enclosing_modules = [];
+    src_cache = Source_cache.create ();
   }
 
 let is_implicit_package pkg =
@@ -306,7 +309,7 @@ let type_info at text : Diag.message =
 
 module Format = struct
   let with_con_map env k =
-    T.set_con_map (con_map env);
+    T.set_con_map (lazy (con_map env));
     fun x ->
       T.clear_con_map ();
       k x
@@ -470,12 +473,13 @@ let enter_scope env : usage T.Env.t =
 
 let leave_scope env inner_identifiers initial_usage =
   detect_unused env inner_identifiers;
-  let inner_ids = get_identifiers inner_identifiers in
-  let unshadowed_usage = T.Env.filter (fun id _ -> not (S.mem id inner_ids)) !(env.used_identifiers) in
-  let final_usage = T.Env.union (fun _ u1 u2 ->
-    Some { assigned = u1.assigned || u2.assigned }
-  ) initial_usage unshadowed_usage in
-  env.used_identifiers := final_usage
+  (* Inside the scope usage only grows from [initial_usage], so outside the scope's own
+     identifiers it is the current usage; those identifiers get back their usage from before *)
+  env.used_identifiers := T.Env.fold (fun id _ usage ->
+    match T.Env.find_opt id initial_usage with
+    | Some u -> T.Env.add id u usage
+    | None -> T.Env.remove id usage
+  ) inner_identifiers !(env.used_identifiers)
 
 (* Value environments *)
 
@@ -1774,10 +1778,13 @@ module Search = struct
       let direct = match T.find_val_field_opt name fs with
       | Some f when not (T.is_mut f.T.typ) -> Seq.return (path, desc, f)
       | _ -> Seq.empty in
-      let nested = Seq.concat_map (fun f ->
-        let path = dot_module_exp path (f.T.lab @@ no_region) in
-        let desc = desc ^ "." ^ f.T.lab in
-        find_fields (depth - 1) path desc f.T.typ name) (List.to_seq fs) in
+      let nested = if depth = 1 then Seq.empty else Seq.concat_map (fun f ->
+        match T.normalize f.T.typ with
+        | T.Obj (T.Module, _, _) ->
+          let path = dot_module_exp path (f.T.lab @@ no_region) in
+          let desc = desc ^ "." ^ f.T.lab in
+          find_fields (depth - 1) path desc f.T.typ name
+        | _ -> Seq.empty) (List.to_seq fs) in
       Seq.append direct nested
     | _ -> Seq.empty
 
@@ -1797,7 +1804,9 @@ module Search = struct
     |> List.of_seq
 
   let in_modules ~nested env name =
-    T.Env.to_seq env.vals |> Seq.map (fun (lab, (t, _, _, _)) ->
+    T.Env.to_seq env.vals
+    |> Seq.filter (fun (_, (t, _, _, _)) -> T.is_module (T.normalize t)) (* only modules have fields to find *)
+    |> Seq.map (fun (lab, (t, _, _, _)) ->
       (* Inside `module M`, its nested modules are in scope by themselves, so M contributes only its direct fields *)
       let depth = if List.mem lab env.enclosing_modules then 1 else max_depth in
       (lab, VarE (lab @~ no_region), depth, t))
@@ -1811,8 +1820,11 @@ module Search = struct
   (* Only the libraries of the implicit package resolve; the others feed import hints *)
   let in_implicit_libs ~nested env name =
     if Option.is_none !Flags.implicit_package then [] else
-    in_libs ~nested env name
-    |> List.filter (fun site -> Option.fold ~none:false ~some:(is_implicit_lib env) site.module_ref)
+    T.Env.to_seq env.libs
+    |> Seq.filter (fun (path, _) -> is_implicit_lib env path)
+    |> Seq.map (fun (path, (info : Scope.lib_info)) ->
+      (path, ImplicitLibE path, max_depth, info.lib_typ))
+    |> fields ~nested name
 
   let in_all_libs env name = in_libs ~nested:false env name @ in_libs ~nested:true env name
 
@@ -2410,15 +2422,18 @@ let check_can_dot env m0236_prep tys exp at =
     (match exp.it, path_names ~const:true exp with
      | DotE (old_receiver, _, _), Some written ->
        (* Suggest `M.f(e, ...)` -> `e.f(...)` only when `e` infers to the SAME receiver type —
-          a mere subtype could change the chosen instantiation... *)
+          a mere subtype could change the chosen instantiation...
+          (This check runs for every function: it also links the fields of the two types for the language server.) *)
        if not (T.eq ~src_fields:env.srcs inferred receiver_ty) then () else
+       (* ...when the first parameter is named `self`, as the dot notation requires... *)
+       if (match receiver_ty with T.Named ("self", _) -> false | _ -> true) then () else
        (* ...and when `e.f` still resolves to the same `M.f` (or `M.N.f`) — a same-named function field on the receiver would shadow it. *)
        (match resolve_dot_callee env id e.at inferred (T.promote inferred) with
         | DotField _ -> ()
         | DotCtxDot (Error _, _) -> ()
         | DotCtxDot (Ok {path; _}, _) ->
           if path_names ~const:false path = Some written then
-            (match Source_cache.read_region e.at with
+            (match Source_cache.read_region_in env.src_cache e.at with
              | None -> ()
              | Some receiver_text ->
                warn env at "M0236" "You can use the dot notation `%s.%s(...)` here"

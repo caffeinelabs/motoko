@@ -71,11 +71,10 @@ let codepoint_column cache (pos : pos) : int =
 let content cache path = Option.map (fun e -> e.content) (load cache path)
 
 
-(* Fresh cache per call: the file may change between calls (moc.js, VSCode). *)
-let read_region_with process (r : region) =
+let read_region_in_with cache process (r : region) =
   if r.left.line <= 0 then None
   else
-    match load (create ()) r.left.file with
+    match load cache r.left.file with
     | None -> None
     | Some e ->
       match resolve_in e r.left, resolve_in e r.right with
@@ -83,8 +82,14 @@ let read_region_with process (r : region) =
         Some (process e.content start stop)
       | _ -> None
 
-let read_region = read_region_with (fun content start stop ->
-  String.sub content start (stop - start))
+let region_text content start stop = String.sub content start (stop - start)
+
+let read_region_in cache = read_region_in_with cache region_text
+
+(* Fresh cache per call: the file may change between calls (moc.js, VSCode). *)
+let read_region_with process r = read_region_in_with (create ()) process r
+
+let read_region = read_region_with region_text
 
 let read_region_with_markers = read_region_with (fun content start stop ->
   let is_break c = c = '\n' || c = '\r' in

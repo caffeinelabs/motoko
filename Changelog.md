@@ -1,5 +1,14 @@
 # Motoko compiler changelog
 
+## Next
+
+* motoko (`moc`)
+
+  * perf: `moc` type-checks programs that often trigger the dot-notation hint
+    (M0236) much faster and compiles large programs with much less memory:
+    about a sixth of the instructions and about a third of the peak memory for
+    a 205,000-line application. The generated code is unchanged (#6602).
+
 ## 2.3.1 (2026-12-15)
 
 * motoko (`moc`)
