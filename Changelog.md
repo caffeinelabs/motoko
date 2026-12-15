@@ -1,11 +1,14 @@
 # Motoko compiler changelog
 
-## Next
+## 2.3.1 (2026-12-15)
 
 * motoko (`moc`)
 
   * perf: `==` and `!=` against `null`, `#tag`, `?v` or a tuple no longer
     build that value and call a generic equality function (#6599).
+
+  * perf: `moc` compiles large programs faster, in about a third of the time
+    for a 17,800-line application. The generated code is unchanged (#6600).
 
   * bugfix: With `--sanity-checks`, `decodeUtf8` and `Principal.fromBlob` no
     longer trap on a `Blob` returned by `encodeUtf8` (#6589).
