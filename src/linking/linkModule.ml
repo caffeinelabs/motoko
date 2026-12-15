@@ -860,7 +860,15 @@ let patch_got_mem_accesses got_mem_imports memory_base = fun m ->
   and instr (i: instr) : instr list = phrase_one_to_many instr' i
   and instrs (is : instr list) : instr list = List.flatten (List.map instr is) in
 
-  let func' f = { f with body = instrs f.body } in
+  (* Whether [is] accesses a GOT.mem global, in the places [instrs] looks at; code that does not is left as is *)
+  let rec accesses_got_mem is = List.exists (fun i ->
+    match i.it with
+    | GlobalGet v | GlobalSet v -> Option.is_some (find_got_mem v.it)
+    | Block (_, is) | Loop (_, is) -> accesses_got_mem is
+    | If (_, is1, is2) -> accesses_got_mem is1 || accesses_got_mem is2
+    | _ -> false) is in
+
+  let func' f = if accesses_got_mem f.body then { f with body = instrs f.body } else f in
   let func = phrase func' in
   let funcs = List.map func in
 
