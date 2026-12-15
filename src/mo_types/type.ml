@@ -1976,10 +1976,11 @@ end
 
 module MakePretty(Cfg : PrettyConfig) = struct
 
-let con_map = ref (ConEnv.empty : path ConEnv.t)
+(* Computed only when a message names a type constructor *)
+let con_map = ref (Lazy.from_val ConEnv.empty : path ConEnv.t Lazy.t)
 
 let set_con_map cm = con_map := cm
-let clear_con_map () = con_map := ConEnv.empty
+let clear_con_map () = con_map := Lazy.from_val ConEnv.empty
 
 let remove_hash_suffix s =
   let len = String.length s in
@@ -2028,7 +2029,7 @@ module StringSet = Set.Make(String)
 
 let vs_of_cs cs =
   let names = ConSet.fold (fun c ns ->
-      match ConEnv.find_opt c (!con_map) with
+      match ConEnv.find_opt c (Lazy.force !con_map) with
       | Some (IdP id) -> StringSet.add id ns (* avoid required simple paths *)
       | Some (DotP _) -> ns (* ignore qualified paths *)
       | None -> (* avoid other anonymous cons *)
@@ -2046,7 +2047,7 @@ let rec string_of_path p = match p with
   | DotP (p1, lab) -> string_of_path p1 ^ "." ^ lab
 
 let string_of_con c =
-  match ConEnv.find_opt c !con_map with
+  match ConEnv.find_opt c (Lazy.force !con_map) with
   | Some path -> string_of_path path
   | None ->
     let name = Cons.to_string Cfg.show_stamps Cfg.con_sep c in
@@ -2517,7 +2518,7 @@ let is_redundant_explanation t1 t2 = function
 end
 
 module type Pretty = sig
-  val set_con_map : path ConEnv.t -> unit
+  val set_con_map : path ConEnv.t Lazy.t -> unit
   val clear_con_map : unit -> unit
   val pp_lab : Format.formatter -> lab -> unit
   val pp_typ : Format.formatter -> typ -> unit

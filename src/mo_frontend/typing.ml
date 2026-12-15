@@ -309,7 +309,7 @@ let type_info at text : Diag.message =
 
 module Format = struct
   let with_con_map env k =
-    T.set_con_map (con_map env);
+    T.set_con_map (lazy (con_map env));
     fun x ->
       T.clear_con_map ();
       k x
