@@ -6661,29 +6661,38 @@ module VarEnv = struct
   type t = {
     lvl : lvl;
     vars : (varloc * Type.typ) NameEnv.t; (* variables ↦ their location and type *)
+    local_vars : NameEnv.Dom.t; (* the variables in `vars` that are not `is_non_local` *)
     labels : G.depth NameEnv.t; (* jump label ↦ their depth *)
   }
 
   let empty_ae = {
     lvl = TopLvl;
     vars = NameEnv.empty;
+    local_vars = NameEnv.Dom.empty;
     labels = NameEnv.empty;
   }
 
   (* Creating a local environment, resetting the local fields,
-     and removing bindings for local variables (unless they are at global locations)
+     and removing bindings for local variables (unless they are at global locations).
+     Only the local variables are visited, not everything in scope.
   *)
 
   let mk_fun_ae ae = { ae with
     lvl = NotTopLvl;
-    vars = NameEnv.filter (fun v (l, _) ->
-      let non_local = is_non_local l in
-      (* For debugging, enable this:
-      (if not non_local then Printf.eprintf "VarEnv.mk_fun_ae: Removing %s\n" v);
-      *)
-      non_local
-    ) ae.vars;
+    vars = NameEnv.Dom.fold NameEnv.remove ae.local_vars ae.vars;
+    local_vars = NameEnv.Dom.empty;
   }
+
+  (* All bindings go through here, to keep `local_vars` up to date *)
+  let add_var (ae : t) name (l : varloc) typ =
+    { ae with
+      vars = NameEnv.add name (l, typ) ae.vars;
+      local_vars =
+        if is_non_local l
+        then NameEnv.Dom.remove name ae.local_vars
+        else NameEnv.Dom.add name ae.local_vars;
+    }
+
   let lookup ae var =
     match NameEnv.find_opt var ae.vars with
       | Some e -> Some e
@@ -6701,19 +6710,19 @@ module VarEnv = struct
   let add_local_with_heap_ind env (ae : t) name typ =
       let i = E.add_anon_local env I64Type in
       E.add_local_name env i name;
-      ({ ae with vars = NameEnv.add name ((HeapInd i), typ) ae.vars }, i)
+      (add_var ae name (HeapInd i) typ, i)
 
   let add_static_variable (ae : t) name index typ =
-      { ae with vars = NameEnv.add name ((Static index), typ) ae.vars }
+      add_var ae name (Static index) typ
 
   let add_local_public_method (ae : t) name (fi, exported_name) typ =
-      { ae with vars = NameEnv.add name ((PublicMethod (fi, exported_name) : varloc), typ) ae.vars }
+      add_var ae name (PublicMethod (fi, exported_name)) typ
 
   let add_local_const (ae : t) name cv typ =
-      { ae with vars = NameEnv.add name ((Const cv : varloc), typ) ae.vars }
+      add_var ae name (Const cv) typ
 
   let add_local_local env (ae : t) name sr i typ =
-      { ae with vars = NameEnv.add name ((Local (sr, i)), typ) ae.vars }
+      add_var ae name (Local (sr, i)) typ
 
   let add_direct_local env (ae : t) name sr typ =
       let i = E.add_anon_local env (SR.to_var_type sr) in
@@ -6727,7 +6736,7 @@ module VarEnv = struct
       if as_local name then
         let i = E.add_anon_local env I64Type in
         E.add_local_name env i name;
-        let ae' = { ae with vars = NameEnv.add name ((Local (SR.Vanilla, i)), typ) ae.vars } in
+        let ae' = add_var ae name (Local (SR.Vanilla, i)) typ in
         add_arguments env ae' as_local remainder
       else
         let index = MutBox.add_global_mutbox env in
@@ -10769,9 +10778,6 @@ module AllocHow = struct
   type how = Const | LocalImmut of SR.t | LocalMut of SR.t | StoreHeap | StoreStatic
   type allocHow = how M.t
 
-  let disjoint_union : allocHow -> allocHow -> allocHow =
-    M.union (fun v _ _ -> fatal "AllocHow.disjoint_union: %s" v)
-
   let join : allocHow -> allocHow -> allocHow =
     M.union (fun _ x y -> Some (match x, y with
       | StoreStatic, StoreHeap | StoreHeap, StoreStatic
@@ -10789,15 +10795,6 @@ module AllocHow = struct
   let map_of_set = Freevars.map_of_set
   let set_of_map = Freevars.set_of_map
 
-  (* Various filters used in the set operations below *)
-  let is_local_mut _ = function
-    | LocalMut _ -> true
-    | _ -> false
-
-  let is_local _ = function
-    | LocalImmut _ | LocalMut _ -> true
-    | _ -> false
-
   let how_captured lvl how seen captured =
     (* What to do so that we can capture something?
        * For local blocks, put on the dynamic heap:
@@ -10805,16 +10802,18 @@ module AllocHow = struct
          - not yet defined things
        * For top-level blocks, put on the static heap:
          - everything that is non-static (i.e. still in locals)
+       Only the captured variables are looked up in `how`, so the cost does not
+       grow with the number of variables in `how`.
     *)
-    match lvl with
-    | VarEnv.NotTopLvl ->
-      map_of_set StoreHeap (S.union
-        (S.inter (set_of_map (M.filter is_local_mut how)) captured)
-        (S.inter (set_of_map (M.filter is_local how)) (S.diff captured seen))
-      )
-    | VarEnv.TopLvl ->
-      map_of_set StoreStatic
-        (S.inter (set_of_map (M.filter is_local how)) captured)
+    let needs_store v = match lvl, M.find_opt v how with
+      | VarEnv.NotTopLvl, Some (LocalMut _) -> true
+      | VarEnv.NotTopLvl, Some (LocalImmut _) -> not (S.mem v seen)
+      | VarEnv.TopLvl, Some (LocalImmut _ | LocalMut _) -> true
+      | _, _ -> false in
+    let store = match lvl with
+      | VarEnv.NotTopLvl -> StoreHeap
+      | VarEnv.TopLvl -> StoreStatic in
+    map_of_set store (S.filter needs_store captured)
 
   (* A bit like StackRep.of_type, but only for those types and stackreps that
      we support in local variables *)
@@ -10827,11 +10826,11 @@ module AllocHow = struct
     | Prim Float32 -> SR.UnboxedFloat32
     | _ -> SR.Vanilla
 
-  let dec lvl how_outer (seen, how0) dec =
-    let how_all = disjoint_union how_outer how0 in
-
-    let (f,d) = Freevars.dec dec in
-    let captured = S.inter (set_of_map how0) (Freevars.captured_vars f) in
+  (* What a declaration defines, the allocation that requires at least, and
+     which variables of its block it captures. None of this depends on the
+     allocation of the other variables, so it is computed once per declaration. *)
+  let dec_info defined_here dec (f, d) =
+    let captured = S.inter defined_here (Freevars.captured_vars f) in
 
     (* Which allocation is required for the things defined here? *)
     let how1 = match dec.it with
@@ -10847,38 +10846,33 @@ module AllocHow = struct
       | _ ->
         M.map (fun t -> LocalImmut (stackrep_of_type t)) d in
 
+    (set_of_map d, how1, captured)
+
+  let dec lvl (seen, how0) (defined, how1, captured) =
     (* Which allocation does this require for its captured things? *)
-    let how2 = how_captured lvl how_all seen captured in
+    let how2 = how_captured lvl how0 seen captured in
 
     let how = joins [how0; how1; how2] in
-    let seen' = S.union seen (set_of_map d)
+    let seen' = S.union seen defined
     in (seen', how)
 
-  (* find the allocHow for the variables currently in scope *)
-  (* we assume things are mutable, as we do not know better here *)
-  let how_of_ae ae : allocHow =
-    M.map (fun (l, _) -> match l with
-    | VarEnv.Const _        -> (Const : how)
-    | VarEnv.Static _       -> StoreStatic
-    | VarEnv.HeapInd _      -> StoreHeap
-    | VarEnv.Local (sr, _)  -> LocalMut sr (* conservatively assume mutable *)
-    | VarEnv.PublicMethod _ -> LocalMut SR.Vanilla
-    ) ae.VarEnv.vars
-
+  (* Decides the allocation of the variables defined in the block. Only these
+     are looked at: what the block captures from enclosing scopes is already
+     allocated and does not influence the decision. *)
   let decs (ae : VarEnv.t) decs captured_in_body : allocHow =
     let lvl = ae.VarEnv.lvl in
-    let how_outer = how_of_ae ae in
-    let defined_here = snd (Freevars.decs decs) in (* TODO: implement gather_decs more directly *)
-    let how_outer = Freevars.diff how_outer defined_here in (* shadowing *)
-    let how0 = M.map (fun _t -> (Const : how)) defined_here in
-    let captured = S.inter (set_of_map defined_here) captured_in_body in
+    let fds = List.map Freevars.dec decs in
+    let defined_here =
+      List.fold_left (fun s (_, d) -> S.union s (set_of_map d)) S.empty fds in
+    let infos = List.map2 (dec_info defined_here) decs fds in
+    let captured = S.inter defined_here captured_in_body in
     let rec go how =
-      let seen, how1 = List.fold_left (dec lvl how_outer) (S.empty, how) decs in
-      assert (S.equal seen (set_of_map defined_here));
+      let seen, how1 = List.fold_left (dec lvl) (S.empty, how) infos in
+      assert (S.equal seen defined_here);
       let how2 = how_captured lvl how1 seen captured in
       let how' = join how1 how2 in
       if M.equal (=) how how' then how' else go how' in
-    go how0
+    go (map_of_set (Const : how) defined_here)
 
   (* Functions to extend the environment (and possibly allocate memory)
      based on how we want to store them. *)

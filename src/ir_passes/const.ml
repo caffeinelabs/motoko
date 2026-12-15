@@ -95,6 +95,12 @@ let set_lazy_const e lb =
   set_const e true;
   when_false lb (lazy (set_const e false))
 
+(* The variables a declaration defines: the defined part of `Freevars.dec`,
+   without traversing the right-hand side for its free variables *)
+let defined_by dec = match dec.it with
+  | LetD (p, _) -> Freevars.pat p
+  | VarD (i, t, _) -> M.singleton i t
+
 (* Traversals *)
 
 let rec exp lvl (env : env) e : Lbool.t =
@@ -193,14 +199,14 @@ and gather_dec lvl scope dec : env =
     if ok
     then M.add v (mk_info (maybe_false ())) scope
     else M.add v (mk_info surely_false) scope
-  ) (snd (Freevars.dec dec)) scope (* TODO: implement gather_dec more directly *)
+  ) (defined_by dec) scope
 
 and gather_decs lvl ds : env =
   List.fold_left (gather_dec lvl) M.empty ds
 
 and check_dec lvl env dec : Lbool.t = match dec.it with
   | LetD (p, e) when Ir_utils.is_irrefutable p ->
-    let vs = snd (Freevars.dec dec) in (* TODO: implement gather_dec more directly *)
+    let vs = defined_by dec in
     let lb = exp lvl env e in
     M.iter (fun v _ -> required_for lb (M.find v env).const) vs;
     lb
