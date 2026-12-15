@@ -2418,13 +2418,15 @@ let rec path_names ~const e =
 
 let check_can_dot env m0236_prep tys exp at =
   match m0236_prep, tys with
-  (* Only a function whose first parameter is named `self` can be called with the dot notation *)
-  | Some (id, e, es_rest, Some inferred), (T.Named ("self", _) as receiver_ty) :: _ ->
+  | Some (id, e, es_rest, Some inferred), receiver_ty :: _ ->
     (match exp.it, path_names ~const:true exp with
      | DotE (old_receiver, _, _), Some written ->
        (* Suggest `M.f(e, ...)` -> `e.f(...)` only when `e` infers to the SAME receiver type —
-          a mere subtype could change the chosen instantiation... *)
+          a mere subtype could change the chosen instantiation...
+          (This check runs for every function: it also links the fields of the two types for the language server.) *)
        if not (T.eq ~src_fields:env.srcs inferred receiver_ty) then () else
+       (* ...when the first parameter is named `self`, as the dot notation requires... *)
+       if (match receiver_ty with T.Named ("self", _) -> false | _ -> true) then () else
        (* ...and when `e.f` still resolves to the same `M.f` (or `M.N.f`) — a same-named function field on the receiver would shadow it. *)
        (match resolve_dot_callee env id e.at inferred (T.promote inferred) with
         | DotField _ -> ()
