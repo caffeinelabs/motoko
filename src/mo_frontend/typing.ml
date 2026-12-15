@@ -473,12 +473,13 @@ let enter_scope env : usage T.Env.t =
 
 let leave_scope env inner_identifiers initial_usage =
   detect_unused env inner_identifiers;
-  let inner_ids = get_identifiers inner_identifiers in
-  let unshadowed_usage = T.Env.filter (fun id _ -> not (S.mem id inner_ids)) !(env.used_identifiers) in
-  let final_usage = T.Env.union (fun _ u1 u2 ->
-    Some { assigned = u1.assigned || u2.assigned }
-  ) initial_usage unshadowed_usage in
-  env.used_identifiers := final_usage
+  (* Inside the scope usage only grows from [initial_usage], so outside the scope's own
+     identifiers it is the current usage; those identifiers get back their usage from before *)
+  env.used_identifiers := T.Env.fold (fun id _ usage ->
+    match T.Env.find_opt id initial_usage with
+    | Some u -> T.Env.add id u usage
+    | None -> T.Env.remove id usage
+  ) inner_identifiers !(env.used_identifiers)
 
 (* Value environments *)
 
