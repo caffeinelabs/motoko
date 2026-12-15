@@ -82,6 +82,8 @@ type env =
        Their fields are all directly in scope there, so nested implicit search
        must not reach the same bindings again through `M.` *)
     enclosing_modules : string list;
+    (* Source files read for suggestions, each read once per type check *)
+    src_cache : Source_cache.t;
   }
 and ret_env =
   | NoRet
@@ -118,6 +120,7 @@ let env_of_scope msgs scope =
     stable_baseline_sig = None;
     enclosing_removal = false;
     enclosing_modules = [];
+    src_cache = Source_cache.create ();
   }
 
 let is_implicit_package pkg =
@@ -2418,7 +2421,7 @@ let check_can_dot env m0236_prep tys exp at =
         | DotCtxDot (Error _, _) -> ()
         | DotCtxDot (Ok {path; _}, _) ->
           if path_names ~const:false path = Some written then
-            (match Source_cache.read_region e.at with
+            (match Source_cache.read_region_in env.src_cache e.at with
              | None -> ()
              | Some receiver_text ->
                warn env at "M0236" "You can use the dot notation `%s.%s(...)` here"
