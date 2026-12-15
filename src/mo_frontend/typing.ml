@@ -1778,9 +1778,12 @@ module Search = struct
       | Some f when not (T.is_mut f.T.typ) -> Seq.return (path, desc, f)
       | _ -> Seq.empty in
       let nested = Seq.concat_map (fun f ->
-        let path = dot_module_exp path (f.T.lab @@ no_region) in
-        let desc = desc ^ "." ^ f.T.lab in
-        find_fields (depth - 1) path desc f.T.typ name) (List.to_seq fs) in
+        match T.normalize f.T.typ with
+        | T.Obj (T.Module, _, _) when depth > 1 ->
+          let path = dot_module_exp path (f.T.lab @@ no_region) in
+          let desc = desc ^ "." ^ f.T.lab in
+          find_fields (depth - 1) path desc f.T.typ name
+        | _ -> Seq.empty) (List.to_seq fs) in
       Seq.append direct nested
     | _ -> Seq.empty
 
@@ -1814,8 +1817,11 @@ module Search = struct
   (* Only the libraries of the implicit package resolve; the others feed import hints *)
   let in_implicit_libs ~nested env name =
     if Option.is_none !Flags.implicit_package then [] else
-    in_libs ~nested env name
-    |> List.filter (fun site -> Option.fold ~none:false ~some:(is_implicit_lib env) site.module_ref)
+    T.Env.to_seq env.libs
+    |> Seq.filter (fun (path, _) -> is_implicit_lib env path)
+    |> Seq.map (fun (path, (info : Scope.lib_info)) ->
+      (path, ImplicitLibE path, max_depth, info.lib_typ))
+    |> fields ~nested name
 
   let in_all_libs env name = in_libs ~nested:false env name @ in_libs ~nested:true env name
 
