@@ -1,6 +1,6 @@
 # Motoko compiler changelog
 
-## Unreleased
+## Next
 
 * motoko (`moc`)
 
