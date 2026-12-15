@@ -88,6 +88,12 @@ module OrdPair : sig
   val compare : t -> t -> int
 end
 
+(* Hash tables keyed by types. Two keys are the same when they have the same
+   structure, field sources and constructors (the same constructor value, not
+   just an equal one), so a pass that rebuilds types can rebuild each distinct
+   type once and share the result. *)
+module Tbl : Hashtbl.S with type key = typ
+
 
 (* Function sorts *)
 

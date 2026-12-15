@@ -322,6 +322,44 @@ module OrdPair = struct
   let compare = compare_rel
 end
 
+(* Hash tables keyed by types *)
+
+module Tbl = Hashtbl.Make (struct
+  type t = typ
+  let rec equal t1 t2 =
+    t1 == t2 ||
+    match t1, t2 with
+    | Prim p1, Prim p2 -> p1 = p2
+    | Var (s1, i1), Var (s2, i2) -> i1 = i2 && String.equal s1 s2
+    | Con (c1, ts1), Con (c2, ts2) -> c1 == c2 && equals ts1 ts2
+    | Array t1, Array t2
+    | Opt t1, Opt t2
+    | Mut t1, Mut t2
+    | Weak t1, Weak t2 -> equal t1 t2
+    | Tup ts1, Tup ts2 -> equals ts1 ts2
+    | Func (s1, c1, tbs1, ts11, ts12), Func (s2, c2, tbs2, ts21, ts22) ->
+      s1 = s2 && c1 = c2 && List.equal equal_bind tbs1 tbs2 &&
+      equals ts11 ts21 && equals ts12 ts22
+    | Async (s1, t11, t12), Async (s2, t21, t22) ->
+      s1 = s2 && equal t11 t21 && equal t12 t22
+    | Obj (s1, fs1, tfs1), Obj (s2, fs2, tfs2) ->
+      s1 = s2 && List.equal equal_field fs1 fs2 && List.equal equal_typ_field tfs1 tfs2
+    | Variant fs1, Variant fs2 -> List.equal equal_field fs1 fs2
+    | Named (n1, t1), Named (n2, t2) -> String.equal n1 n2 && equal t1 t2
+    | Any, Any
+    | Non, Non
+    | Pre, Pre -> true
+    | _ -> false
+  and equals ts1 ts2 = List.equal equal ts1 ts2
+  and equal_bind tb1 tb2 =
+    String.equal tb1.var tb2.var && tb1.sort = tb2.sort && equal tb1.bound tb2.bound
+  and equal_field f1 f2 =
+    String.equal f1.lab f2.lab && equal f1.typ f2.typ && (f1.src == f2.src || f1.src = f2.src)
+  and equal_typ_field f1 f2 =
+    String.equal f1.lab f2.lab && f1.typ == f2.typ && (f1.src == f2.src || f1.src = f2.src)
+  let hash t = Hashtbl.hash_param 32 256 t
+end)
+
 (* Function sorts *)
 
 let is_shared_sort sort = sort <> Local

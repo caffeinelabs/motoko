@@ -153,7 +153,22 @@ let transform prog =
   *)
   in
 
+  (* the translation of each distinct type, shared by all its occurrences *)
+  let typ_memo = T.Tbl.create 1024 in
+
   let rec t_typ (t:T.typ) =
+    match t with
+    | Prim _
+    | Var _ -> t
+    | _ ->
+      match T.Tbl.find_opt typ_memo t with
+      | Some t' -> t'
+      | None ->
+        let t' = t_typ' t in
+        T.Tbl.add typ_memo t t';
+        t'
+
+  and t_typ' (t:T.typ) =
     match t with
     | Prim _
       | Var _ -> t
