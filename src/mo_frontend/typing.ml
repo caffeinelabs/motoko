@@ -1777,9 +1777,9 @@ module Search = struct
       let direct = match T.find_val_field_opt name fs with
       | Some f when not (T.is_mut f.T.typ) -> Seq.return (path, desc, f)
       | _ -> Seq.empty in
-      let nested = Seq.concat_map (fun f ->
+      let nested = if depth = 1 then Seq.empty else Seq.concat_map (fun f ->
         match T.normalize f.T.typ with
-        | T.Obj (T.Module, _, _) when depth > 1 ->
+        | T.Obj (T.Module, _, _) ->
           let path = dot_module_exp path (f.T.lab @@ no_region) in
           let desc = desc ^ "." ^ f.T.lab in
           find_fields (depth - 1) path desc f.T.typ name
@@ -1803,7 +1803,9 @@ module Search = struct
     |> List.of_seq
 
   let in_modules ~nested env name =
-    T.Env.to_seq env.vals |> Seq.map (fun (lab, (t, _, _, _)) ->
+    T.Env.to_seq env.vals
+    |> Seq.filter (fun (_, (t, _, _, _)) -> T.is_module (T.normalize t)) (* only modules have fields to find *)
+    |> Seq.map (fun (lab, (t, _, _, _)) ->
       (* Inside `module M`, its nested modules are in scope by themselves, so M contributes only its direct fields *)
       let depth = if List.mem lab env.enclosing_modules then 1 else max_depth in
       (lab, VarE (lab @~ no_region), depth, t))
