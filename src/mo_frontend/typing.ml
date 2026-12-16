@@ -1999,7 +1999,9 @@ let sub_or_bimatch_func tbs args rets req_args req_rets =
       let (inst, c) = Bi_match.bi_match_subs None tbs ret_opt (arg_subs @ ret_subs) ~must_solve:[] in
       ignore (Bi_match.finalize inst c []);
       Some inst
-    with Bi_match.Bimatch _ -> None
+    with Bi_match.Bimatch { message; _ } ->
+      (* Printing the types can fail, which must not pass for a failed match *)
+      ignore (Lazy.force message); None
 
 module ImplicitHoles = struct
   type hole = {
@@ -4004,6 +4006,7 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
   *)
     ts, T.open_ ts t_arg, T.open_ ts t_ret
   with Bi_match.Bimatch { message; hint; reason } ->
+    let message = Lazy.force message in
     reason |> Option.iter (fun Bi_match.{ actual; expected; at } ->
       error env at "M0096"
         "expression of type%a\ncannot produce expected type%a"
@@ -4049,7 +4052,7 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
       desc
       display_typ t1''
       display_typ (err_subst t2')
-      (Lazy.force message)
+      message
       (match hint with
        | None -> ""
        | Some hint -> Stdlib.Format.asprintf "\n%s" hint)

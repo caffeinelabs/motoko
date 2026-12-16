@@ -32,7 +32,7 @@ type reason =
   { actual : typ; expected : typ; at : Source.region }
 
 exception Bimatch of {
-  message : string Lazy.t; (* formatted only when reported *)
+  message : string Lazy.t; (* formatted when a handler forces it *)
   hint : string option;
   reason : reason option;
 }
