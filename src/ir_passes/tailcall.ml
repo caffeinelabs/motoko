@@ -75,10 +75,10 @@ let are_generic_insts (tbs : typ_bind list) insts =
       ) tbs insts
 
 let rec tailexp env e =
-  {e with it = exp' env e}
+  keep same_exp' e (exp' env e)
 
 and exp env e  : exp =
-  {e with it = exp' {env with tail_pos = false}  e}
+  keep same_exp' e (exp' {env with tail_pos = false}  e)
 
 and assignEs vars exp : dec list =
   match vars, exp.it with
@@ -93,14 +93,14 @@ and assignEs vars exp : dec list =
 and exp' env e  : exp' = match e.it with
   | (VarE (_, _) | LitE _) as it -> it
   | AssignE (e1, e2)    -> AssignE (lexp env e1, exp env e2)
-  | PrimE (CallPrim insts, [e1; e2])  ->
+  | PrimE (CallPrim insts as p, [e1; e2])  ->
     begin match e1.it, env with
     | VarE (_, f1), { tail_pos = true;
                       info = Some { func; typ_binds; temps; label; tail_called } }
          when f1 = func && are_generic_insts typ_binds insts  ->
       tail_called := true;
       (blockE (assignEs temps (exp env e2)) (breakE label (unitE ()))).it
-    | _,_-> PrimE (CallPrim insts, [exp env e1; exp env e2])
+    | _,_-> PrimE (p, [exp env e1; exp env e2])
     end
   | BlockE (ds, e)      -> BlockE (block env ds e)
   | IfE (e1, e2, e3)    -> IfE (exp env e1, tailexp env e2, tailexp env e3)
@@ -133,7 +133,7 @@ and exp' env e  : exp' = match e.it with
   | NewObjE (s,is,t)    -> NewObjE (s, is, t)
   | PrimE (p, es)       -> PrimE (p, List.map (exp env) es)
 
-and lexp env le : lexp = {le with it = lexp' env le}
+and lexp env le : lexp = keep same_lexp' le (lexp' env le)
 
 and lexp' env le : lexp' = match le.it with
   | VarLE i -> VarLE i
@@ -166,7 +166,7 @@ and pats env ps  =
     pats env1 ps
 
 and case env (c : case) =
-  { c with it = case' env c.it }
+  keep same_case' c (case' env c.it)
 and case' env {pat=p;exp=e} =
   let env1 = pat env p in
   let e' = tailexp env1 e in
@@ -177,7 +177,7 @@ and cases env cs = List.map (case env) cs
 
 and dec env d =
   let (mk_d,env1) = dec' env d in
-  ({d with it = mk_d}, env1)
+  ((d, mk_d), env1)
 
 and dec' env d =
   match d.it with
@@ -218,7 +218,8 @@ and dec' env d =
         in
         LetD (id_pat, {funexp with it = FuncE (x, Local, c, tbs, List.map arg_of_var ids, typT, body)})
       else
-        LetD (id_pat, {funexp with it = FuncE (x, Local, c, tbs, as_, typT, exp0')})
+        LetD (id_pat,
+          keep same_exp' funexp (FuncE (x, Local, c, tbs, as_, typT, exp0')))
     end,
     env
   | LetD (p, e) ->
@@ -242,9 +243,9 @@ and decs env ds =
   let mk_ds,env1 = decs_aux env ds in
   env1,
   List.map
-    (fun mk_d ->
+    (fun (d, mk_d) ->
       let env2 = { env1 with tail_pos = false } in
-      { mk_d with it = mk_d.it env2 })
+      keep same_dec' d (mk_d env2))
     mk_ds
 
 and block env ds exp =
