@@ -4772,6 +4772,7 @@ and check_parenthetical env typ_opt = function
      if unrecognised <> [] then warn env par.at "M0212" "unrecognised attribute %s in parenthetical" (List.hd unrecognised);
 
 and check_system_fields env sort scope tfs dec_fields =
+  let system_funcs = lazy (system_funcs tfs) in
   List.iter (fun df ->
     match sort, df.it.vis.it, df.it.dec.it with
     | T.Actor, vis,
@@ -4779,7 +4780,7 @@ and check_system_fields env sort scope tfs dec_fields =
            { it = FuncE _; _ },
            _) ->
       begin
-        match List.assoc_opt id.it (system_funcs tfs) with
+        match List.assoc_opt id.it (Lazy.force system_funcs) with
         | Some t ->
           (* TBR why does Stable.md require this to be a manifest function, not just any expression of appropriate type?  *)
           if vis = System then
@@ -4798,7 +4799,7 @@ and check_system_fields env sort scope tfs dec_fields =
         | None ->
           if vis = System then
             local_error env id.at "M0129" "unexpected system method named %s, expected %s"
-              id.it (String.concat " or " (List.map fst (system_funcs tfs)))
+              id.it (String.concat " or " (List.map fst (Lazy.force system_funcs)))
           else ()
       end
     | _, System, _ ->
