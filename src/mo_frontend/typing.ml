@@ -5496,7 +5496,7 @@ and gather_dec env scope dec : Scope.t =
       fld_src_env = scope.fld_src_env;
     }
   | LetD (pat, exp, _) -> gather_pat env scope pat
-  | VarD (id, _) -> Scope.adjoin_val_env scope (gather_id env scope.Scope.val_env id Scope.Declaration)
+  | VarD (id, _) -> gather_id env scope id Scope.Declaration
   | TypD (id, binds, _) | ClassD (_, _, _, id, binds, _, _, _, _) ->
     let open Scope in
     if T.Env.mem id.it scope.typ_env then
@@ -5556,7 +5556,7 @@ and gather_pat env (scope : Scope.t) pat : Scope.t =
 and gather_pat_aux env val_kind scope pat : Scope.t =
   match pat.it with
   | WildP | LitP _ | SignP _ -> scope
-  | VarP id -> Scope.adjoin_val_env scope (gather_id env scope.Scope.val_env id val_kind)
+  | VarP id -> gather_id env scope id val_kind
   | TupP pats -> List.fold_left (gather_pat env) scope pats
   | ObjP pfs -> List.fold_left (gather_pat_field env) scope pfs
   | TagP (_, pat1) | AltP (pat1, _) | OptP pat1
@@ -5604,10 +5604,11 @@ and gather_pat_field env scope pf : Scope.t =
   | ValPF (id, pat) -> gather_pat_aux env val_kind scope pat
   | TypPF id -> gather_typ_id env scope id
 
-and gather_id env ve id val_kind : Scope.val_env =
-  if T.Env.mem id.it ve then
+and gather_id env scope id val_kind : Scope.t =
+  let open Scope in
+  if T.Env.mem id.it scope.val_env then
     error_duplicate env "" id;
-  T.Env.add id.it (T.Pre, id.at, val_kind) ve
+  { scope with val_env = T.Env.add id.it (T.Pre, id.at, val_kind) scope.val_env }
 
 and gather_typ_id env scope id : Scope.t =
   let open Scope in
