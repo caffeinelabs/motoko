@@ -312,7 +312,19 @@ let resolve imports exports : (int32 * int32) list =
     | None -> []
     ) imports)
 
-let calculate_renaming n_imports1 n_things1 n_imports2 resolved12 resolved21 : (renumbering * renumbering) =
+(* [f] below [n], each index computed once: the renumberings are looked up for
+   every reference in the code *)
+let memoize n (f : renumbering) : renumbering =
+  let table = Array.make n None in
+  fun i ->
+    let j = Int32.to_int i in
+    if 0 <= j && j < n then
+      match table.(j) with
+      | Some r -> r
+      | None -> let r = f i in table.(j) <- Some r; r
+    else f i
+
+let calculate_renaming n_imports1 n_things1 n_imports2 n_things2 resolved12 resolved21 : (renumbering * renumbering) =
   let open Int32 in
 
   let n_imports1' = sub n_imports1 (Lib.List32.length resolved12) in
@@ -341,7 +353,8 @@ let calculate_renaming n_imports1 n_things1 n_imports2 resolved12 resolved21 : (
         else sub (add (add i n_imports1') n_things1) skipped
     in go 0l resolved21
   in
-  (fun1, fun2)
+  (memoize (to_int (add n_imports1 n_things1)) fun1,
+   memoize (to_int (add n_imports2 n_things2)) fun2)
 
 
 (* AST traversals *)
@@ -1048,6 +1061,7 @@ let link (em1 : extended_module) libname (em2 : extended_module) =
       (count_imports is_fun_import em1.module_)
       (Lib.List32.length em1.module_.funcs)
       (count_imports is_fun_import dm2)
+      (Lib.List32.length dm2.funcs)
       fun_resolved12
       fun_resolved21 in
 
@@ -1066,6 +1080,7 @@ let link (em1 : extended_module) libname (em2 : extended_module) =
       (count_imports is_global_import em1.module_)
       (Lib.List32.length em1.module_.globals)
       (count_imports is_global_import dm2)
+      (Lib.List32.length dm2.globals)
       global_resolved12
       global_resolved21 in
   assert (global_required1 = []); (* so far, we do not import globals *)
