@@ -822,7 +822,9 @@ let ir_passes mode prog_ir name =
 
 let load_as_rts () =
   let rts = if !Flags.sanity then Rts.wasm_debug else Rts.wasm_release in
-  Wasm_exts.CustomModuleDecode.decode "rts.wasm" (Lazy.force rts)
+  (* only the source map and the DWARF line table read the regions *)
+  let regions = !Flags.source_map || !Flags.debug_info in
+  Wasm_exts.CustomModuleDecode.decode ~regions "rts.wasm" (Lazy.force rts)
 
 type compile_result = (Idllib.Syntax.prog * Wasm_exts.CustomModule.extended_module) Diag.result
 
