@@ -569,14 +569,15 @@ let load_progs_cached
     msgs
   in
   let ok, libs, entries, msgs =
-    List.fold_left (fun (ok, libs, entries, msgs) file ->
-      match
-        load_entry ?check_actors ~enable_type_recovery ~stable_baseline_sig
-          parsefn senv cache failed file
-      with
-      | Ok ((libs', entry), msgs') -> ok, libs' :: libs, entry :: entries, fresh msgs' :: msgs
-      | Error msgs' -> false, libs, entries, fresh msgs' :: msgs)
-      (true, [], [], []) files
+    Lib.FilePath.with_dir_cache (fun () ->
+      List.fold_left (fun (ok, libs, entries, msgs) file ->
+        match
+          load_entry ?check_actors ~enable_type_recovery ~stable_baseline_sig
+            parsefn senv cache failed file
+        with
+        | Ok ((libs', entry), msgs') -> ok, libs' :: libs, entry :: entries, fresh msgs' :: msgs
+        | Error msgs' -> false, libs, entries, fresh msgs' :: msgs)
+        (true, [], [], []) files)
   in
   let msgs = List.concat (List.rev msgs) in
   if ok
@@ -597,7 +598,10 @@ let load_decl parse_one senv : load_decl_result =
   let* parsed = parse_one in
   let* prog, libs = resolve_prog parsed in
   let* stable_baseline_sig = load_stable_baseline () in
-  let* libs, senv' = chase_imports ~stable_baseline_sig parse_file senv libs in
+  let* libs, senv' =
+    Lib.FilePath.with_dir_cache (fun () ->
+      chase_imports ~stable_baseline_sig parse_file senv libs)
+  in
   let* t, sscope = infer_prog ~stable_baseline_sig senv' (Some "<toplevel>") (Async_cap.(AwaitCap top_cap)) prog in
   let senv'' = Scope.adjoin senv' sscope in
   Diag.return (libs, prog, senv'', t, sscope)
@@ -730,7 +734,8 @@ let run_stdin_from_file file : Value.value option =
   let open Lib.Option.Syntax in
   let (senv, denv) = initial_env in
   let* (libs, prog, senv', t, sscope) =
-    Diag.flush_messages (load_decl (parse_file no_region file) senv) in
+    Diag.flush_messages (Lib.FilePath.with_dir_cache (fun () ->
+      load_decl (parse_file no_region file) senv)) in
   let denv' = interpret_libs denv libs in
   let* (v, dscope) = interpret_prog denv' prog in
   print_val senv t v;
