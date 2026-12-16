@@ -43,6 +43,10 @@ end)
 
 type env =
   { vals : val_env;
+    (* The types of the bindings in [vals] that are, or may still become,
+       modules: contextual dot and implicit arguments look for fields only
+       in these *)
+    modules : T.typ T.Env.t;
     libs : Scope.lib_env;
     typs : Scope.typ_env;
     cons : Scope.con_env;
@@ -90,8 +94,29 @@ and ret_env =
   | Ret of T.typ
   | BimatchRet of (env -> exp -> unit)
 
+(* Whether [T.normalize t] is a module type, or may become one once a type
+   constructor still without its definition gets it *)
+let rec may_be_module t =
+  match t with
+  | T.Con (c, ts) ->
+    (match Cons.kind c with
+     | T.Def (_, t') -> may_be_module (T.open_ ts t')
+     | T.Abs (_, T.Pre) -> true
+     | T.Abs _ -> false)
+  | T.Named (_, t') -> may_be_module t'
+  | _ -> T.is_module t
+
+(* Records a binding of [id] at type [t] in [modules];
+   a binding that is no module hides the module of the same name *)
+let add_module id t modules =
+  if may_be_module t then T.Env.add id t modules else T.Env.remove id modules
+
+let adjoin_modules modules ve =
+  T.Env.fold (fun id (t, _, _) modules -> add_module id t modules) ve modules
+
 let env_of_scope msgs scope =
   { vals = available scope.Scope.val_env;
+    modules = adjoin_modules T.Env.empty scope.Scope.val_env;
     libs = scope.Scope.lib_env;
     mixins = scope.Scope.mixin_env;
     typs = scope.Scope.typ_env;
@@ -491,7 +516,10 @@ let add_id val_env id t = T.Env.add id.it (t, id.at, Scope.Declaration) val_env
 let add_lab env x t = {env with labs = T.Env.add x t env.labs}
 
 let add_val env id t =
-  { env with vals = T.Env.add id.it (t, id.at, Scope.Declaration, Available) env.vals }
+  { env with
+    vals = T.Env.add id.it (t, id.at, Scope.Declaration, Available) env.vals;
+    modules = add_module id.it t env.modules;
+  }
 
 let add_typs env xs cs =
   { env with
@@ -502,6 +530,7 @@ let add_typs env xs cs =
 let adjoin env scope =
   { env with
     vals = T.Env.adjoin env.vals (available scope.Scope.val_env);
+    modules = adjoin_modules env.modules scope.Scope.val_env;
     libs = T.Env.adjoin env.libs scope.Scope.lib_env;
     typs = T.Env.adjoin env.typs scope.Scope.typ_env;
     cons = T.ConSet.union env.cons scope.Scope.con_env;
@@ -509,7 +538,11 @@ let adjoin env scope =
     mixins = T.Env.adjoin env.mixins scope.Scope.mixin_env;
   }
 
-let adjoin_vals env ve = {env with vals = T.Env.adjoin env.vals (available ve)}
+let adjoin_vals env ve =
+  { env with
+    vals = T.Env.adjoin env.vals (available ve);
+    modules = adjoin_modules env.modules ve;
+  }
 let adjoin_typs env te ce =
   { env with
     typs = T.Env.adjoin env.typs te;
@@ -1804,9 +1837,9 @@ module Search = struct
     |> List.of_seq
 
   let in_modules ~nested env name =
-    T.Env.to_seq env.vals
-    |> Seq.filter (fun (_, (t, _, _, _)) -> T.is_module (T.normalize t)) (* only modules have fields to find *)
-    |> Seq.map (fun (lab, (t, _, _, _)) ->
+    T.Env.to_seq env.modules
+    |> Seq.filter (fun (_, t) -> T.is_module (T.normalize t)) (* only modules have fields to find *)
+    |> Seq.map (fun (lab, t) ->
       (* Inside `module M`, its nested modules are in scope by themselves, so M contributes only its direct fields *)
       let depth = if List.mem lab env.enclosing_modules then 1 else max_depth in
       (lab, VarE (lab @~ no_region), depth, t))
@@ -3319,8 +3352,11 @@ and check_hole env at hole_name hole_typ exp_ref =
     check_exp env hole_typ path
   | Ok ({path; _}, bindings) ->
     let env_rec = List.fold_left (fun env (name, typ, _) ->
-      { env with vals = T.Env.add name
-          (typ, Source.no_region, Scope.Declaration, Available) env.vals }
+      { env with
+        vals = T.Env.add name
+          (typ, Source.no_region, Scope.Declaration, Available) env.vals;
+        modules = add_module name typ env.modules;
+      }
     ) env bindings in
     List.iter (fun (_, typ, func_exp) -> check_exp env_rec typ func_exp) bindings;
     check_exp env_rec hole_typ path;
