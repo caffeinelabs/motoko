@@ -4049,7 +4049,7 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
       desc
       display_typ t1''
       display_typ (err_subst t2')
-      message
+      (Lazy.force message)
       (match hint with
        | None -> ""
        | Some hint -> Stdlib.Format.asprintf "\n%s" hint)
