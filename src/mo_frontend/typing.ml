@@ -612,7 +612,7 @@ let coverage_let_else env pat t =
 (* Types *)
 
 let check_ids env kind member ids = Lib.List.iter_pairs
-  (fun x y ->
+  (fun (x, hx) (y, hy) ->
     (if x.it = y.it
     then
       let spans = [
@@ -620,9 +620,9 @@ let check_ids env kind member ids = Lib.List.iter_pairs
         secondary env y.at "used more than once";
       ] in
       error env y.at "M0018" ~spans "duplicate %s name %s in %s" member y.it kind);
-    if Hash.hash x.it = Hash.hash y.it
+    if hx = hy
     then error env y.at "M0019" "%s names %s and %s in %s have colliding hashes" member x.it y.it kind;
-  ) ids
+  ) (List.map (fun id -> id, Hash.hash id.it) ids)
 
 let infer_mut mut : T.typ -> T.typ =
   match mut.it with
@@ -4660,11 +4660,11 @@ and object_of_scope env sort dec_fields scope at =
   end;
 
   Lib.List.iter_pairs
-    (fun x y ->
-      if Hash.hash x.T.lab = Hash.hash y.T.lab
+    (fun (x, hx) (y, hy) ->
+      if hx = hy
       then error env at "M0122" "field names %s and %s in %sobject type have colliding hashes"
         x.T.lab y.T.lab (T.string_of_obj_sort sort);
-    ) fs;
+    ) (List.map (fun f -> f, Hash.hash f.T.lab) fs);
 
   T.Obj (sort, List.sort T.compare_field fs, List.sort T.compare_field tfs)
 
