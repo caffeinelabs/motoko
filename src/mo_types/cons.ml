@@ -59,6 +59,8 @@ let clone c k =
    hash = hash name stamp;
    kind = ref k}
 
+let hash c = c.hash
+
 let kind c = !(c.kind)
 let unsafe_set_kind c k = c.kind := k
 

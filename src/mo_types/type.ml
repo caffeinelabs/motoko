@@ -357,7 +357,49 @@ module Tbl = Hashtbl.Make (struct
     String.equal f1.lab f2.lab && equal f1.typ f2.typ && (f1.src == f2.src || f1.src = f2.src)
   and equal_typ_field f1 f2 =
     String.equal f1.lab f2.lab && f1.typ == f2.typ && (f1.src == f2.src || f1.src = f2.src)
-  let hash t = Hashtbl.hash_param 32 256 t
+  (* The hash reads at most [hash_size] nodes of a type, depth first, and of
+     a label only its length and its first and last characters. It takes a
+     constructor by the hash of its name and stamp, as [equal] compares
+     constructors by identity, not by their definitions. *)
+  let hash_size = 12
+  let budget = ref 0
+  let mix h x = (h lxor x) * 0x100000001b3
+  let mix_lab h l =
+    let n = String.length l in
+    if n = 0 then mix h 0 else
+    mix h ((n lsl 16) lor (Char.code l.[0] lsl 8) lor Char.code l.[n - 1])
+  let rec hash_typ h t =
+    if !budget <= 0 then h else begin
+      decr budget;
+      let h = mix h (tag t) in
+      match t with
+      | Prim p -> mix h (tag_prim p)
+      | Var (s, i) -> mix_lab (mix h i) s
+      | Con (c, ts) -> hash_typs (mix h (Cons.hash c)) ts
+      | Array t | Opt t | Mut t | Weak t -> hash_typ h t
+      | Tup ts -> hash_typs h ts
+      | Func (s, c, tbs, ts1, ts2) ->
+        let h = mix (mix h (tag_func_sort s)) (tag_control c) in
+        hash_typs (hash_typs (mix h (List.length tbs)) ts1) ts2
+      | Async (_, t1, t2) -> hash_typ (hash_typ h t1) t2
+      | Obj (s, fs, tfs) ->
+        hash_fields (mix (mix h (tag_obj_sort s)) (List.length tfs)) fs
+      | Variant fs -> hash_fields h fs
+      | Named (n, t) -> hash_typ (mix_lab h n) t
+      | Any | Non | Pre -> h
+    end
+  and hash_typs h = function
+    | t :: ts when !budget > 0 -> hash_typs (hash_typ h t) ts
+    | _ -> h
+  and hash_fields h = function
+    | f :: fs when !budget > 0 ->
+      hash_fields (hash_typ (mix_lab h f.lab) f.typ) fs
+    | _ -> h
+  let hash t =
+    budget := hash_size;
+    let h = hash_typ 0 t in
+    let h = h lxor (h lsr 32) in
+    (h lxor (h lsr 16)) land max_int
 end)
 
 (* Function sorts *)
