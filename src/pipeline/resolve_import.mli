@@ -30,11 +30,19 @@ type resolved_flags = {
   packages : package_map;
   aliases : aliases;
   actor_idl_path : actor_idl_path;
+  package_libs : Syntax.resolved_import list Lazy.t Flags.M.t;
   }
 
 val resolve_flags : flags -> resolved_flags Diag.result
 
 val resolve : flags -> Syntax.prog -> filepath -> resolved_imports Diag.result
+
+(* Like [resolve], but resolves the package and alias flags and lists the
+   packages' files at the first call only, so later calls must pass the same
+   flags except for [include_all_libs] and [enhanced_migration]. Use a new one
+   for each compilation, as files on disk may change in between. *)
+val resolver
+  : unit -> flags -> Syntax.prog -> filepath -> resolved_imports Diag.result
 
 (* Exported for tests *)
 val append_mo_extension : (filepath -> bool) -> filepath -> filepath

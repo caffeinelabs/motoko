@@ -412,6 +412,7 @@ let chase_imports_shared ~stable_baseline_sig parsefn senv0 imports cache failed
   let pending = ref empty in
   let senv = ref senv0 in
   let libs = ref [] in
+  let resolve = ResolveImport.resolver () in
 
   let rec go_cached pkg_opt ri =
     let ri_name = resolved_import_name ri in
@@ -453,7 +454,7 @@ let chase_imports_shared ~stable_baseline_sig parsefn senv0 imports cache failed
           let* prog, base = parsefn ri.at f in
           let* () = Static.prog prog in
           let cur_pkg_opt = if lib_pkg_opt <> None then lib_pkg_opt else pkg_opt in
-          let* more_imports = ResolveImport.resolve (resolve_flags ~is_main:false ~base cur_pkg_opt) prog base in
+          let* more_imports = resolve (resolve_flags ~is_main:false ~base cur_pkg_opt) prog base in
           let* () = go_set cur_pkg_opt more_imports in
           let lib = lib_of_prog f prog in
           let* sscope = check_lib ~stable_baseline_sig !senv cur_pkg_opt lib in
