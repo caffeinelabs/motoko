@@ -1110,8 +1110,17 @@ let str = ref (fun _ -> failwith "")
 let src_field_updates = ref []
 let src_field_map = ref (empty_srcs_tbl ())
 
+(* The map to update: the given one, or a fresh one that is dropped afterwards.
+   The helpers below only run the action when source fields are not tracked,
+   as then nothing reads or writes these maps. *)
+let srcs_tbl_or_fresh = function
+  | Some src_fields -> src_fields
+  | None -> empty_srcs_tbl ()
+
 (* Helper to perform source field updates to the given map. *)
 let with_src_field_updates src_fields action =
+  if not !Mo_config.Flags.typechecker_combine_srcs then action () else
+  let src_fields = srcs_tbl_or_fresh src_fields in
   Fun.protect ~finally:(fun () -> src_field_map := empty_srcs_tbl ()) (fun () ->
     src_field_map := src_fields;
     action ())
@@ -1120,6 +1129,8 @@ let with_src_field_updates src_fields action =
    commit field updates if the check holds, and restore the empty list. It
    will update the actions given to it in the source fields map . *)
 let with_src_field_updates_predicate_general src_fields check passes =
+  if not !Mo_config.Flags.typechecker_combine_srcs then check () else
+  let src_fields = srcs_tbl_or_fresh src_fields in
   Fun.protect ~finally:(fun () -> src_field_updates := []; src_field_map := empty_srcs_tbl ()) (fun () ->
     src_field_updates := [];
     src_field_map := src_fields;
@@ -1473,23 +1484,23 @@ and eq_con' d eq c1 c2 =
     | None -> false
     )
 
-let eq_binds ?(src_fields = empty_srcs_tbl ()) tbs1 tbs2 =
+let eq_binds ?src_fields tbs1 tbs2 =
   with_src_field_updates_predicate src_fields (fun () ->
     let eq = ref SS.empty in rel_binds (RelArg.sub []) eq eq tbs1 tbs2 <> None)
 
-let eq ?(src_fields = empty_srcs_tbl ()) t1 t2 : bool =
+let eq ?src_fields t1 t2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     let eq = ref SS.empty in eq_typ (RelArg.sub []) eq eq t1 t2)
 
-let eq_kind ?(src_fields = empty_srcs_tbl ()) k1 k2 : bool =
+let eq_kind ?src_fields k1 k2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     eq_kind' (ref SS.empty) k1 k2)
 
-let eq_con ?(src_fields = empty_srcs_tbl ()) c1 c2 : bool =
+let eq_con ?src_fields c1 c2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     eq_con' (RelArg.sub []) (ref SS.empty) c1 c2)
 
-let sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
+let sub_explained ?src_fields context t1 t2 =
   with_src_field_updates_predicate_general src_fields (fun () ->
     let d = RelArg.sub context in
     if rel_typ d (ref SS.empty) (ref SS.empty) t1 t2
@@ -1498,7 +1509,7 @@ let sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
       | None -> Incompatible (IncompatibleTypes (context, t1, t2)))
     (fun result -> result = Compatible)
 
-let sub ?(src_fields = empty_srcs_tbl ()) t1 t2 : bool =
+let sub ?src_fields t1 t2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     rel_typ (RelArg.sub []) (ref SS.empty) (ref SS.empty) t1 t2)
 
@@ -1831,12 +1842,12 @@ and combine_tags rel lubs glbs fs1 fs2 =
     | Lib.That(f2) -> cons_if (rel == lubs) f2 acc) []
   |> List.rev
 
-let lub ?(src_fields = empty_srcs_tbl ()) t1 t2 =
+let lub ?src_fields t1 t2 =
   with_src_field_updates src_fields (fun () ->
     let lubs = ref M.empty in
     combine lubs lubs (ref M.empty) t1 t2)
 
-let glb ?(src_fields = empty_srcs_tbl ()) t1 t2 =
+let glb ?src_fields t1 t2 =
   with_src_field_updates src_fields (fun () ->
     let glbs = ref M.empty in
     combine glbs (ref M.empty) glbs t1 t2)
@@ -2622,7 +2633,7 @@ include MakePretty(ElideStamps)
 let _ = str := string_of_typ
 
 (* Stable signatures *)
-let stable_sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
+let stable_sub_explained ?src_fields context t1 t2 =
   with_src_field_updates_predicate_general src_fields (fun () ->
     let d = RelArg.stable_sub context in
     if rel_typ d (ref SS.empty) (ref SS.empty) t1 t2
@@ -2632,7 +2643,7 @@ let stable_sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
       | None -> Incompatible (IncompatibleTypes (context, t1, t2)))
     (fun result -> result = Compatible)
 
-let stable_sub ?(src_fields = empty_srcs_tbl ()) t1 t2 =
+let stable_sub ?src_fields t1 t2 =
   with_src_field_updates_predicate src_fields (fun () ->
     rel_typ (RelArg.stable_sub []) (ref SS.empty) (ref SS.empty) t1 t2)
 
