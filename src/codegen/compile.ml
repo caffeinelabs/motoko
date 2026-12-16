@@ -4214,17 +4214,23 @@ module Object = struct
     let _, fields = Type.as_obj_sub [s] obj_type in
     Type.is_mut (Type.lookup_val_field s fields)
 
-  (* Computes a lower bound for the positional index of a field in an object *)
+  (* Computes a lower bound for the positional index of a field in an object:
+     its position among the fields stably sorted by hash, found by counting the
+     fields before it in that order *)
   let field_lower_bound env obj_type s =
     let open Type in
     let _, fields = as_obj_sub [s] obj_type in
-    let sorted_by_hash =
-      List.sort
-        (fun (h1, _) (h2, _) -> compare_uint64 h1 h2)
-        (List.map (fun f -> E.hash env f.lab, f) fields) in
-    match Lib.List.index_of s (List.map (fun (_, {lab; _}) -> lab) sorted_by_hash) with
-    | Some i -> i
-    | _ -> assert false
+    let h = E.hash env s in
+    let before = ref 0 in
+    let found = ref false in
+    List.iter (fun f ->
+      let c = compare_uint64 (E.hash env f.lab) h in
+      if c < 0 then incr before
+      else if c = 0 && not !found then
+        (if f.lab = s then found := true else incr before)
+    ) fields;
+    assert !found;
+    !before
 
   (* Returns a pointer to the object field (without following the indirection) *)
   let idx_raw env f =
