@@ -5626,8 +5626,10 @@ and gather_typ_id env scope id : Scope.t =
 (* Pass 2 and 3: infer type definitions *)
 and infer_block_typdecs env decs : Scope.t =
   let _env', scope =
-    List.fold_left (fun (env, scope) dec ->
+    List.fold_left (fun ((env, scope) as acc) dec ->
       let scope' = infer_dec_typdecs env dec in
+      (* Most declarations define no types: nothing to add *)
+      if scope' == Scope.empty then acc else
       adjoin env scope', Scope.adjoin scope scope'
     ) (env, Scope.empty) decs
   in scope
@@ -5724,8 +5726,9 @@ and infer_id_typdecs env at id c k : Scope.con_env =
 (* Pass 4: infer value types *)
 and infer_block_valdecs env decs scope : Scope.t =
   let _, scope' =
-    List.fold_left (fun (env, scope) dec ->
+    List.fold_left (fun ((env, scope) as acc) dec ->
       let scope' = infer_dec_valdecs env dec in
+      if scope' == Scope.empty then acc else
       adjoin env scope', Scope.adjoin scope scope'
     ) (env, scope) decs
   in scope'
