@@ -13165,10 +13165,7 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
       (code1 ^^ StackRep.adjust env sr1 sr)
       (code2 ^^ StackRep.adjust env sr2 sr)
   | BlockE (decs, exp) ->
-    let captured = Freevars.captured_vars (Freevars.exp exp) in
-    let ae', codeW1 = compile_decs env ae decs captured in
-    let (sr, code2) = compile_exp_with_hint env ae' sr_hint exp in
-    (sr, codeW1 code2)
+    compile_block env ae sr_hint decs exp (Freevars.block_bodies exp)
   | LabelE (name, _ty, e) ->
     (* The value here can come from many places -- the expression,
        or any of the nested returns. Hard to tell which is the best
@@ -13325,6 +13322,19 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
 and compile_exp_ignore env ae e =
   let sr, code = compile_exp env ae e in
   code ^^ StackRep.drop env sr
+
+(* A block with body [exp], given [Freevars.block_bodies exp]: the free variables
+   of the bodies of directly nested blocks are found once for the whole nest *)
+and compile_block env ae sr_hint decs exp fvs =
+  let captured = Freevars.captured_vars (List.hd fvs) in
+  let ae', codeW1 = compile_decs env ae decs captured in
+  let (sr, code2) = match exp.it, List.tl fvs with
+    | BlockE (decs1, exp1), (_ :: _ as fvs1) when not exp.note.Note.const ->
+      (* what [compile_exp_with_hint] does for this block *)
+      let (sr, code) = compile_block env ae' sr_hint decs1 exp1 fvs1 in
+      (sr, G.with_region exp.at code)
+    | _ -> compile_exp_with_hint env ae' sr_hint exp in
+  (sr, codeW1 code2)
 
 and compile_exp_as_opt env ae sr_out_o e =
   let sr_in, code = compile_exp_with_hint env ae sr_out_o e in
