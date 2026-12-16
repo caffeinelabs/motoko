@@ -3,11 +3,11 @@
     "candid-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796899525,
-        "narHash": "sha256-ehodfPSCtBSvaGR8jSRHQIPQSlvqbaC/Dn/muGgB6sI=",
+        "lastModified": 1797337831,
+        "narHash": "sha256-KEKrePBbO8obPgCDxF3SmPxojAuxx+MuQNUZxdiJpog=",
         "owner": "dfinity",
         "repo": "candid",
-        "rev": "d39cf826754057ab0137384bb864e0faca9f5772",
+        "rev": "b1b24471614cd7bd0923281b9b45d8c8874aee5b",
         "type": "github"
       },
       "original": {
