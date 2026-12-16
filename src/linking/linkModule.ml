@@ -487,6 +487,30 @@ let rename_funcs_name_section rn (ns : name_section) =
     locals_names = List.map (fun (fi, locals) -> (rn fi, locals)) ns.locals_names;
   }
 
+(* The renumbering below changes few instructions and keeps the others:
+   [phrase_shared f x] is [phrase f x], or [x] itself where [f] returns [x.it]
+   itself *)
+let phrase_shared f x =
+  let it = f x.it in
+  if it == x.it then x else { x with it }
+
+(* [List.map f xs] that keeps the tail of [xs] after the last element [f]
+   changes (all of [xs] if it changes none); [f] is applied in list order.
+   Tail-recursive, as instruction lists can be long. *)
+let map_shared f xs =
+  (* [rev]: the results so far, last first; [kept]: how many of them, last
+     first, are unchanged; [tail]: what follows the last changed element *)
+  let rec go rev kept tail = function
+    | [] -> (rev, kept, tail)
+    | x :: xs1 ->
+      let x' = f x in
+      if x' == x then go (x' :: rev) (kept + 1) tail xs1
+      else go (x' :: rev) 0 xs1 xs1 in
+  let rev, kept, tail = go [] 0 xs xs in
+  if tail == xs then xs else
+  let rec drop n l = if n = 0 then l else drop (n - 1) (List.tl l) in
+  List.rev_append (drop kept rev) tail
+
 (* Renumbers functions (as [rename_funcs]), globals (as [rename_globals]) and
    types in one rewrite of the module; [calls] renumbers the functions called in
    function bodies, [funs] all other references to functions. [types] may number
@@ -500,19 +524,25 @@ let rename_funcs_globals_types calls funs globals types m =
 
   let block_type = function
     | VarBlockType tv -> VarBlockType (ty_var tv)
-    | ValBlockType vto -> ValBlockType vto in
+    | ValBlockType _ as bty -> bty in
 
   let rec instr' = function
     | Call v -> Call (call_var v)
     | CallIndirect (table_index, tv) -> CallIndirect (table_index, (ty_var tv))
     | GlobalGet v -> GlobalGet (global_var v)
     | GlobalSet v -> GlobalSet (global_var v)
-    | Block (bty, is) -> Block (block_type bty, instrs is)
-    | Loop (bty, is) -> Loop (block_type bty, instrs is)
-    | If (bty, is1, is2) -> If (block_type bty, instrs is1, instrs is2)
+    | Block (bty, is) as i -> (match Block (block_type bty, instrs is) with
+      | Block (bty', is') when bty' == bty && is' == is -> i
+      | i' -> i')
+    | Loop (bty, is) as i -> (match Loop (block_type bty, instrs is) with
+      | Loop (bty', is') when bty' == bty && is' == is -> i
+      | i' -> i')
+    | If (bty, is1, is2) as i -> (match If (block_type bty, instrs is1, instrs is2) with
+      | If (bty', is1', is2') when bty' == bty && is1' == is1 && is2' == is2 -> i
+      | i' -> i')
     | i -> i
-  and instr i = phrase instr' i
-  and instrs is = List.map instr is in
+  and instr i = phrase_shared instr' i
+  and instrs is = map_shared instr is in
 
   let func' f = { f with ftype = ty_var f.ftype; body = instrs f.body } in
   let func = phrase func' in
