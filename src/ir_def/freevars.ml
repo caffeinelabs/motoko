@@ -160,3 +160,11 @@ and captured e =
   List.map fst (M.bindings (exp e))
 
 and decs ps : fd = union_binders dec ps
+
+(* [exp e] and, while [e] is a block, [exp] of the bodies of the blocks nested
+   directly in it, outermost first, from one traversal of [e] *)
+let rec block_bodies e : f list = match e.it with
+  | BlockE (ds, e1) ->
+    let fs = block_bodies e1 in
+    close (decs ds +++ List.hd fs) :: fs
+  | _ -> [exp e]

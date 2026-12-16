@@ -4214,17 +4214,23 @@ module Object = struct
     let _, fields = Type.as_obj_sub [s] obj_type in
     Type.is_mut (Type.lookup_val_field s fields)
 
-  (* Computes a lower bound for the positional index of a field in an object *)
+  (* Computes a lower bound for the positional index of a field in an object:
+     its position among the fields stably sorted by hash, found by counting the
+     fields before it in that order *)
   let field_lower_bound env obj_type s =
     let open Type in
     let _, fields = as_obj_sub [s] obj_type in
-    let sorted_by_hash =
-      List.sort
-        (fun (h1, _) (h2, _) -> compare_uint64 h1 h2)
-        (List.map (fun f -> E.hash env f.lab, f) fields) in
-    match Lib.List.index_of s (List.map (fun (_, {lab; _}) -> lab) sorted_by_hash) with
-    | Some i -> i
-    | _ -> assert false
+    let h = E.hash env s in
+    let before = ref 0 in
+    let found = ref false in
+    List.iter (fun f ->
+      let c = compare_uint64 (E.hash env f.lab) h in
+      if c < 0 then incr before
+      else if c = 0 && not !found then
+        (if f.lab = s then found := true else incr before)
+    ) fields;
+    assert !found;
+    !before
 
   (* Returns a pointer to the object field (without following the indirection) *)
   let idx_raw env f =
@@ -13159,10 +13165,7 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
       (code1 ^^ StackRep.adjust env sr1 sr)
       (code2 ^^ StackRep.adjust env sr2 sr)
   | BlockE (decs, exp) ->
-    let captured = Freevars.captured_vars (Freevars.exp exp) in
-    let ae', codeW1 = compile_decs env ae decs captured in
-    let (sr, code2) = compile_exp_with_hint env ae' sr_hint exp in
-    (sr, codeW1 code2)
+    compile_block env ae sr_hint decs exp (Freevars.block_bodies exp)
   | LabelE (name, _ty, e) ->
     (* The value here can come from many places -- the expression,
        or any of the nested returns. Hard to tell which is the best
@@ -13319,6 +13322,19 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
 and compile_exp_ignore env ae e =
   let sr, code = compile_exp env ae e in
   code ^^ StackRep.drop env sr
+
+(* A block with body [exp], given [Freevars.block_bodies exp]: the free variables
+   of the bodies of directly nested blocks are found once for the whole nest *)
+and compile_block env ae sr_hint decs exp fvs =
+  let captured = Freevars.captured_vars (List.hd fvs) in
+  let ae', codeW1 = compile_decs env ae decs captured in
+  let (sr, code2) = match exp.it, List.tl fvs with
+    | BlockE (decs1, exp1), (_ :: _ as fvs1) when not exp.note.Note.const ->
+      (* what [compile_exp_with_hint] does for this block *)
+      let (sr, code) = compile_block env ae' sr_hint decs1 exp1 fvs1 in
+      (sr, G.with_region exp.at code)
+    | _ -> compile_exp_with_hint env ae' sr_hint exp in
+  (sr, codeW1 code2)
 
 and compile_exp_as_opt env ae sr_out_o e =
   let sr_in, code = compile_exp_with_hint env ae sr_out_o e in
@@ -14065,9 +14081,11 @@ and conclude_module env set_serialization_globals =
 
   let table_sz = E.get_end_of_table env in
 
+  (* The calls in the function bodies are renumbered by the linker, in its own
+     rewrite of the bodies *)
   let module_ = rename_funcs remapping {
       types = List.map nr (E.get_types env);
-      funcs = List.map (fun (f,_,_) -> f) funcs;
+      funcs = [];
       tables = [ nr { ttype = HugeTableType (Int64.{ min = of_int32 table_sz; max = Some (of_int32 table_sz) }, FuncRefType) } ];
       elems;
       start = Some (nr rts_start_fi);
@@ -14077,6 +14095,7 @@ and conclude_module env set_serialization_globals =
       exports = E.get_exports env;
       datas
     } in
+  let module_ = { module_ with funcs = List.map (fun (f,_,_) -> f) funcs } in
 
   let emodule =
     let open Wasm_exts.CustomModule in
@@ -14114,7 +14133,7 @@ and conclude_module env set_serialization_globals =
   (* For debugging *)
   if !Flags.verbose then E.object_pool_report env;
 
-  Linking.LinkModule.link emodule "rts" (E.get_rts env)
+  Linking.LinkModule.link ~renumber_calls:remapping emodule "rts" (E.get_rts env)
 
 let compile mode ~(enhanced_migration:string option) rts (prog : Ir.prog) : Wasm_exts.CustomModule.extended_module =
   (* Enhanced orthogonal persistence requires a fixed layout. *)

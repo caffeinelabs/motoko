@@ -4,6 +4,10 @@
 
 * motoko (`moc`)
 
+  * perf: `moc` compiles programs faster and with less memory: about 16% fewer
+    instructions and 19% less peak memory for a 205,000-line application. The
+    generated code is unchanged (#6605).
+
   * perf: `moc` type-checks programs that often trigger the dot-notation hint
     (M0236) much faster and compiles large programs with much less memory:
     about a sixth of the instructions and about a third of the peak memory for
