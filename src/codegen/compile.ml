@@ -14081,9 +14081,11 @@ and conclude_module env set_serialization_globals =
 
   let table_sz = E.get_end_of_table env in
 
+  (* The calls in the function bodies are renumbered by the linker, in its own
+     rewrite of the bodies *)
   let module_ = rename_funcs remapping {
       types = List.map nr (E.get_types env);
-      funcs = List.map (fun (f,_,_) -> f) funcs;
+      funcs = [];
       tables = [ nr { ttype = HugeTableType (Int64.{ min = of_int32 table_sz; max = Some (of_int32 table_sz) }, FuncRefType) } ];
       elems;
       start = Some (nr rts_start_fi);
@@ -14093,6 +14095,7 @@ and conclude_module env set_serialization_globals =
       exports = E.get_exports env;
       datas
     } in
+  let module_ = { module_ with funcs = List.map (fun (f,_,_) -> f) funcs } in
 
   let emodule =
     let open Wasm_exts.CustomModule in
@@ -14130,7 +14133,7 @@ and conclude_module env set_serialization_globals =
   (* For debugging *)
   if !Flags.verbose then E.object_pool_report env;
 
-  Linking.LinkModule.link emodule "rts" (E.get_rts env)
+  Linking.LinkModule.link ~renumber_calls:remapping emodule "rts" (E.get_rts env)
 
 let compile mode ~(enhanced_migration:string option) rts (prog : Ir.prog) : Wasm_exts.CustomModule.extended_module =
   (* Enhanced orthogonal persistence requires a fixed layout. *)

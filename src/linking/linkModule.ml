@@ -488,10 +488,12 @@ let rename_funcs_name_section rn (ns : name_section) =
   }
 
 (* Renumbers functions (as [rename_funcs]), globals (as [rename_globals]) and
-   types in one rewrite of the module. [types] may number the types in the
-   order it meets them; it meets them in the same order as a rewrite of the
-   types alone would. *)
-let rename_funcs_globals_types funs globals types m =
+   types in one rewrite of the module; [calls] renumbers the functions called in
+   function bodies, [funs] all other references to functions. [types] may number
+   the types in the order it meets them; it meets them in the same order as a
+   rewrite of the types alone would. *)
+let rename_funcs_globals_types calls funs globals types m =
+  let call_var = phrase calls in
   let fun_var = phrase funs in
   let global_var = phrase globals in
   let ty_var = phrase types in
@@ -501,7 +503,7 @@ let rename_funcs_globals_types funs globals types m =
     | ValBlockType vto -> ValBlockType vto in
 
   let rec instr' = function
-    | Call v -> Call (fun_var v)
+    | Call v -> Call (call_var v)
     | CallIndirect (table_index, tv) -> CallIndirect (table_index, (ty_var tv))
     | GlobalGet v -> GlobalGet (global_var v)
     | GlobalSet v -> GlobalSet (global_var v)
@@ -996,7 +998,7 @@ let replace_got_imports (lib_memory_base : int32) (table_size : int32) (imports:
 
 (* The first argument specifies the global of the first module indicating the
 start of free memory *)
-let link (em1 : extended_module) libname (em2 : extended_module) =
+let link ?(renumber_calls = Fun.id) (em1 : extended_module) libname (em2 : extended_module) =
 
   let global_exports1 = find_exports is_global_export em1.module_ in
 
@@ -1132,12 +1134,12 @@ let link (em1 : extended_module) libname (em2 : extended_module) =
 
   (* Rename functions, globals and types in first module *)
   let em1_renamed =
-    map_module (fun m -> { (rename_funcs_globals_types funs1 globals1 (ty_renamer m.types) m) with types = [] }) em1
+    map_module (fun m -> { (rename_funcs_globals_types (fun fi -> funs1 (renumber_calls fi)) funs1 globals1 (ty_renamer m.types) m) with types = [] }) em1
   in
 
   (* Rename functions, globals and types in second module *)
   let dm2_renamed =
-    { (rename_funcs_globals_types funs2 globals2 (ty_renamer dm2.types) dm2) with types = [] }
+    { (rename_funcs_globals_types funs2 funs2 globals2 (ty_renamer dm2.types) dm2) with types = [] }
   in
 
   (* Generate type section for the final module *)
