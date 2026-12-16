@@ -14136,6 +14136,7 @@ and conclude_module env set_serialization_globals =
   Linking.LinkModule.link ~renumber_calls:remapping emodule "rts" (E.get_rts env)
 
 let compile mode ~(enhanced_migration:string option) rts (prog : Ir.prog) : Wasm_exts.CustomModule.extended_module =
+  G.reset_shared ();
   (* Enhanced orthogonal persistence requires a fixed layout. *)
   let env = E.mk_global mode rts IC.trap_with enhanced_migration in
 

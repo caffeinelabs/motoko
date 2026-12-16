@@ -241,6 +241,12 @@ let shared (instr : instr') : instr =
 let phrase instr pos =
   if pos == Wasm.Source.no_region then shared instr else instr @@ pos
 
+(* Empties the sharing tables, so that one compile's instructions are not
+   kept for the next *)
+let reset_shared () =
+  Instrs.reset shared_instrs;
+  Array.iter (fun a -> a := [||]) numbered
+
 (* Singletons *)
 let i (instr : instr') : t = fun _ pos rest -> phrase instr pos :: rest
 
