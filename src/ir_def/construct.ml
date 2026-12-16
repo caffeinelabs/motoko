@@ -545,9 +545,10 @@ let expD exp =
   LetD (pat, exp) @@ exp.at
 
 let let_no_shadow (id, typ) exp decs =
-  (* could be replaced by a more simple “defined by this decs” function *)
-  let (_,f) = Freevars.decs decs in
-  if Freevars.M.mem id f
+  let defines dec = match dec.it with
+    | LetD (p, _) -> Freevars.M.mem id (Freevars.pat p)
+    | VarD (i, _, _) -> String.equal i id in
+  if List.exists defines decs
   then decs
   else [ letD (id, typ) exp ] @ decs
 
