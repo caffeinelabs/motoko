@@ -153,20 +153,24 @@ let transform prog =
   *)
   in
 
-  (* the translation of each distinct type, shared by all its occurrences *)
+  (* the translation of each distinct type, and the note of a trivial
+     expression of that type, shared by all its occurrences *)
   let typ_memo = T.Tbl.create 1024 in
 
   let rec t_typ (t:T.typ) =
     match t with
     | Prim _
     | Var _ -> t
-    | _ ->
-      match T.Tbl.find_opt typ_memo t with
-      | Some t' -> t'
-      | None ->
-        let t' = t_typ' t in
-        T.Tbl.add typ_memo t t';
-        t'
+    | _ -> fst (t_typ_note t)
+
+  and t_typ_note t =
+    match T.Tbl.find_opt typ_memo t with
+    | Some r -> r
+    | None ->
+      let t' = t_typ' t in
+      let r = (t', Note.{ def with typ = t' }) in
+      T.Tbl.add typ_memo t r;
+      r
 
   and t_typ' (t:T.typ) =
     match t with
@@ -225,12 +229,16 @@ let transform prog =
     { lab; typ = t_con typ; src }
   in
 
+  (* A note is never changed in place, only replaced, so the trivial
+     expressions of one type can share one note *)
+  let t_note (n : Note.t) =
+    match n.Note.typ, n.Note.eff with
+    | Var _, _ | _, Await -> Note.{ def with typ = t_typ n.typ; eff = n.eff }
+    | t, Triv -> snd (t_typ_note t) in
+
   let rec t_exp (exp: exp) =
     { it = t_exp' exp;
-      note = Note.{ def with
-        typ = t_typ exp.note.typ;
-        eff = exp.note.eff
-      };
+      note = t_note exp.note;
       at = exp.at;
     }
   and t_exp' (exp:exp) =
