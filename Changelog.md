@@ -8,6 +8,10 @@
     third fewer instructions and about 45% less peak memory for a
     205,000-line application. The generated code is unchanged (#6606).
 
+  * bugfix: `moc` no longer hangs on a contextual dot call `e.f(...)` when a
+    `var` in scope has a type defined only as itself, such as `type T = T`;
+    the call reports its type error instead (#6606).
+
   * perf: `moc` compiles programs faster and with less memory: about 16% fewer
     instructions and 19% less peak memory for a 205,000-line application. The
     generated code is unchanged (#6605).
