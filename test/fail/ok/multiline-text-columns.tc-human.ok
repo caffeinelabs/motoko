@@ -1,0 +1,11 @@
+error[M0050]: literal of type
+  Text
+does not have expected type
+  Nat
+    ┌─ multiline-text-columns.mo:3:15
+  2 │    // the start of the line the literal ends on
+  3 │    let n : Nat = "ab
+    │ ╭────────────────^
+  4 │ │  cd" + 1;
+    │ ╰────^ 
+  5 │    
