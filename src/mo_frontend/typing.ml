@@ -1838,7 +1838,8 @@ module Search = struct
 
   let in_modules ~nested env name =
     T.Env.to_seq env.modules
-    |> Seq.filter (fun (_, t) -> T.is_module (T.normalize t)) (* only modules have fields to find *)
+    (* only modules have fields to find *)
+    |> Seq.filter (fun (_, t) -> T.is_module (T.normalize t))
     |> Seq.map (fun (lab, t) ->
       (* Inside `module M`, its nested modules are in scope by themselves, so M contributes only its direct fields *)
       let depth = if List.mem lab env.enclosing_modules then 1 else max_depth in
@@ -4802,7 +4803,8 @@ and check_system_fields env sort scope tfs dec_fields =
         | None ->
           if vis = System then
             local_error env id.at "M0129" "unexpected system method named %s, expected %s"
-              id.it (String.concat " or " (List.map fst (Lazy.force system_funcs)))
+              id.it
+              (String.concat " or " (List.map fst (Lazy.force system_funcs)))
           else ()
       end
     | _, System, _ ->
@@ -5612,7 +5614,8 @@ and gather_id env scope id val_kind : Scope.t =
   let open Scope in
   if T.Env.mem id.it scope.val_env then
     error_duplicate env "" id;
-  { scope with val_env = T.Env.add id.it (T.Pre, id.at, val_kind) scope.val_env }
+  { scope with
+    val_env = T.Env.add id.it (T.Pre, id.at, val_kind) scope.val_env }
 
 and gather_typ_id env scope id : Scope.t =
   let open Scope in
