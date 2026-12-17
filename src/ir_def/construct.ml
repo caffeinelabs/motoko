@@ -31,6 +31,12 @@ let fresh name_base () : string =
   id_stamps := Stamps.add name_base (n + 1) !id_stamps;
   Printf.sprintf "$%s/%i" name_base n
 
+(* Runs [f], then numbers fresh names as before it, so that a process that
+   compiles a program again (as moc.js does) gives it the same names *)
+let session f =
+  let original = !id_stamps in
+  Fun.protect ~finally:(fun () -> id_stamps := original) f
+
 let fresh_id name_base () : id =
   fresh name_base ()
 
