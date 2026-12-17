@@ -4,6 +4,19 @@
 
 * motoko (`moc`)
 
+  * bugfix: Positions after a text or character literal that spans lines are
+    no longer too far left on the literal's last line (#6608).
+
+  * bugfix: Expressions that error recovery makes up get the right column on
+    every line, so editors place them correctly (#6608).
+
+  * bugfix: moc.js gives the same module when it compiles a program again
+    (#6608).
+
+  * bugfix: With field sources on, as for the language server, the fields
+    shared by the two types of a least upper or greatest lower bound are
+    linked (#6608).
+
   * perf: `moc` compiles programs faster and with less memory: about 16% fewer
     instructions and 19% less peak memory for a 205,000-line application. The
     generated code is unchanged (#6605).
