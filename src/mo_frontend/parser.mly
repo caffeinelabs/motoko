@@ -17,10 +17,30 @@ let position_to_pos position =
     column = position.Lexing.pos_cnum - position.Lexing.pos_bol
   }
 
+(* Phrases reduced one after another often start or end at the same token, so
+   the last region is kept and its positions are shared where they match *)
+let last_startpos = ref Lexing.dummy_pos
+let last_endpos = ref Lexing.dummy_pos
+let last_region =
+  ref { left = position_to_pos Lexing.dummy_pos;
+        right = position_to_pos Lexing.dummy_pos }
+
+let shared_pos position =
+  if position == !last_startpos then !last_region.left
+  else if position == !last_endpos then !last_region.right
+  else position_to_pos position
+
 let positions_to_region position1 position2 =
-  { left = position_to_pos position1;
-    right = position_to_pos position2
-  }
+  if position1 == !last_startpos && position2 == !last_endpos
+  then !last_region
+  else begin
+    let region =
+      { left = shared_pos position1; right = shared_pos position2 } in
+    last_startpos := position1;
+    last_endpos := position2;
+    last_region := region;
+    region
+  end
 
 let at (startpos, endpos) = positions_to_region startpos endpos
 

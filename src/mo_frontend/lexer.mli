@@ -7,7 +7,8 @@
   2. lexer.ml is a stream processor over the emitted source tokens. It:
      - Converts them into parser tokens
      - Disambiguates various tokens based on whitespace
-     - Collects trivia per parser token and makes it available via a side channel
+     - Collects the trivia of parser tokens that have a comment in front of
+       them and makes it available via a side channel
 *)
 
 module ST = Source_token
@@ -19,8 +20,9 @@ type parser_token = Parser.token * Lexing.position * Lexing.position
 
 (**
   Given a mode and a lexbuf returns a tuple of a lexing function
-  and an accessor function for the collected trivia indexed by
-  the start position for every token.
+  and the collected trivia, indexed by start position. Only tokens
+  with a comment in their leading trivia have an entry; use
+  [Trivia.find_trivia], which gives empty trivia for the others.
 *)
 val tokenizer : mode -> Lexing.lexbuf ->
     (unit -> parser_token) * triv_table

@@ -70,10 +70,11 @@ let put s b = Buffer.add_char s.buf b
 let put_string s bs = Buffer.add_string s.buf bs
 let patch s pos b = s.patches := (pos, b) :: !(s.patches)
 
+(* One copy of the encoded module: [bs] is not used after *)
 let to_string s =
   let bs = Buffer.to_bytes s.buf in
   List.iter (fun (pos, b) -> Bytes.set bs pos b) !(s.patches);
-  Bytes.to_string bs
+  Bytes.unsafe_to_string bs
 
 (* Encoding *)
 

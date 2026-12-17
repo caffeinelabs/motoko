@@ -22,7 +22,11 @@ type 'a t = 'a con
 module Stamps = Env.Make (struct
   type t = string * scope option
 
-  let compare = Stdlib.compare
+  (* The order of [Stdlib.compare], without its generic traversal *)
+  let compare (n1, s1) (n2, s2) =
+    match String.compare n1 n2 with
+    | 0 -> Option.compare String.compare s1 s2
+    | ord -> ord
 end)
 
 type stamps = {stamps : int Stamps.t; scope : scope option}
@@ -58,6 +62,8 @@ let clone c k =
    stamp;
    hash = hash name stamp;
    kind = ref k}
+
+let hash c = c.hash
 
 let kind c = !(c.kind)
 let unsafe_set_kind c k = c.kind := k

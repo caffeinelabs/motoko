@@ -39,6 +39,8 @@ type triv_table = trivia_info PosHashtbl.t
 
 val empty_triv_table : triv_table
 
+(* Tables only hold tokens with a comment in their leading trivia; any other
+   position has no trivia *)
 val find_trivia : triv_table -> Source.region -> trivia_info
 
 val merge_triv_tables : triv_table list -> triv_table

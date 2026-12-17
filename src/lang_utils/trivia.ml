@@ -63,10 +63,14 @@ type triv_table = trivia_info PosHashtbl.t
 
 let empty_triv_table = PosHashtbl.create 0
 
+let no_trivia = { leading_trivia = []; trailing_trivia = [] }
+
 (* The key includes the source file so that merged tables from separate
-   compilation units cannot misattribute same-line/column trivia. *)
+   compilation units cannot misattribute same-line/column trivia.
+   Tables only hold tokens with a comment in their leading trivia. *)
 let find_trivia triv_table (parser_pos : region) : trivia_info =
-  PosHashtbl.find triv_table parser_pos.left
+  Option.value (PosHashtbl.find_opt triv_table parser_pos.left)
+    ~default:no_trivia
 
 (* Union of trivia tables. Keys carry the file, so tables from different units
    do not collide; within one file, identical positions hold identical values. *)

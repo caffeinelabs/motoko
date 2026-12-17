@@ -19,17 +19,27 @@ let ends_exp = function
 let opt_is_whitespace : 'a trivia option -> bool =
  fun x -> Option.fold ~none:false ~some:ST.is_whitespace x
 
+let is_comment : 'a trivia -> bool = function
+  | Comment _ -> true
+  | Space _ | Tab _ | Line _ -> false
+
 let tokenizer (mode : Lexer_lib.mode) (lexbuf : Lexing.lexbuf) :
     (unit -> parser_token) * triv_table =
-  let trivia_table : triv_table = PosHashtbl.create 1013 in
+  (* Comments are all that is read from the table, so only tokens with a
+     comment in their leading trivia get an entry *)
+  let trivia_table : triv_table = PosHashtbl.create 64 in
   let lookahead : source_token option ref = ref None in
   (* Second half of a token that was split in two (see NULLCOALESCE below) *)
   let pending : parser_token option ref = ref None in
   (* The previously returned token, for the `#` disambiguation below *)
   let prev_token : Parser.token ref = ref Parser.EOF in
-  (* We keep the trailing whitespace of the previous token
-     around so we can disambiguate operators *)
-  let last_trailing : line_feed trivia list ref = ref [] in
+  (* Whether the trailing trivia of the previous token end in whitespace,
+     so we can disambiguate operators *)
+  let last_trailing_ws : bool ref = ref false in
+  (* Whether whitespace precedes a token whose leading trivia end in [last] *)
+  let ws_before (last : line_feed trivia option) : bool =
+    Option.fold ~none:!last_trailing_ws ~some:ST.is_whitespace last
+  in
   let next () : source_token =
     match !lookahead with
     | Some t ->
@@ -64,8 +74,7 @@ let tokenizer (mode : Lexer_lib.mode) (lexbuf : Lexing.lexbuf) :
       (* >> can either close two nested type applications, or be a shift
          operator depending on whether it's prefixed with whitespace *)
       | Ok Parser.GT
-        when opt_is_whitespace (Lib.List.hd_opt (acc @ List.rev !last_trailing))
-             && first (peek ()) = ST.GT ->
+        when ws_before (Lib.List.hd_opt acc) && first (peek ()) = ST.GT ->
           let _, _, end_ = next () in
           (acc, (Parser.SHROP, start, end_))
       | Ok t -> (List.rev acc, (t, start, end_))
@@ -80,9 +89,7 @@ let tokenizer (mode : Lexer_lib.mode) (lexbuf : Lexing.lexbuf) :
     in
     let leading_trivia, (token, start, end_) = eat_leading [] in
     let trailing_trivia = eat_trailing [] in
-    let leading_ws () =
-      opt_is_whitespace (Lib.List.last_opt (!last_trailing @ leading_trivia))
-    in
+    let leading_ws () = ws_before (Lib.List.last_opt leading_trivia) in
     let trailing_ws () =
       opt_is_whitespace (Lib.List.hd_opt trailing_trivia)
       || (trailing_trivia = [] && ST.is_line_feed (first (peek ())))
@@ -112,9 +119,10 @@ let tokenizer (mode : Lexer_lib.mode) (lexbuf : Lexing.lexbuf) :
           Parser.TIGHT_HASH
       | _ -> token
     in
-    last_trailing := List.map (map_trivia absurd) trailing_trivia;
-    PosHashtbl.add trivia_table (pos_of_lexpos start)
-      { leading_trivia; trailing_trivia };
+    last_trailing_ws := opt_is_whitespace (Lib.List.last_opt trailing_trivia);
+    if List.exists is_comment leading_trivia then
+      PosHashtbl.add trivia_table (pos_of_lexpos start)
+        { leading_trivia; trailing_trivia };
     (* `??` followed by whitespace is the null-coalescing operator; unspaced `??x` means two option introductions, i.e. `?(?x)` *)
     match token with
     | Parser.NULLCOALESCE when not (trailing_ws ()) ->

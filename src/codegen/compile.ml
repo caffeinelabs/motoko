@@ -13715,7 +13715,7 @@ and compile_const_exp env pre_ae exp : Const.v * (E.t -> VarEnv.t -> unit) =
       List.iter (fun v ->
         if not (VarEnv.NameEnv.mem v ae.VarEnv.vars)
         then fatal "internal error: const \"%s\": captures \"%s\", not found in static environment\n" name v
-      ) (Freevars.M.keys (Freevars.exp e));
+      ) (Freevars.M.keys (Freevars.body e));
       compile_exp_as env ae (StackRep.of_arity (List.length return_tys)) e in
     FuncDec.closed env sort control name args mk_body fun_rhs return_tys exp.at
   | BlockE (decs, e) ->
@@ -14136,6 +14136,7 @@ and conclude_module env set_serialization_globals =
   Linking.LinkModule.link ~renumber_calls:remapping emodule "rts" (E.get_rts env)
 
 let compile mode ~(enhanced_migration:string option) rts (prog : Ir.prog) : Wasm_exts.CustomModule.extended_module =
+  G.reset_shared ();
   (* Enhanced orthogonal persistence requires a fixed layout. *)
   let env = E.mk_global mode rts IC.trap_with enhanced_migration in
 
@@ -14155,7 +14156,7 @@ let compile mode ~(enhanced_migration:string option) rts (prog : Ir.prog) : Wasm
   IC.system_imports env;
   RTS.system_imports env;
 
-  compile_init_func env prog;
+  Freevars.memoized (fun () -> compile_init_func env prog);
 
   (* Hook calls are already emitted against a reserved, empty function slot. Defining
      it here fills that slot, once nothing can change `requires_blob_dedup` anymore. *)

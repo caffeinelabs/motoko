@@ -86,8 +86,6 @@ let un_prog prog =
       in
       Ok (imports, decs)
 
-module PosTable = Trivia.PosHashtbl
-
 type extracted = {
   module_comment : string option;
   lookup_type : Syntax.typ_path -> Xref.t option;
@@ -280,9 +278,7 @@ end
 
 let extract_docs : Syntax.prog -> (extracted, string) result =
  fun prog ->
-  let find_trivia (parser_pos : region) : Trivia.trivia_info =
-    PosTable.find_opt prog.note.Syntax.trivia parser_pos.left |> Option.get
-  in
+  let find_trivia = Trivia.find_trivia prog.note.Syntax.trivia in
   let module_docs = find_trivia prog.at in
   (* Skip the module header *)
   match un_prog prog with

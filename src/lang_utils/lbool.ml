@@ -32,6 +32,10 @@ let when_false (l : t) (act : callback) =
   | MaybeFalse when_false ->
     l := MaybeFalse (act >> when_false)
 
+let is_false (l : t) = match !l with
+  | SurelyFalse -> true
+  | SurelyTrue | MaybeFalse _ -> false
+
 let surely_true = ref SurelyTrue (* sharing is ok *)
 let surely_false = ref SurelyFalse (* sharing is ok *)
 let maybe_false () = ref (MaybeFalse do_nothing) (* no sharing, so unit argument *)

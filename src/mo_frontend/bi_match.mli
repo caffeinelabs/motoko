@@ -49,7 +49,7 @@ type reason =
   { actual : typ; expected : typ; at : region }
 
 exception Bimatch of {
-  message : string;
+  message : string Lazy.t; (* formatted when a handler forces it *)
   hint : string option;
   reason : reason option;
 }
