@@ -4,6 +4,10 @@
 
 * motoko (`moc`)
 
+  * perf: `moc` compiles programs faster and with much less memory: about a
+    third fewer instructions and about 45% less peak memory for a
+    205,000-line application. The generated code is unchanged (#6606).
+
   * perf: `moc` compiles programs faster and with less memory: about 16% fewer
     instructions and 19% less peak memory for a 205,000-line application. The
     generated code is unchanged (#6605).
