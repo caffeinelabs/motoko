@@ -1,0 +1,5 @@
+error[M0070]: expected object type, but expression produces type
+  Nat
+    ┌─ ctxdot-nonproductive-var.mo:7:12
+  7 │    let n = (5).foo()
+    │             ^ 
