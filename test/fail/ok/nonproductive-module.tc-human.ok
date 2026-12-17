@@ -1,0 +1,9 @@
+error[M0157]: block contains non-productive definition T
+    ┌─ nonproductive-module.mo:3:1
+  2 │    // the module's own declarations unfold it
+  3 │ ╭  module M {
+  4 │ │    public type T = T;
+  5 │ │    public let x : T = loop {}
+  6 │ │  }
+    │ ╰───^ 
+  7 │    

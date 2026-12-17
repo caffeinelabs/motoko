@@ -1,2 +1,1 @@
-ctxdot-nonproductive-var.mo:7.12-7.13: type error [M0070], expected object type, but expression produces type
-  Nat
+ctxdot-nonproductive-var.mo:3.1-9.1: type error [M0157], block contains non-productive definition T

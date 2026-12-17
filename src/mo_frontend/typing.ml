@@ -95,16 +95,21 @@ and ret_env =
   | BimatchRet of (env -> exp -> unit)
 
 (* Whether [T.normalize t] is a module type, or may become one once a type
-   constructor still without its definition gets it *)
-let rec may_be_module t =
-  match t with
-  | T.Con (c, ts) ->
-    (match Cons.kind c with
-     | T.Def (_, t') -> may_be_module (T.open_ ts t')
-     | T.Abs (_, T.Pre) -> true
-     | T.Abs _ -> false)
-  | T.Named (_, t') -> may_be_module t'
-  | _ -> T.is_module t
+   constructor still without its definition gets it. A definition met again
+   does not unfold to anything else; such a binding is kept, and the search
+   decides about it as it does for any other. *)
+let may_be_module t =
+  let rec go seen t =
+    match t with
+    | T.Con (c, ts) ->
+      (match Cons.kind c with
+       | T.Def (_, t') -> List.memq c seen || go (c :: seen) (T.open_ ts t')
+       | T.Abs (_, T.Pre) -> true
+       | T.Abs _ -> false)
+    | T.Named (_, t') -> go seen t'
+    | _ -> T.is_module t
+  in
+  go [] t
 
 (* Records a binding of [id] at type [t] in [modules];
    a binding that is no module hides the module of the same name *)
@@ -1242,17 +1247,19 @@ and check_typ_bounds env (tbs : T.bind list) (ts : T.typ list) ats at =
 
 (* Check type definitions productive and non-expansive *)
 and check_con_env env at ce =
-  let cs = Productive.non_productive ce in
-  if not (T.ConSet.is_empty cs) then
-    error env at "M0157" "block contains non-productive definition%s %s"
-      (plural cs)
-      (String.concat ", " (List.sort compare (List.map Cons.name (T.ConSet.elements cs))));
+  check_productive env at (Productive.non_productive ce);
 
   begin match Mo_types.Expansive.is_expansive ce with
   | None -> ()
   | Some msg ->
     error env at "M0156" "block contains expansive type definitions%s" msg
   end;
+
+and check_productive env at cs =
+  if not (T.ConSet.is_empty cs) then
+    error env at "M0157" "block contains non-productive definition%s %s"
+      (plural cs)
+      (String.concat ", " (List.sort compare (List.map Cons.name (T.ConSet.elements cs))))
 
 and infer_inst env sort tbs typs t_ret at =
   let ts = List.map (check_typ env) typs in
@@ -5249,10 +5256,10 @@ and infer_block env decs at check_unused : T.typ * Scope.scope =
 and infer_block_decs env decs at : Scope.t =
   let scope = gather_block_decs env decs in
   let env' = adjoin {env with pre = true} scope in
-  let scope_ce = infer_block_typdecs env' decs in
+  let scope_ce = infer_block_typdecs env' (Some at) decs in
   check_con_env env' at scope_ce.Scope.con_env;
   let env'' = adjoin {env' with pre = env.pre} scope_ce in
-  let _scope_ce = infer_block_typdecs env'' decs in
+  let _scope_ce = infer_block_typdecs env'' None decs in
   (* TBR: assertion does not work for types with binders, due to stamping *)
   (* assert (scope_ce = _scope_ce); *)
   infer_block_valdecs (adjoin env'' scope_ce) decs scope_ce
@@ -5630,17 +5637,29 @@ and gather_typ_id env scope id : Scope.t =
   { scope with typ_env = T.Env.add id.it c scope.typ_env }
 
 (* Pass 2 and 3: infer type definitions *)
-and infer_block_typdecs env decs : Scope.t =
-  let _env', scope =
-    List.fold_left (fun ((env, scope) as acc) dec ->
-      let scope' = infer_dec_typdecs env dec in
+(* With [check_at], the type definitions made so far are checked for
+   productivity before each declaration that may unfold types: unfolding a
+   non-productive definition does not terminate, so it is reported (at
+   [check_at], like the check after this pass) before that can happen *)
+and infer_block_typdecs env check_at decs : Scope.t =
+  let _env', scope, _checked =
+    List.fold_left (fun (env, scope, checked) dec ->
+      let checked = match dec.it, check_at with
+        | (LetD _ | ClassD _ | IncludeD _), Some at when not checked ->
+          check_productive env at
+            (Productive.non_productive ~partial:true scope.Scope.con_env);
+          true
+        | _ -> checked
+      in
+      let scope' = infer_dec_typdecs env check_at dec in
       (* Most declarations define no types: nothing to add *)
-      if scope' == Scope.empty then acc else
-      adjoin env scope', Scope.adjoin scope scope'
-    ) (env, Scope.empty) decs
+      if scope' == Scope.empty then (env, scope, checked) else
+      adjoin env scope', Scope.adjoin scope scope',
+      checked && T.ConSet.is_empty scope'.Scope.con_env
+    ) (env, Scope.empty, true) decs
   in scope
 
-and infer_dec_typdecs env dec : Scope.t =
+and infer_dec_typdecs env check_at dec : Scope.t =
   match dec.it with
   | MixinD _ -> Scope.empty
   | IncludeD (i, _, _, n) -> begin
@@ -5663,7 +5682,7 @@ and infer_dec_typdecs env dec : Scope.t =
     let decs = List.map (fun {it = {vis; dec; _}; _} -> dec) dec_fields in
     let scope = T.Env.find id.it env.objs in
     let env' = adjoin env scope in
-    let obj_scope_typs = infer_block_typdecs env' decs in
+    let obj_scope_typs = infer_block_typdecs env' check_at decs in
     let obj_scope = Scope.adjoin scope obj_scope_typs in
     Scope.{ empty with
       con_env = obj_scope.con_env;
