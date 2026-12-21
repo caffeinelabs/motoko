@@ -787,3 +787,35 @@ ar.foo();";
     (unknown location): warning [M0194], unused identifier: `self`
     help: if this is intentional, prefix it with an underscore: `_self`
   |}]
+
+let%expect_test "stub regions" =
+  (* the expression made up for the missing one after `=` sits where `=` ends,
+     on the second line *)
+  let s = "let a = 1;\nlet x = ;" in
+  let module Arrange = Mo_def.Arrange.Make (struct
+    include Mo_def.Arrange.Default
+    let include_sources = true
+  end) in
+  (match parse_from_string s with
+   | Ok (prog, _) -> print_string (Wasm.Sexpr.to_string 80 (Arrange.prog prog))
+   | Error _ -> print_string "Errors");
+  [%expect {|
+    (Prog
+      (@
+        (Pos  1 0)
+        (Pos  1 9)
+        (LetD
+          (@ (Pos  1 4) (Pos  1 5) (VarP (@ (Pos  1 4) (Pos  1 5) (ID a))))
+          (@ (Pos  1 8) (Pos  1 9) (LitE (PreLit 1 Nat)))
+        )
+      )
+      (@
+        (Pos  2 0)
+        (Pos  2 7)
+        (LetD
+          (@ (Pos  2 4) (Pos  2 5) (VarP (@ (Pos  2 4) (Pos  2 5) (ID x))))
+          (@ (Pos  2 7) (Pos  2 7) (LoopE (@ (Pos  2 7) (Pos  2 7) (BlockE))))
+        )
+      )
+    )
+    |}]

@@ -1117,21 +1117,30 @@ let srcs_tbl_or_fresh = function
   | Some src_fields -> src_fields
   | None -> empty_srcs_tbl ()
 
-(* Helper to perform source field updates to the given map. *)
+(* Helper to perform source field updates to the given map. Afterwards the
+   map of an enclosing call is back in place: these helpers nest (lub and glb
+   check eq and sub, for example), and the enclosing call goes on recording
+   into its own map. *)
 let with_src_field_updates src_fields action =
   if not !Mo_config.Flags.typechecker_combine_srcs then action () else
   let src_fields = srcs_tbl_or_fresh src_fields in
-  Fun.protect ~finally:(fun () -> src_field_map := empty_srcs_tbl ()) (fun () ->
+  let outer_map = !src_field_map in
+  Fun.protect ~finally:(fun () -> src_field_map := outer_map) (fun () ->
     src_field_map := src_fields;
     action ())
 
 (* Helper to aggregate field updates with an empty list, perform some check,
-   commit field updates if the check holds, and restore the empty list. It
-   will update the actions given to it in the source fields map . *)
+   commit field updates if the check holds, and restore the list and the map
+   of an enclosing call. It will update the actions given to it in the source
+   fields map. *)
 let with_src_field_updates_predicate_general src_fields check passes =
   if not !Mo_config.Flags.typechecker_combine_srcs then check () else
   let src_fields = srcs_tbl_or_fresh src_fields in
-  Fun.protect ~finally:(fun () -> src_field_updates := []; src_field_map := empty_srcs_tbl ()) (fun () ->
+  let outer_updates = !src_field_updates in
+  let outer_map = !src_field_map in
+  Fun.protect
+    ~finally:(fun () -> src_field_updates := outer_updates; src_field_map := outer_map)
+    (fun () ->
     src_field_updates := [];
     src_field_map := src_fields;
     let result = check () in

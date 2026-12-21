@@ -89,6 +89,20 @@ assert.throws(() => {
   Motoko.compileWasm("ic", "empty.mo");
 }, /empty\.mo: No such file or directory/);
 
+// Compiling a program again gives the same module: the names the compiler
+// makes up are numbered afresh for each compile
+Motoko.saveFile(
+  "await.mo",
+  "actor { public func f() : async Nat { await g(); 1 }; public func g() : async () {} }"
+);
+{
+  const first = Motoko.compileWasm("ic", "await.mo");
+  const second = Motoko.compileWasm("ic", "await.mo");
+  assert.equal(first.diagnostics.length, 0);
+  assert.deepEqual(second.code.wasm, first.code.wasm);
+}
+Motoko.removeFile("await.mo");
+
 // Check if error messages are correctly returned
 const bad_result = Motoko.compileWasm("ic", "bad.mo");
 // Uncomment to see what to paste below

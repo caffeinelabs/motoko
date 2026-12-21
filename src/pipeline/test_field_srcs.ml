@@ -274,3 +274,24 @@ let%test_unit "ASTs in test match with and without combining sources" =
   List.iter
     run_compare_typed_asts_tests_on_dir
     ["run"; "run-drun"; "perf"; "bench"]
+
+(* The least upper bound of two object types links each field they share. *)
+let%expect_test "least upper bound of object types" =
+  let s = {|actor {
+  public query func run(b : Bool) : async Nat {
+    let r = if b { { a = 1; c = 2 } } else { { a = 3 } };
+    r.a
+  }
+}
+|}
+  in
+  run_get_sources_test s;
+  [%expect {|
+    Ok:
+    Collected sources:
+    Sources table:
+    test-field-srcs.mo:2.21-2.24: test-field-srcs.mo:2.21-2.24
+    test-field-srcs.mo:3.22-3.23: test-field-srcs.mo:3.22-3.23 test-field-srcs.mo:3.48-3.49
+    test-field-srcs.mo:3.29-3.30: test-field-srcs.mo:3.29-3.30
+    test-field-srcs.mo:3.48-3.49: test-field-srcs.mo:3.22-3.23 test-field-srcs.mo:3.48-3.49
+    |}]

@@ -31,6 +31,14 @@ let fresh name_base () : string =
   Hashtbl.replace id_stamps name_base (n + 1);
   String.concat "" ["$"; name_base; "/"; string_of_int n]
 
+(* Runs [f], then numbers fresh names as before it, so that a process that
+   compiles a program again (as moc.js does) gives it the same names *)
+let session f =
+  let original = Hashtbl.copy id_stamps in
+  Fun.protect f ~finally:(fun () ->
+    Hashtbl.reset id_stamps;
+    Hashtbl.iter (Hashtbl.replace id_stamps) original)
+
 let fresh_id name_base () : id =
   fresh name_base ()
 

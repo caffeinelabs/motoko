@@ -114,8 +114,10 @@ module RecoveryConfig = struct
       let open Source in
       let file = loc.loc_start.pos_fname in
       let region_loc : region = {
-        left  : pos = {file; line = loc.loc_start.pos_lnum; column = loc.loc_start.pos_bol};
-        right : pos = {file; line = loc.loc_end.pos_lnum; column = loc.loc_end.pos_bol};
+        left  : pos = {file; line = loc.loc_start.pos_lnum;
+                       column = loc.loc_start.pos_cnum - loc.loc_start.pos_bol};
+        right : pos = {file; line = loc.loc_end.pos_lnum;
+                       column = loc.loc_end.pos_cnum - loc.loc_end.pos_bol};
       } in
       default_value region_loc sym (* [default_value] is included from Recover_parser *)
 

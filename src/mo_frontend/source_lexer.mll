@@ -49,12 +49,21 @@ let codepoint lexbuf s i =
       String.of_seq (Seq.return (Char.chr b))
   in incr i; u
 
+(* A newline at index [i] of the literal being lexed: the next line starts
+   right after it. Lexing.new_line would start it at the literal's end, as
+   the lexer has already moved past the whole literal. *)
+let new_line_in_literal lexbuf i =
+  let p = lexbuf.Lexing.lex_curr_p in
+  lexbuf.Lexing.lex_curr_p <- { p with
+    Lexing.pos_lnum = p.Lexing.pos_lnum + 1;
+    Lexing.pos_bol = Lexing.lexeme_start lexbuf + i + 1 }
+
 let text lexbuf s =
   let b = Buffer.create (String.length s) in
   let i = ref 1 in
   while !i < String.length s - 1 do
     let c = s.[!i] in
-    if c = '\n' then Lexing.new_line lexbuf;
+    if c = '\n' then new_line_in_literal lexbuf !i;
     (* An ASCII character other than a backslash stands for itself *)
     if c < '\x80' && c <> '\\' then begin
       Buffer.add_char b c;
