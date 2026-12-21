@@ -303,6 +303,7 @@ type resolved_flags = {
   packages : package_map;
   aliases : aliases;
   actor_idl_path : actor_idl_path;
+  package_libs : resolved_import list Lazy.t M.t;
   }
 
 let list_files_recursively : string -> string list =
@@ -329,7 +330,7 @@ let skip_libs_from_package package =
   | None -> false
   | Some implicit_package -> package <> implicit_package
 
-let package_imports base packages =
+let package_imports base packages package_libs =
   let base_norm = Lib.FilePath.normalise base in
   let imports = M.fold (fun package url acc ->
     if skip_libs_from_package package then acc else
@@ -338,10 +339,7 @@ let package_imports base packages =
     if base_norm = url_norm || Lib.FilePath.relative_to url_norm base_norm <> None then
       acc
     else
-      let files = list_files url in
-      List.map (fun path ->
-          LibPath {package = Some package; path = path}
-        ) files::acc)
+      Lazy.force (M.find package package_libs) :: acc)
     packages []
   in
   List.concat imports
@@ -359,13 +357,25 @@ let resolve_flags : flags -> resolved_flags Diag.result
   let open Diag.Syntax in
   let* packages = resolve_packages package_urls in
   let* aliases = resolve_aliases actor_aliases in
-  Diag.return { packages; aliases; actor_idl_path }
+  (* each package's libraries, listed when first needed *)
+  let package_libs = M.mapi (fun package url ->
+    lazy (List.map (fun path -> LibPath {package = Some package; path})
+      (list_files url)))
+    packages
+  in
+  Diag.return { packages; aliases; actor_idl_path; package_libs }
 
-let resolve
+let resolver ()
     : flags -> Syntax.prog -> filepath -> resolved_imports Diag.result
-  = fun flags p base ->
+  =
+  let resolved = ref None in
+  fun flags p base ->
   let open Diag.Syntax in
-  let* { packages; aliases; actor_idl_path } = resolve_flags flags in
+  let* { packages; aliases; actor_idl_path; package_libs } =
+    match !resolved with
+    | Some r -> r
+    | None -> let r = resolve_flags flags in resolved := Some r; r
+  in
   let* migration_imports = enhanced_migration_imports flags in
   Diag.with_message_store (fun msgs ->
     let base = if Sys.is_directory base then base else Filename.dirname base in
@@ -373,7 +383,7 @@ let resolve
       ref (if flags.include_all_libs
            then (* outside any package, add all available package libraries *)
              (List.fold_right (fun ri rim -> RIM.add ri no_region rim)
-               (package_imports base packages) RIM.empty)
+               (package_imports base packages package_libs) RIM.empty)
            else
              (* consider only the explicitly imported package libraries *)
              RIM.empty)
@@ -384,6 +394,8 @@ let resolve
     List.iter (resolve_import_string msgs base actor_idl_path aliases packages imported)(prog_imports p);
     Some (List.map (fun (rim, at) -> rim @@ at) (RIM.bindings !imported))
   )
+
+let resolve flags = resolver () flags
 
 
 let collect_imports (p:prog) base : ((url * url option) list) Diag.result =

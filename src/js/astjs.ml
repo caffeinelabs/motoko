@@ -197,11 +197,8 @@ module Make (Cfg : Config) = struct
   let add_trivia (at : region) (it : Js.Unsafe.any) : Js.Unsafe.any =
     match Cfg.include_docs with
     | Some table -> (
-        let find_trivia (parser_pos : region) : Trivia.trivia_info =
-          Trivia.PosHashtbl.find_opt table parser_pos.left
-          |> Option.get
-        in
-        match Trivia.doc_comment_of_trivia_info (find_trivia at) with
+        let info = Trivia.find_trivia table at in
+        match Trivia.doc_comment_of_trivia_info info with
         | Some s -> to_js_object "*" [| js_string s; it |]
         | None -> it)
     | None -> it

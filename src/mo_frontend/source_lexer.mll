@@ -10,6 +10,9 @@ let region lexbuf =
   let right = convert_pos (Lexing.lexeme_end_p lexbuf) in
   {left; right}
 
+(* The length of the current lexeme, without copying it *)
+let lexeme_length lexbuf = Lexing.(lexbuf.lex_curr_pos - lexbuf.lex_start_pos)
+
 let error lexbuf msg = raise (Error (region lexbuf, msg))
 let error_nest start lexbuf msg =
   lexbuf.Lexing.lex_start_p <- start;
@@ -59,9 +62,16 @@ let text lexbuf s =
   let b = Buffer.create (String.length s) in
   let i = ref 1 in
   while !i < String.length s - 1 do
-    if s.[!i] = '\n' then new_line_in_literal lexbuf !i;
-    let bs = codepoint lexbuf s i in
-    Buffer.add_substring b bs 0 (String.length bs)
+    let c = s.[!i] in
+    if c = '\n' then new_line_in_literal lexbuf !i;
+    (* An ASCII character other than a backslash stands for itself *)
+    if c < '\x80' && c <> '\\' then begin
+      Buffer.add_char b c;
+      incr i
+    end else begin
+      let bs = codepoint lexbuf s i in
+      Buffer.add_substring b bs 0 (String.length bs)
+    end
   done;
   Buffer.contents b
 
@@ -283,8 +293,8 @@ rule token mode = parse
     (comment buf (Lexing.lexeme_start_p lexbuf) lexbuf);
     COMMENT (Buffer.contents buf)
   }
-  | '\t'+ as t { TAB (String.length t) }
-  | ' '+ as s { let len = String.length s in if len = 1 then SINGLESPACE else SPACE len }
+  | '\t'+ { TAB (lexeme_length lexbuf) }
+  | ' '+ { let len = lexeme_length lexbuf in if len = 1 then SINGLESPACE else SPACE len }
   | "\r\n" { Lexing.new_line lexbuf; LINEFEED CRLF }
   | '\r' { Lexing.new_line lexbuf; LINEFEED CRLF }
   | '\n' { Lexing.new_line lexbuf; LINEFEED LF }

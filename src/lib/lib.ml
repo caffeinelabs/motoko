@@ -674,6 +674,25 @@ struct
        /path/tosomething is not a subpath of /path/to*)
     else List.is_prefix (=) (segments base) (segments path)
 
+  (* While [with_dir_cache] runs, [readdir] lists each directory once *)
+  let dir_cache : (string, string array) Hashtbl.t option ref = ref None
+
+  let with_dir_cache f = match !dir_cache with
+    | Some _ -> f ()
+    | None ->
+      dir_cache := Some (Hashtbl.create 16);
+      Stdlib.Fun.protect ~finally:(fun () -> dir_cache := None) f
+
+  let readdir dir = match !dir_cache with
+    | None -> Sys.readdir dir
+    | Some cache ->
+      match Hashtbl.find_opt cache dir with
+      | Some files -> files
+      | None ->
+        let files = Sys.readdir dir in
+        Hashtbl.add cache dir files;
+        files
+
   (* TODO: this function does not belong here *)
   (* When opening is successful, but there is a case mismatch (because the file
      system is case insensitive), generate a warning. *)
@@ -681,7 +700,7 @@ struct
     let ic = Stdlib.open_in path in
     let dir, base = Filename.(dirname path, basename path) in
     (* TODO: we could check dir too, but it's hairier *)
-    let files = Sys.readdir dir in
+    let files = readdir dir in
     if not (Array.exists (fun name -> name = base) files) then
       begin
         let open Stdlib.String in
@@ -868,4 +887,27 @@ struct
       "project/src"
       "project/src/Main.mo"
       (Some "Main.mo")
+
+  let%test "it lists a directory once per with_dir_cache call" =
+    let dir = Filename.temp_dir "moc" "" in
+    let file name = Filename.concat dir name in
+    let create name = close_out (open_out (file name)) in
+    let warnings name =
+      let ic, msgs = FilePath.open_in (file name) in
+      close_in ic;
+      msgs
+    in
+    create "a.mo";
+    let first = FilePath.with_dir_cache (fun () ->
+      let a = warnings "a.mo" in
+      create "b.mo";
+      (* b.mo is checked against the listing made for a.mo *)
+      a, warnings "b.mo")
+    in
+    let second = FilePath.with_dir_cache (fun () -> warnings "b.mo") in
+    Sys.remove (file "a.mo");
+    Sys.remove (file "b.mo");
+    Sys.rmdir dir;
+    first = ([], ["file b.mo has been located with a different name"])
+    && second = []
 end

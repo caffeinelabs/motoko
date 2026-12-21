@@ -1,0 +1,10 @@
+error[M0157]: block contains non-productive definition T
+    ┌─ nonproductive-class.mo:3:1
+  2 │    // parameters and fields would unfold it forever
+  3 │ ╭  type T = T;
+  4 │ │  
+  5 │ │  class C(x : T) {
+  6 │ │    let y : T = x
+  7 │ │  }
+    │ ╰───^ 
+  8 │    

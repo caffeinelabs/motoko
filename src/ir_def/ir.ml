@@ -340,3 +340,61 @@ let map_prim t_typ t_lab p =
   | ICStableWrite t -> ICStableWrite (t_typ t)
   | ICStableRead t -> ICStableRead (t_typ t)
   | ICStableStore t -> ICStableStore (t_typ t)
+
+(* Keeping what a pass does not change *)
+
+(* A pass that rebuilds a node can keep the original node when the rebuilt one
+   has the same constructor and the very same parts: then the program it
+   returns shares the unchanged parts with its input instead of copying them.
+   [same_exp'] and friends compare the parts by physical equality, so they may
+   miss equal parts, which only costs a copy. *)
+
+let same_list l1 l2 = List.equal ( == ) l1 l2
+
+let same_exp' (e1 : exp') (e2 : exp') =
+  e1 == e2 ||
+  match e1, e2 with
+  | PrimE (p1, es1), PrimE (p2, es2) -> p1 == p2 && same_list es1 es2
+  | AssignE (l1, e1), AssignE (l2, e2) -> l1 == l2 && e1 == e2
+  | BlockE (ds1, e1), BlockE (ds2, e2) -> same_list ds1 ds2 && e1 == e2
+  | IfE (e1, e2, e3), IfE (e1', e2', e3') -> e1 == e1' && e2 == e2' && e3 == e3'
+  | SwitchE (e1, cs1), SwitchE (e2, cs2) -> e1 == e2 && same_list cs1 cs2
+  | LoopE e1, LoopE e2 -> e1 == e2
+  | LabelE (i1, t1, e1), LabelE (i2, t2, e2) -> i1 == i2 && t1 == t2 && e1 == e2
+  | AsyncE (s1, tb1, e1, t1), AsyncE (s2, tb2, e2, t2) ->
+    s1 == s2 && tb1 == tb2 && e1 == e2 && t1 == t2
+  | DeclareE (i1, t1, e1), DeclareE (i2, t2, e2) ->
+    i1 == i2 && t1 == t2 && e1 == e2
+  | DefineE (i1, m1, e1), DefineE (i2, m2, e2) ->
+    i1 == i2 && m1 == m2 && e1 == e2
+  | FuncE (x1, s1, c1, tbs1, as1, ts1, e1),
+    FuncE (x2, s2, c2, tbs2, as2, ts2, e2) ->
+    x1 == x2 && s1 == s2 && c1 == c2 && same_list tbs1 tbs2 &&
+    same_list as1 as2 && same_list ts1 ts2 && e1 == e2
+  | SelfCallE (ts1, e1, e2, e3, e4), SelfCallE (ts2, e1', e2', e3', e4') ->
+    same_list ts1 ts2 && e1 == e1' && e2 == e2' && e3 == e3' && e4 == e4'
+  | NewObjE (s1, fs1, t1), NewObjE (s2, fs2, t2) ->
+    s1 == s2 && same_list fs1 fs2 && t1 == t2
+  | TryE (e1, cs1, f1), TryE (e2, cs2, f2) ->
+    e1 == e2 && same_list cs1 cs2 && f1 == f2
+  | _ -> false
+
+let same_lexp' (l1 : lexp') (l2 : lexp') =
+  l1 == l2 ||
+  match l1, l2 with
+  | VarLE i1, VarLE i2 -> i1 == i2
+  | IdxLE (e1, e2), IdxLE (e1', e2') -> e1 == e1' && e2 == e2'
+  | DotLE (e1, l1), DotLE (e2, l2) -> e1 == e2 && l1 == l2
+  | _ -> false
+
+let same_dec' (d1 : dec') (d2 : dec') =
+  d1 == d2 ||
+  match d1, d2 with
+  | LetD (p1, e1), LetD (p2, e2) -> p1 == p2 && e1 == e2
+  | VarD (i1, t1, e1), VarD (i2, t2, e2) -> i1 == i2 && t1 == t2 && e1 == e2
+  | _ -> false
+
+let same_case' (c1 : case') (c2 : case') = c1.pat == c2.pat && c1.exp == c2.exp
+
+(* [keep same x it] is [x] if [it] is the same as [x.it], else [x] with [it] *)
+let keep same x it = if same x.it it then x else { x with it }

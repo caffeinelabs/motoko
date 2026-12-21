@@ -182,8 +182,73 @@ let nop : t = fun _ _ rest -> rest
 (* The concatenation operator *)
 let (^^) (is1 : t) (is2 : t) : t = fun d pos rest -> is1 d pos (is2 d pos rest)
 
+(* Instructions without a region are shared: code generation emits millions
+   of instructions but few distinct ones, and keeps them until the module is
+   encoded. Those with a variable (local, global, function or label) are
+   looked up by the variable's number, the others in a hash table. *)
+
+module Instrs = Hashtbl.Make (struct
+  type t = instr'
+  let equal i1 i2 = i1 == i2 || i1 = i2
+  let hash = Hashtbl.hash
+end)
+
+let shared_instrs = Instrs.create 1024
+
+let unshared = Nop @@ Wasm.Source.no_region
+
+let numbered = Array.init 8 (fun _ -> ref [||])
+
+let shared_numbered k n instr =
+  let a = numbered.(k) in
+  if n >= Array.length !a then begin
+    let a' = Array.make (max (n + 1) (2 * Array.length !a)) unshared in
+    Array.blit !a 0 a' 0 (Array.length !a);
+    a := a'
+  end;
+  let p = !a.(n) in
+  if p != unshared then p else begin
+    let p = instr @@ Wasm.Source.no_region in
+    !a.(n) <- p;
+    p
+  end
+
+let shared_hashed instr =
+  match Instrs.find_opt shared_instrs instr with
+  | Some p -> p
+  | None ->
+    let p = instr @@ Wasm.Source.no_region in
+    Instrs.add shared_instrs instr p;
+    p
+
+let shared (instr : instr') : instr =
+  let var k (v : var) =
+    if v.at == Wasm.Source.no_region && v.it >= 0l && v.it < 0x10_0000l
+    then shared_numbered k (Int32.to_int v.it) instr
+    else instr @@ Wasm.Source.no_region in
+  match instr with
+  | LocalGet v -> var 0 v
+  | LocalSet v -> var 1 v
+  | LocalTee v -> var 2 v
+  | GlobalGet v -> var 3 v
+  | GlobalSet v -> var 4 v
+  | Call v -> var 5 v
+  | Br v -> var 6 v
+  | BrIf v -> var 7 v
+  | Block _ | Loop _ | If _ | BrTable _ -> instr @@ Wasm.Source.no_region
+  | _ -> shared_hashed instr
+
+let phrase instr pos =
+  if pos == Wasm.Source.no_region then shared instr else instr @@ pos
+
+(* Empties the sharing tables, so that one compile's instructions are not
+   kept for the next *)
+let reset_shared () =
+  Instrs.reset shared_instrs;
+  Array.iter (fun a -> a := [||]) numbered
+
 (* Singletons *)
-let i (instr : instr') : t = fun _ pos rest -> (instr @@ pos) :: rest
+let i (instr : instr') : t = fun _ pos rest -> phrase instr pos :: rest
 
 (* map and concat *)
 let concat xs = List.fold_right (^^) xs nop
@@ -191,10 +256,14 @@ let concat_map f xs = List.fold_right (^^) (List.map f xs) nop
 let concat_mapi f xs = List.fold_right (^^) (List.mapi f xs) nop
 let table n f = List.fold_right (^^) (Lib.List.table n f) nop
 
-(* Region-managing combinator *)
+(* Region-managing combinator. Only the source map and the DWARF line table
+   read the regions of instructions, so without either the instructions get
+   none, and do not keep the regions of the source program alive. *)
 
 let with_region (pos : Source.region) (body : t) : t =
-  fun d _pos rest -> body d pos rest
+  if !Mo_config.Flags.source_map || !Mo_config.Flags.debug_info
+  then fun d _pos rest -> body d pos rest
+  else body
 
 (* Depths-managing combinators *)
 
@@ -235,7 +304,7 @@ let with_current_depth' (k : depth -> ('a * t)) : ('a * t) =
 
 let branch_to_ (p : depth) : t =
   fun d pos rest ->
-    (Br (Int32.(sub d (Lib.Promise.value p)) @@ pos) @@ pos) :: rest
+    phrase (Br (Int32.(sub d (Lib.Promise.value p)) @@ pos)) pos :: rest
 
 (* Convenience combinators *)
 

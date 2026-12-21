@@ -25,6 +25,7 @@ let print_depth = ref 2
 let release_mode = ref false
 let compile_mode = ref ICMode
 let debug_info = ref false
+let source_map = ref false
 let await_lowering = ref true
 let async_lowering = ref true
 let dump_parse = ref false

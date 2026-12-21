@@ -52,3 +52,6 @@ If the callback is not invoked ater all variables and impliciations have been
 registered, then the variable is certain to be true.
 *)
 val when_false : t -> unit Lazy.t -> unit
+
+(* Whether there is evidence already that the variable is false *)
+val is_false : t -> bool

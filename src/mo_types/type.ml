@@ -357,7 +357,49 @@ module Tbl = Hashtbl.Make (struct
     String.equal f1.lab f2.lab && equal f1.typ f2.typ && (f1.src == f2.src || f1.src = f2.src)
   and equal_typ_field f1 f2 =
     String.equal f1.lab f2.lab && f1.typ == f2.typ && (f1.src == f2.src || f1.src = f2.src)
-  let hash t = Hashtbl.hash_param 32 256 t
+  (* The hash reads at most [hash_size] nodes of a type, depth first, and of
+     a label only its length and its first and last characters. It takes a
+     constructor by the hash of its name and stamp, as [equal] compares
+     constructors by identity, not by their definitions. *)
+  let hash_size = 12
+  let budget = ref 0
+  let mix h x = (h lxor x) * 0x100000001b3
+  let mix_lab h l =
+    let n = String.length l in
+    if n = 0 then mix h 0 else
+    mix h ((n lsl 16) lor (Char.code l.[0] lsl 8) lor Char.code l.[n - 1])
+  let rec hash_typ h t =
+    if !budget <= 0 then h else begin
+      decr budget;
+      let h = mix h (tag t) in
+      match t with
+      | Prim p -> mix h (tag_prim p)
+      | Var (s, i) -> mix_lab (mix h i) s
+      | Con (c, ts) -> hash_typs (mix h (Cons.hash c)) ts
+      | Array t | Opt t | Mut t | Weak t -> hash_typ h t
+      | Tup ts -> hash_typs h ts
+      | Func (s, c, tbs, ts1, ts2) ->
+        let h = mix (mix h (tag_func_sort s)) (tag_control c) in
+        hash_typs (hash_typs (mix h (List.length tbs)) ts1) ts2
+      | Async (_, t1, t2) -> hash_typ (hash_typ h t1) t2
+      | Obj (s, fs, tfs) ->
+        hash_fields (mix (mix h (tag_obj_sort s)) (List.length tfs)) fs
+      | Variant fs -> hash_fields h fs
+      | Named (n, t) -> hash_typ (mix_lab h n) t
+      | Any | Non | Pre -> h
+    end
+  and hash_typs h = function
+    | t :: ts when !budget > 0 -> hash_typs (hash_typ h t) ts
+    | _ -> h
+  and hash_fields h = function
+    | f :: fs when !budget > 0 ->
+      hash_fields (hash_typ (mix_lab h f.lab) f.typ) fs
+    | _ -> h
+  let hash t =
+    budget := hash_size;
+    let h = hash_typ 0 t in
+    let h = h lxor (h lsr 32) in
+    (h lxor (h lsr 16)) land max_int
 end)
 
 (* Function sorts *)
@@ -1068,11 +1110,20 @@ let str = ref (fun _ -> failwith "")
 let src_field_updates = ref []
 let src_field_map = ref (empty_srcs_tbl ())
 
+(* The map to update: the given one, or a fresh one that is dropped afterwards.
+   The helpers below only run the action when source fields are not tracked,
+   as then nothing reads or writes these maps. *)
+let srcs_tbl_or_fresh = function
+  | Some src_fields -> src_fields
+  | None -> empty_srcs_tbl ()
+
 (* Helper to perform source field updates to the given map. Afterwards the
    map of an enclosing call is back in place: these helpers nest (lub and glb
    check eq and sub, for example), and the enclosing call goes on recording
    into its own map. *)
 let with_src_field_updates src_fields action =
+  if not !Mo_config.Flags.typechecker_combine_srcs then action () else
+  let src_fields = srcs_tbl_or_fresh src_fields in
   let outer_map = !src_field_map in
   Fun.protect ~finally:(fun () -> src_field_map := outer_map) (fun () ->
     src_field_map := src_fields;
@@ -1083,6 +1134,8 @@ let with_src_field_updates src_fields action =
    of an enclosing call. It will update the actions given to it in the source
    fields map. *)
 let with_src_field_updates_predicate_general src_fields check passes =
+  if not !Mo_config.Flags.typechecker_combine_srcs then check () else
+  let src_fields = srcs_tbl_or_fresh src_fields in
   let outer_updates = !src_field_updates in
   let outer_map = !src_field_map in
   Fun.protect
@@ -1440,23 +1493,23 @@ and eq_con' d eq c1 c2 =
     | None -> false
     )
 
-let eq_binds ?(src_fields = empty_srcs_tbl ()) tbs1 tbs2 =
+let eq_binds ?src_fields tbs1 tbs2 =
   with_src_field_updates_predicate src_fields (fun () ->
     let eq = ref SS.empty in rel_binds (RelArg.sub []) eq eq tbs1 tbs2 <> None)
 
-let eq ?(src_fields = empty_srcs_tbl ()) t1 t2 : bool =
+let eq ?src_fields t1 t2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     let eq = ref SS.empty in eq_typ (RelArg.sub []) eq eq t1 t2)
 
-let eq_kind ?(src_fields = empty_srcs_tbl ()) k1 k2 : bool =
+let eq_kind ?src_fields k1 k2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     eq_kind' (ref SS.empty) k1 k2)
 
-let eq_con ?(src_fields = empty_srcs_tbl ()) c1 c2 : bool =
+let eq_con ?src_fields c1 c2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     eq_con' (RelArg.sub []) (ref SS.empty) c1 c2)
 
-let sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
+let sub_explained ?src_fields context t1 t2 =
   with_src_field_updates_predicate_general src_fields (fun () ->
     let d = RelArg.sub context in
     if rel_typ d (ref SS.empty) (ref SS.empty) t1 t2
@@ -1465,7 +1518,7 @@ let sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
       | None -> Incompatible (IncompatibleTypes (context, t1, t2)))
     (fun result -> result = Compatible)
 
-let sub ?(src_fields = empty_srcs_tbl ()) t1 t2 : bool =
+let sub ?src_fields t1 t2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     rel_typ (RelArg.sub []) (ref SS.empty) (ref SS.empty) t1 t2)
 
@@ -1798,12 +1851,12 @@ and combine_tags rel lubs glbs fs1 fs2 =
     | Lib.That(f2) -> cons_if (rel == lubs) f2 acc) []
   |> List.rev
 
-let lub ?(src_fields = empty_srcs_tbl ()) t1 t2 =
+let lub ?src_fields t1 t2 =
   with_src_field_updates src_fields (fun () ->
     let lubs = ref M.empty in
     combine lubs lubs (ref M.empty) t1 t2)
 
-let glb ?(src_fields = empty_srcs_tbl ()) t1 t2 =
+let glb ?src_fields t1 t2 =
   with_src_field_updates src_fields (fun () ->
     let glbs = ref M.empty in
     combine glbs (ref M.empty) glbs t1 t2)
@@ -2589,7 +2642,7 @@ include MakePretty(ElideStamps)
 let _ = str := string_of_typ
 
 (* Stable signatures *)
-let stable_sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
+let stable_sub_explained ?src_fields context t1 t2 =
   with_src_field_updates_predicate_general src_fields (fun () ->
     let d = RelArg.stable_sub context in
     if rel_typ d (ref SS.empty) (ref SS.empty) t1 t2
@@ -2599,7 +2652,7 @@ let stable_sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
       | None -> Incompatible (IncompatibleTypes (context, t1, t2)))
     (fun result -> result = Compatible)
 
-let stable_sub ?(src_fields = empty_srcs_tbl ()) t1 t2 =
+let stable_sub ?src_fields t1 t2 =
   with_src_field_updates_predicate src_fields (fun () ->
     rel_typ (RelArg.stable_sub []) (ref SS.empty) (ref SS.empty) t1 t2)
 
