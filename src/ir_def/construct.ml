@@ -23,13 +23,13 @@ let typ_of_var (_, typ) = typ
 
 (* Fresh id generation *)
 
-module Stamps = Map.Make(String)
-let id_stamps = ref Stamps.empty
+(* The next number for each name base *)
+let id_stamps : (string, int) Hashtbl.t = Hashtbl.create 1024
 
 let fresh name_base () : string =
-  let n = Lib.Option.get (Stamps.find_opt name_base !id_stamps) 0 in
-  id_stamps := Stamps.add name_base (n + 1) !id_stamps;
-  Printf.sprintf "$%s/%i" name_base n
+  let n = Lib.Option.get (Hashtbl.find_opt id_stamps name_base) 0 in
+  Hashtbl.replace id_stamps name_base (n + 1);
+  String.concat "" ["$"; name_base; "/"; string_of_int n]
 
 let fresh_id name_base () : id =
   fresh name_base ()
@@ -39,7 +39,7 @@ let fresh_var name_base typ : var =
   var name typ
 
 let fresh_vars name_base ts =
-  List.mapi (fun i t -> fresh_var (Printf.sprintf "%s%i" name_base i) t) ts
+  List.mapi (fun i t -> fresh_var (name_base ^ string_of_int i) t) ts
 
 (* type arguments *)
 
@@ -545,9 +545,10 @@ let expD exp =
   LetD (pat, exp) @@ exp.at
 
 let let_no_shadow (id, typ) exp decs =
-  (* could be replaced by a more simple “defined by this decs” function *)
-  let (_,f) = Freevars.decs decs in
-  if Freevars.M.mem id f
+  let defines dec = match dec.it with
+    | LetD (p, _) -> Freevars.M.mem id (Freevars.pat p)
+    | VarD (i, _, _) -> String.equal i id in
+  if List.exists defines decs
   then decs
   else [ letD (id, typ) exp ] @ decs
 

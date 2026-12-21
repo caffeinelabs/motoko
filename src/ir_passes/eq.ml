@@ -245,7 +245,7 @@ let is_atom e =
 let rec t_exps env = List.map (t_exp env)
 
 and t_exp env (e : Ir.exp) =
-  { e with it = t_exp' env e.it }
+  keep same_exp' e (t_exp' env e.it)
 
 and t_exp' env = function
   | (LitE _ | VarE _) as e -> e
@@ -298,20 +298,10 @@ and t_exp' env = function
   | IfE (exp1, exp2, exp3) ->
     IfE (t_exp env exp1, t_exp env exp2, t_exp env exp3)
   | SwitchE (exp1, cases) ->
-    let cases' =
-      List.map
-        (fun {it = {pat;exp}; at; note} ->
-          {it = {pat = pat; exp = t_exp env exp}; at; note})
-        cases
-    in
+    let cases' = t_cases env cases in
     SwitchE (t_exp env exp1, cases')
   | TryE (exp1, cases, vt) ->
-    let cases' =
-      List.map
-        (fun {it = {pat;exp}; at; note} ->
-          {it = {pat = pat; exp = t_exp env exp}; at; note})
-        cases
-    in
+    let cases' = t_cases env cases in
     TryE (t_exp env exp1, cases', vt)
   | LoopE exp1 ->
     LoopE (t_exp env exp1)
@@ -353,7 +343,11 @@ and t_exp' env = function
       typ
       )
 
-and t_lexp env (e : Ir.lexp) = { e with it = t_lexp' env e.it }
+and t_cases env cases =
+  List.map (fun c ->
+    keep same_case' c {c.it with exp = t_exp env c.it.exp}) cases
+
+and t_lexp env (e : Ir.lexp) = keep same_lexp' e (t_lexp' env e.it)
 and t_lexp' env = function
   | VarLE id -> VarLE id
   | IdxLE (exp1, exp2) ->
@@ -361,7 +355,7 @@ and t_lexp' env = function
   | DotLE (exp1, n) ->
     DotLE (t_exp env exp1, n)
 
-and t_dec env dec = { dec with it = t_dec' env dec.it }
+and t_dec env dec = keep same_dec' dec (t_dec' env dec.it)
 
 and t_dec' env dec' =
   match dec' with

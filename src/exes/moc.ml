@@ -23,7 +23,6 @@ let set_mode m () =
 
 let out_file = ref ""
 let interpret_ir = ref false
-let gen_source_map = ref false
 let explain_code = ref ""
 let stable_types = ref false
 let idl = ref false
@@ -82,7 +81,7 @@ let argspec =
 
   "--version",
     Arg.Unit (fun () -> printf "%s\n%!" banner; exit 0), " show version";
-  "--map", Arg.Set gen_source_map, " output source map";
+  "--map", Arg.Set Flags.source_map, " output source map";
 
   "-t", Arg.Set Flags.trace, " activate tracing in interpreters"]
 
@@ -244,16 +243,16 @@ let process_files files : unit =
     let (idl_prog, module_) = Diag.run Pipeline.(compile_file !Flags.compile_mode file) in
     let module_ = CustomModule.{ module_ with
       source_mapping_url =
-        if !gen_source_map
+        if !Flags.source_map
         then Some (Filename.basename source_map_file)
         else None
     } in
 
     let oc = open_out !out_file in
-    let (source_map, wasm) = CustomModuleEncode.encode ~source_map:!gen_source_map module_ in
+    let (source_map, wasm) = CustomModuleEncode.encode ~source_map:!Flags.source_map module_ in
     output_string oc wasm; close_out oc;
 
-    if !gen_source_map then begin
+    if !Flags.source_map then begin
       let oc_ = open_out source_map_file in
       output_string oc_ source_map; close_out oc_
       end;

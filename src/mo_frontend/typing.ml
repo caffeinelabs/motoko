@@ -43,6 +43,10 @@ end)
 
 type env =
   { vals : val_env;
+    (* The types of the bindings in [vals] that are, or may still become,
+       modules: contextual dot and implicit arguments look for fields only
+       in these *)
+    modules : T.typ T.Env.t;
     libs : Scope.lib_env;
     typs : Scope.typ_env;
     cons : Scope.con_env;
@@ -90,8 +94,34 @@ and ret_env =
   | Ret of T.typ
   | BimatchRet of (env -> exp -> unit)
 
+(* Whether [T.normalize t] is a module type, or may become one once a type
+   constructor still without its definition gets it. A definition met again
+   does not unfold to anything else; such a binding is kept, and the search
+   decides about it as it does for any other. *)
+let may_be_module t =
+  let rec go seen t =
+    match t with
+    | T.Con (c, ts) ->
+      (match Cons.kind c with
+       | T.Def (_, t') -> List.memq c seen || go (c :: seen) (T.open_ ts t')
+       | T.Abs (_, T.Pre) -> true
+       | T.Abs _ -> false)
+    | T.Named (_, t') -> go seen t'
+    | _ -> T.is_module t
+  in
+  go [] t
+
+(* Records a binding of [id] at type [t] in [modules];
+   a binding that is no module hides the module of the same name *)
+let add_module id t modules =
+  if may_be_module t then T.Env.add id t modules else T.Env.remove id modules
+
+let adjoin_modules modules ve =
+  T.Env.fold (fun id (t, _, _) modules -> add_module id t modules) ve modules
+
 let env_of_scope msgs scope =
   { vals = available scope.Scope.val_env;
+    modules = adjoin_modules T.Env.empty scope.Scope.val_env;
     libs = scope.Scope.lib_env;
     mixins = scope.Scope.mixin_env;
     typs = scope.Scope.typ_env;
@@ -491,7 +521,10 @@ let add_id val_env id t = T.Env.add id.it (t, id.at, Scope.Declaration) val_env
 let add_lab env x t = {env with labs = T.Env.add x t env.labs}
 
 let add_val env id t =
-  { env with vals = T.Env.add id.it (t, id.at, Scope.Declaration, Available) env.vals }
+  { env with
+    vals = T.Env.add id.it (t, id.at, Scope.Declaration, Available) env.vals;
+    modules = add_module id.it t env.modules;
+  }
 
 let add_typs env xs cs =
   { env with
@@ -502,6 +535,7 @@ let add_typs env xs cs =
 let adjoin env scope =
   { env with
     vals = T.Env.adjoin env.vals (available scope.Scope.val_env);
+    modules = adjoin_modules env.modules scope.Scope.val_env;
     libs = T.Env.adjoin env.libs scope.Scope.lib_env;
     typs = T.Env.adjoin env.typs scope.Scope.typ_env;
     cons = T.ConSet.union env.cons scope.Scope.con_env;
@@ -509,7 +543,11 @@ let adjoin env scope =
     mixins = T.Env.adjoin env.mixins scope.Scope.mixin_env;
   }
 
-let adjoin_vals env ve = {env with vals = T.Env.adjoin env.vals (available ve)}
+let adjoin_vals env ve =
+  { env with
+    vals = T.Env.adjoin env.vals (available ve);
+    modules = adjoin_modules env.modules ve;
+  }
 let adjoin_typs env te ce =
   { env with
     typs = T.Env.adjoin env.typs te;
@@ -579,7 +617,7 @@ let coverage_let_else env pat t =
 (* Types *)
 
 let check_ids env kind member ids = Lib.List.iter_pairs
-  (fun x y ->
+  (fun (x, hx) (y, hy) ->
     (if x.it = y.it
     then
       let spans = [
@@ -587,9 +625,9 @@ let check_ids env kind member ids = Lib.List.iter_pairs
         secondary env y.at "used more than once";
       ] in
       error env y.at "M0018" ~spans "duplicate %s name %s in %s" member y.it kind);
-    if Hash.hash x.it = Hash.hash y.it
+    if hx = hy
     then error env y.at "M0019" "%s names %s and %s in %s have colliding hashes" member x.it y.it kind;
-  ) ids
+  ) (List.map (fun id -> id, Hash.hash id.it) ids)
 
 let infer_mut mut : T.typ -> T.typ =
   match mut.it with
@@ -1209,17 +1247,19 @@ and check_typ_bounds env (tbs : T.bind list) (ts : T.typ list) ats at =
 
 (* Check type definitions productive and non-expansive *)
 and check_con_env env at ce =
-  let cs = Productive.non_productive ce in
-  if not (T.ConSet.is_empty cs) then
-    error env at "M0157" "block contains non-productive definition%s %s"
-      (plural cs)
-      (String.concat ", " (List.sort compare (List.map Cons.name (T.ConSet.elements cs))));
+  check_productive env at (Productive.non_productive ce);
 
   begin match Mo_types.Expansive.is_expansive ce with
   | None -> ()
   | Some msg ->
     error env at "M0156" "block contains expansive type definitions%s" msg
   end;
+
+and check_productive env at cs =
+  if not (T.ConSet.is_empty cs) then
+    error env at "M0157" "block contains non-productive definition%s %s"
+      (plural cs)
+      (String.concat ", " (List.sort compare (List.map Cons.name (T.ConSet.elements cs))))
 
 and infer_inst env sort tbs typs t_ret at =
   let ts = List.map (check_typ env) typs in
@@ -1804,9 +1844,10 @@ module Search = struct
     |> List.of_seq
 
   let in_modules ~nested env name =
-    T.Env.to_seq env.vals
-    |> Seq.filter (fun (_, (t, _, _, _)) -> T.is_module (T.normalize t)) (* only modules have fields to find *)
-    |> Seq.map (fun (lab, (t, _, _, _)) ->
+    T.Env.to_seq env.modules
+    (* only modules have fields to find *)
+    |> Seq.filter (fun (_, t) -> T.is_module (T.normalize t))
+    |> Seq.map (fun (lab, t) ->
       (* Inside `module M`, its nested modules are in scope by themselves, so M contributes only its direct fields *)
       let depth = if List.mem lab env.enclosing_modules then 1 else max_depth in
       (lab, VarE (lab @~ no_region), depth, t))
@@ -1966,7 +2007,9 @@ let sub_or_bimatch_func tbs args rets req_args req_rets =
       let (inst, c) = Bi_match.bi_match_subs None tbs ret_opt (arg_subs @ ret_subs) ~must_solve:[] in
       ignore (Bi_match.finalize inst c []);
       Some inst
-    with Bi_match.Bimatch _ -> None
+    with Bi_match.Bimatch { message; _ } ->
+      (* Printing the types can fail, which must not pass for a failed match *)
+      ignore (Lazy.force message); None
 
 module ImplicitHoles = struct
   type hole = {
@@ -3319,8 +3362,11 @@ and check_hole env at hole_name hole_typ exp_ref =
     check_exp env hole_typ path
   | Ok ({path; _}, bindings) ->
     let env_rec = List.fold_left (fun env (name, typ, _) ->
-      { env with vals = T.Env.add name
-          (typ, Source.no_region, Scope.Declaration, Available) env.vals }
+      { env with
+        vals = T.Env.add name
+          (typ, Source.no_region, Scope.Declaration, Available) env.vals;
+        modules = add_module name typ env.modules;
+      }
     ) env bindings in
     List.iter (fun (_, typ, func_exp) -> check_exp env_rec typ func_exp) bindings;
     check_exp env_rec hole_typ path;
@@ -3968,6 +4014,7 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
   *)
     ts, T.open_ ts t_arg, T.open_ ts t_ret
   with Bi_match.Bimatch { message; hint; reason } ->
+    let message = Lazy.force message in
     reason |> Option.iter (fun Bi_match.{ actual; expected; at } ->
       error env at "M0096"
         "expression of type%a\ncannot produce expected type%a"
@@ -4624,11 +4671,11 @@ and object_of_scope env sort dec_fields scope at =
   end;
 
   Lib.List.iter_pairs
-    (fun x y ->
-      if Hash.hash x.T.lab = Hash.hash y.T.lab
+    (fun (x, hx) (y, hy) ->
+      if hx = hy
       then error env at "M0122" "field names %s and %s in %sobject type have colliding hashes"
         x.T.lab y.T.lab (T.string_of_obj_sort sort);
-    ) fs;
+    ) (List.map (fun f -> f, Hash.hash f.T.lab) fs);
 
   T.Obj (sort, List.sort T.compare_field fs, List.sort T.compare_field tfs)
 
@@ -4736,6 +4783,7 @@ and check_parenthetical env typ_opt = function
      if unrecognised <> [] then warn env par.at "M0212" "unrecognised attribute %s in parenthetical" (List.hd unrecognised);
 
 and check_system_fields env sort scope tfs dec_fields =
+  let system_funcs = lazy (system_funcs tfs) in
   List.iter (fun df ->
     match sort, df.it.vis.it, df.it.dec.it with
     | T.Actor, vis,
@@ -4743,7 +4791,7 @@ and check_system_fields env sort scope tfs dec_fields =
            { it = FuncE _; _ },
            _) ->
       begin
-        match List.assoc_opt id.it (system_funcs tfs) with
+        match List.assoc_opt id.it (Lazy.force system_funcs) with
         | Some t ->
           (* TBR why does Stable.md require this to be a manifest function, not just any expression of appropriate type?  *)
           if vis = System then
@@ -4762,7 +4810,8 @@ and check_system_fields env sort scope tfs dec_fields =
         | None ->
           if vis = System then
             local_error env id.at "M0129" "unexpected system method named %s, expected %s"
-              id.it (String.concat " or " (List.map fst (system_funcs tfs)))
+              id.it
+              (String.concat " or " (List.map fst (Lazy.force system_funcs)))
           else ()
       end
     | _, System, _ ->
@@ -5207,10 +5256,10 @@ and infer_block env decs at check_unused : T.typ * Scope.scope =
 and infer_block_decs env decs at : Scope.t =
   let scope = gather_block_decs env decs in
   let env' = adjoin {env with pre = true} scope in
-  let scope_ce = infer_block_typdecs env' decs in
+  let scope_ce = infer_block_typdecs env' (Some at) decs in
   check_con_env env' at scope_ce.Scope.con_env;
   let env'' = adjoin {env' with pre = env.pre} scope_ce in
-  let _scope_ce = infer_block_typdecs env'' decs in
+  let _scope_ce = infer_block_typdecs env'' None decs in
   (* TBR: assertion does not work for types with binders, due to stamping *)
   (* assert (scope_ce = _scope_ce); *)
   infer_block_valdecs (adjoin env'' scope_ce) decs scope_ce
@@ -5460,7 +5509,7 @@ and gather_dec env scope dec : Scope.t =
       fld_src_env = scope.fld_src_env;
     }
   | LetD (pat, exp, _) -> gather_pat env scope pat
-  | VarD (id, _) -> Scope.adjoin_val_env scope (gather_id env scope.Scope.val_env id Scope.Declaration)
+  | VarD (id, _) -> gather_id env scope id Scope.Declaration
   | TypD (id, binds, _) | ClassD (_, _, _, id, binds, _, _, _, _) ->
     let open Scope in
     if T.Env.mem id.it scope.typ_env then
@@ -5520,7 +5569,7 @@ and gather_pat env (scope : Scope.t) pat : Scope.t =
 and gather_pat_aux env val_kind scope pat : Scope.t =
   match pat.it with
   | WildP | LitP _ | SignP _ -> scope
-  | VarP id -> Scope.adjoin_val_env scope (gather_id env scope.Scope.val_env id val_kind)
+  | VarP id -> gather_id env scope id val_kind
   | TupP pats -> List.fold_left (gather_pat env) scope pats
   | ObjP pfs -> List.fold_left (gather_pat_field env) scope pfs
   | TagP (_, pat1) | AltP (pat1, _) | OptP pat1
@@ -5568,10 +5617,12 @@ and gather_pat_field env scope pf : Scope.t =
   | ValPF (id, pat) -> gather_pat_aux env val_kind scope pat
   | TypPF id -> gather_typ_id env scope id
 
-and gather_id env ve id val_kind : Scope.val_env =
-  if T.Env.mem id.it ve then
+and gather_id env scope id val_kind : Scope.t =
+  let open Scope in
+  if T.Env.mem id.it scope.val_env then
     error_duplicate env "" id;
-  T.Env.add id.it (T.Pre, id.at, val_kind) ve
+  { scope with
+    val_env = T.Env.add id.it (T.Pre, id.at, val_kind) scope.val_env }
 
 and gather_typ_id env scope id : Scope.t =
   let open Scope in
@@ -5586,15 +5637,29 @@ and gather_typ_id env scope id : Scope.t =
   { scope with typ_env = T.Env.add id.it c scope.typ_env }
 
 (* Pass 2 and 3: infer type definitions *)
-and infer_block_typdecs env decs : Scope.t =
-  let _env', scope =
-    List.fold_left (fun (env, scope) dec ->
-      let scope' = infer_dec_typdecs env dec in
-      adjoin env scope', Scope.adjoin scope scope'
-    ) (env, Scope.empty) decs
+(* With [check_at], the type definitions made so far are checked for
+   productivity before each declaration that may unfold types: unfolding a
+   non-productive definition does not terminate, so it is reported (at
+   [check_at], like the check after this pass) before that can happen *)
+and infer_block_typdecs env check_at decs : Scope.t =
+  let _env', scope, _checked =
+    List.fold_left (fun (env, scope, checked) dec ->
+      let checked = match dec.it, check_at with
+        | (LetD _ | ClassD _ | IncludeD _), Some at when not checked ->
+          check_productive env at
+            (Productive.non_productive ~partial:true scope.Scope.con_env);
+          true
+        | _ -> checked
+      in
+      let scope' = infer_dec_typdecs env check_at dec in
+      (* Most declarations define no types: nothing to add *)
+      if scope' == Scope.empty then (env, scope, checked) else
+      adjoin env scope', Scope.adjoin scope scope',
+      checked && T.ConSet.is_empty scope'.Scope.con_env
+    ) (env, Scope.empty, true) decs
   in scope
 
-and infer_dec_typdecs env dec : Scope.t =
+and infer_dec_typdecs env check_at dec : Scope.t =
   match dec.it with
   | MixinD _ -> Scope.empty
   | IncludeD (i, _, _, n) -> begin
@@ -5617,7 +5682,7 @@ and infer_dec_typdecs env dec : Scope.t =
     let decs = List.map (fun {it = {vis; dec; _}; _} -> dec) dec_fields in
     let scope = T.Env.find id.it env.objs in
     let env' = adjoin env scope in
-    let obj_scope_typs = infer_block_typdecs env' decs in
+    let obj_scope_typs = infer_block_typdecs env' check_at decs in
     let obj_scope = Scope.adjoin scope obj_scope_typs in
     Scope.{ empty with
       con_env = obj_scope.con_env;
@@ -5686,8 +5751,9 @@ and infer_id_typdecs env at id c k : Scope.con_env =
 (* Pass 4: infer value types *)
 and infer_block_valdecs env decs scope : Scope.t =
   let _, scope' =
-    List.fold_left (fun (env, scope) dec ->
+    List.fold_left (fun ((env, scope) as acc) dec ->
       let scope' = infer_dec_valdecs env dec in
+      if scope' == Scope.empty then acc else
       adjoin env scope', Scope.adjoin scope scope'
     ) (env, scope) decs
   in scope'

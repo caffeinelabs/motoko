@@ -110,7 +110,7 @@ let rec t_async context exp =
 (* Trivial translation of pure terms (eff = T.Triv) *)
 and t_exp context exp =
   assert (eff exp = T.Triv);
-  { exp with it = t_exp' context exp }
+  keep same_exp' exp (t_exp' context exp)
 and t_exp' context exp =
   match exp.it with
   | VarE _
@@ -123,8 +123,7 @@ and t_exp' context exp =
     IfE (t_exp context exp1, t_exp context exp2, t_exp context exp3)
   | SwitchE (exp1, cases) ->
     let cases' = List.map
-      (fun {it = {pat;exp}; at; note} ->
-        {it = {pat;exp = t_exp context exp}; at; note})
+      (fun c -> keep same_case' c {c.it with exp = t_exp context c.it.exp})
       cases
     in
     SwitchE (t_exp context exp1, cases')
@@ -133,18 +132,18 @@ and t_exp' context exp =
   | LabelE (id, typ, exp1) ->
     let context' = LabelEnv.add (Named id) Label context in
     LabelE (id, typ, t_exp context' exp1)
-  | PrimE (BreakPrim id, [exp1]) ->
+  | PrimE (BreakPrim id as p, [exp1]) ->
     begin
       match LabelEnv.find_opt (Named id) context with
       | Some (Cont k) -> (retE (varE k -*- t_exp context exp1)).it
-      | Some Label -> (breakE id (t_exp context exp1)).it
+      | Some Label -> PrimE (p, [t_exp context exp1])
       | None -> assert false
     end
   | PrimE (RetPrim, [exp1]) ->
     begin
       match LabelEnv.find_opt Return context with
       | Some (Cont k) -> (retE (varE k -*- t_exp context exp1)).it
-      | Some Label -> (retE (t_exp context exp1)).it
+      | Some Label -> PrimE (RetPrim, [t_exp context exp1])
       | None -> assert false
     end
   | AsyncE (T.Cmp, _, _, _) ->
@@ -205,7 +204,7 @@ and t_exp' context exp =
     PrimE (p, List.map (t_exp context) exps)
 
 and t_lexp context lexp =
-  { lexp with it = t_lexp' context lexp.it }
+  keep same_lexp' lexp (t_lexp' context lexp.it)
 and t_lexp' context lexp' =
   match lexp' with
   | VarLE i -> VarLE i
@@ -213,7 +212,7 @@ and t_lexp' context lexp' =
   | IdxLE (exp1, exp2) -> IdxLE (t_exp context exp1, t_exp context exp2)
 
 and t_dec context dec =
-  {dec with it = t_dec' context dec.it}
+  keep same_dec' dec (t_dec' context dec.it)
 and t_dec' context dec' =
   match dec' with
   | LetD (pat, exp) -> LetD (pat, t_exp context exp)

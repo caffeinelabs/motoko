@@ -22,7 +22,7 @@ type info =
   | Productive
   | Param of int
 
-let non_productive cs =
+let non_productive ?(partial = false) cs =
   let map = ref ConEnv.empty in
   let rec rhs cs = function
     | Pre
@@ -59,11 +59,10 @@ let non_productive cs =
         if ConSet.mem c cs then
           Nonproductive
         else
-          let t = match Cons.kind c with
-            | Def (_, t) -> t
-            | _ -> assert false
-          in
-          rhs (ConSet.add c cs) t
+          match Cons.kind c with
+          | Def (_, t) -> rhs (ConSet.add c cs) t
+          | _ when partial -> Productive (* not defined yet *)
+          | _ -> assert false
       in
       map := ConEnv.add c info !map
   in

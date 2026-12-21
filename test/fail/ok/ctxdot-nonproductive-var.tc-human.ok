@@ -1,0 +1,10 @@
+error[M0157]: block contains non-productive definition T
+    ┌─ ctxdot-nonproductive-var.mo:3:1
+  2 │    // defined only as itself; it reports an error instead
+  3 │ ╭  type T = T;
+  4 │ │  
+    · │  
+  7 │ │    let n = (5).foo()
+  8 │ │  }
+    │ ╰───^ 
+  9 │    
