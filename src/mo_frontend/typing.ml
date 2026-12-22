@@ -3568,9 +3568,8 @@ and infer_callee env exp =
     | DotCtxDot (Ok { path; func_ty; inst; _ }, _) ->
       note := Some path;
       if not env.pre then begin
-        check_exp env func_ty path;
-        (* Lowering expects a manifest function type, but the note can name an alias *)
-        path.note <- {path.note with note_typ = func_ty};
+        (* Infer, since checking keeps an alias in the note, but lowering needs a manifest function type *)
+        ignore (infer_exp env path);
         let note_eff = A.infer_effect_exp exp in
         exp.note <- {note_typ = func_ty; note_eff}
       end;

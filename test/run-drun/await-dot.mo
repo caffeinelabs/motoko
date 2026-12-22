@@ -21,13 +21,13 @@ actor {
      assert (await (with cycles = 7) (3).sendAlias(())) == (3, 7)
   };
 
-  type Direct = shared (self : Nat, x : ()) -> async Nat;
-  public func direct(self : Nat, _x : ()) : async Nat { self };
+  type Direct = shared (self : Nat, x : ()) -> async (Nat, Nat);
+  public func direct(self : Nat, _x : ()) : async (Nat, Nat) { (self, cyclesAvailable()) };
 
   public func sharedAlias() : async () {
      let alias : Direct = direct;
-     assert (await (3).alias(())) == 3;
-     assert (await (with cycles = 7) (3).alias(())) == 3
+     assert (await (3).alias(())) == (3, 0);
+     assert (await (with cycles = 7) (3).alias(())) == (3, 7)
   }
 
 }
