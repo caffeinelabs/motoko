@@ -103,6 +103,31 @@ Motoko.saveFile(
 }
 Motoko.removeFile("await.mo");
 
+// moc.js runs no IR checks, so check a contextual-dot call against the module of the plain call
+for (const [dotCall, plainCall] of [
+  ["cell.set(())", "Cell.set(cell, ())"],
+  ["ignore (with timeout = 5) cell.send(())", "ignore (with timeout = 5) Cell.send(cell, ())"],
+]) {
+  const compile = (call) => {
+    Motoko.saveFile(
+      "dot-unit.mo",
+      `actor {
+        type Cell = { var value : ?() };
+        module Cell {
+          public func set<T>(self : { var value : ?T }, x : T) { self.value := ?x };
+          public func send(self : Cell, x : ()) : async () { self.value := ?x }
+        };
+        public func go() : async () { let cell : Cell = { var value = null }; ${call} }
+      }`
+    );
+    const result = Motoko.compileWasm("ic", "dot-unit.mo");
+    assert(result.code != null, JSON.stringify(result.diagnostics));
+    return result.code.wasm;
+  };
+  assert.deepEqual(compile(dotCall), compile(plainCall));
+}
+Motoko.removeFile("dot-unit.mo");
+
 // Check if error messages are correctly returned
 const bad_result = Motoko.compileWasm("ic", "bad.mo");
 // Uncomment to see what to paste below

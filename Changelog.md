@@ -4,6 +4,19 @@
 
 * motoko (`moc`)
 
+  * bugfix: A contextual-dot call with an explicit `()`, such as `list.add(())`
+    on a `List<()>`, passes the `()` on instead of dropping it. `moc` rejected
+    the call with an internal error, but `moc.js` and `moc -no-check-ir`
+    miscompiled it (#6614).
+
+  * bugfix: `moc` no longer crashes on a contextual-dot call with a
+    parenthetical, such as `(with cycles = 1_000) x.f()`, or to a function whose
+    type is an alias (#6614).
+
+  * bugfix: `ignore` on an `async*` value now reports that it has no effect
+    (M0222, an error by default) also when an alias hides the type, as in
+    `type Id<T> = T; let a : Id<async* ()> = g(); ignore a` (#6614).
+
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires
     `(system C)(#upgrade_with_persistence { wasm_memory_persistence = #replace; canister = a })`:

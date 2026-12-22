@@ -265,25 +265,22 @@ and exp' at note = function
       when is_empty_tup !e &&
            T.(is_prim Blob) e1.note.S.note_typ && proj.it = "size" ->
     I.PrimE (I.OtherPrim "blob_size", [exp e1])
-  (* Contextual dot call *)
-  | S.CallE (None, {it=S.DotE(e1, id, n);_}, inst, (_, e2)) when Option.is_some !n ->
-     let func_exp = Option.get !n in
-     let args = S.contextual_dot_args e1 !e2 func_exp in
-     I.(PrimE (CallPrim inst.note, [exp func_exp; exp args]))
   (* Normal call *)
   | S.CallE (None, e1, inst, (_, e2)) ->
-    I.(PrimE (CallPrim inst.note, [exp e1; exp !e2]))
+    let e1, e2 = S.call_elab e1 !e2 in
+    I.(PrimE (CallPrim inst.note, [exp e1; exp e2]))
   (* Call with parenthetical *)
   | S.CallE (Some _ as par_opt, e1, inst, (_, e2)) ->
+    let e1, e2 = S.call_elab e1 !e2 in
     (* must agree with `check_parenthetical` in `typing.ml`: a call whose
        result is a future need not send (plain or generic functions) *)
     let send e1_typ = T.(is_func e1_typ &&
                            (let s, _, _, _, _ = as_func e1_typ in
                             is_shared_sort s || is_local_async_func e1_typ)) in
     let ds, rs = parenthetical (send e1.note.S.note_typ) par_opt in
-    let v1, v2 = fresh_var "e1" e1.note.S.note_typ, fresh_var "e2" (!e2).note.S.note_typ in
+    let v1, v2 = fresh_var "e1" e1.note.S.note_typ, fresh_var "e2" e2.note.S.note_typ in
     (blockE
-       (ds @ letD v1 (exp e1) :: letD v2 (exp !e2) :: rs)
+       (ds @ letD v1 (exp e1) :: letD v2 (exp e2) :: rs)
        I.{ at; note; it = PrimE (CallPrim inst.note, [varE v1; varE v2]) }).it
   | S.BlockE [] -> (unitE ()).it
   | S.BlockE [{it = S.ExpD e; _}] -> (exp e).it

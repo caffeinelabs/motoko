@@ -2293,6 +2293,7 @@ let mk_recursive_block at bindings outermost_path hole_typ =
   let mk_dec typ d = { Source.it = d; at; note = {empty_typ_note with note_typ = typ} } in
   let mk_pat name typ = Source.annotate typ (VarP (name @@ no_region)) no_region in
   let let_decs = bindings |> List.map (fun (name, typ, func_exp) ->
+    let typ = T.normalize typ in
     mk_dec typ (LetD (mk_pat name typ, func_exp, None))) in
   let exp_dec = mk_dec hole_typ (ExpD outermost_path) in
   { Source.it = BlockE (let_decs @ [exp_dec]);
@@ -3171,7 +3172,7 @@ and check_exp env t exp =
   assert (t <> T.Pre);
   let t' = check_exp' env (T.normalize t) exp in
   let e = A.infer_effect_exp exp in
-  exp.note <- {exp.note with note_typ = t'; note_eff = e}
+  exp.note <- {exp.note with note_typ = T.normalize t'; note_eff = e}
 
 and check_exp' env0 t exp : T.typ =
   let env = {env0 with in_prog = false; in_actor = false; context = exp.it :: env0.context } in
@@ -5416,7 +5417,7 @@ and infer_dec env dec : T.typ =
     T.unit
   in
   let eff = A.infer_effect_dec dec in
-  dec.note <- {empty_typ_note with note_typ = t; note_eff = eff};
+  dec.note <- {empty_typ_note with note_typ = T.normalize t; note_eff = eff};
   t
 
 
@@ -5853,7 +5854,7 @@ let infer_import env dec = match dec.it with
     let t' = T.normalize t in
     assert (t' <> T.Pre);
     exp.note <- {note_typ = t'; note_eff = T.Triv};
-    dec.note <- {empty_typ_note with note_typ = t; note_eff = T.Triv};
+    dec.note <- {empty_typ_note with note_typ = t'; note_eff = T.Triv};
     scope
   | _ -> assert false
 
