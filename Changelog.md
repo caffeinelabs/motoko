@@ -15,7 +15,8 @@
     mention a type parameter, as in `L1<T> or L2<T>` or in an `if` that picks one
     of two generic functions, now follows the type arguments. Before, native
     `moc` stopped with an internal error, and `moc.js` could compile an ill-typed
-    program (#6616).
+    program. Written directly in the bound of a type parameter, such a type can
+    still stop native `moc`: name it with `type` instead (#6616).
 
   * bugfix: Positions after a text or character literal that spans lines are
     no longer too far left on the literal's last line (#6608).
