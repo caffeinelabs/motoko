@@ -10,19 +10,11 @@ use motoko_rts_macros::ic_mem_fn;
 
 use crate::barriers::init_with_barrier;
 
-#[cfg(feature = "ic")]
-use crate::constants::MB;
-
 use crate::constants::GB;
 
 // TODO: Redesign for 64-bit support by using a dynamic partition list.
 /// Currently limited to 64 GB.
 pub const MAXIMUM_MEMORY_SIZE: Bytes<u64> = Bytes(64u64 * GB as u64);
-
-// Memory reserve in bytes ensured during update and initialization calls.
-// For use by queries and upgrade calls.
-#[cfg(feature = "ic")]
-pub(crate) const GENERAL_MEMORY_RESERVE: usize = 256 * MB;
 
 /// A trait for heap allocation. RTS functions allocate in heap via this trait.
 ///

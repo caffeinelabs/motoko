@@ -514,21 +514,32 @@ pub unsafe fn set_incremental_gc_state(state: Option<State>) {
     TEST_GC_STATE = state;
 }
 
-#[cfg(feature = "ic")]
-pub unsafe fn memory_reserve() -> usize {
-    use crate::constants::MB;
-    use crate::memory::GENERAL_MEMORY_RESERVE;
+/// Free memory that an allocation has to leave to the GC.
+pub enum GcReserve {
+    /// GC increments and queries can use the entire reserve.
+    None,
+    /// Callbacks and upgrades only leave what the GC needs to make progress. The IC does not
+    /// enforce `wasm_memory_limit` in callbacks, but rejects all later updates if a callback
+    /// exceeds it. Callbacks should thus use the reserve instead of growing the memory.
+    Minimum,
+    /// Updates and initialization keep the full reserve.
+    Full,
+}
 
+#[cfg(feature = "ic")]
+unsafe fn required_gc_reserve() -> GcReserve {
     if RUNNING_GC_INCREMENT {
-        0
-    } else {
-        // Ensure there are free partitions for evacuation.
-        // 16 free partitions in 32-bit. 8 free partitions in 64-bit.
-        const EVACUATION_RESERVE: usize = 512 * MB;
-        // Reserve space for the mark bitmap, the evacuation space, and
-        // extra space for query and (stabilization) upgrade calls.
-        get_partitioned_heap().maximum_mark_bitmap_size()
-            + EVACUATION_RESERVE
-            + GENERAL_MEMORY_RESERVE
+        return GcReserve::None;
     }
+    match crate::memory::ic::gc_reserve_level() {
+        0 => GcReserve::None,
+        1 => GcReserve::Minimum,
+        _ => GcReserve::Full,
+    }
+}
+
+/// For RTS unit testing only.
+#[cfg(not(feature = "ic"))]
+unsafe fn required_gc_reserve() -> GcReserve {
+    GcReserve::None
 }

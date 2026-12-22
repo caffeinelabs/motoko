@@ -4885,7 +4885,8 @@ module IC = struct
     (* result of last ic0.call_perform  *)
     E.add_global64 env "__call_perform_status" Mutable 0L;
     E.add_global64 env "__call_perform_message" Mutable 0L;
-    E.add_global64 env "__run_post_upgrade" Mutable 0L
+    E.add_global64 env "__run_post_upgrade" Mutable 0L;
+    E.add_global64 env "__in_callback" Mutable 0L
     (* NB: __call_perform_message is not a root so text contents *must* be static *)
 
   let get_call_perform_status env =
@@ -4900,6 +4901,10 @@ module IC = struct
     G.i (GlobalGet (nr (E.get_global env "__run_post_upgrade")))
   let set_run_post_upgrade env =
     G.i (GlobalSet (nr (E.get_global env "__run_post_upgrade")))
+  let get_in_callback env =
+    G.i (GlobalGet (nr (E.get_global env "__in_callback")))
+  let set_in_callback env =
+    G.i (GlobalSet (nr (E.get_global env "__in_callback")))
 
   let init_globals env =
     Blob.lit env Tagged.T "" ^^
@@ -6215,23 +6220,6 @@ module RTS_Exports = struct
       })
     end;
 
-    (* Keep a memory reserve when in update or init state.
-       This reserve can be used by queries, composite queries, and upgrades. *)
-    let keep_memory_reserve_fi = E.add_fun env "keep_memory_reserve" (
-      Func.of_body env [] [I32Type] (fun env ->
-        Lifecycle.get env ^^
-        compile_eq_const Lifecycle.(int_of_state InUpdate) ^^
-        Lifecycle.get env ^^
-        compile_eq_const Lifecycle.(int_of_state InInit) ^^
-        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
-        Bool.to_rts_int32
-      )
-    ) in
-    E.add_export env (nr {
-      name = Lib.Utf8.decode "keep_memory_reserve";
-      edesc = nr (FuncExport (nr keep_memory_reserve_fi))
-    });
-
     let rts_trap_fi = E.add_fun env "rts_trap" (
       (* `libc` still uses 32-bit length parameter for `rts_trap` *)
       Func.of_body env ["str", I64Type; "len", I32Type] [] (fun env ->
@@ -6262,19 +6250,30 @@ module RTS_Exports = struct
       edesc = nr (FuncExport (nr ic0_performance_counter_fi))
     });
 
-    (* Keep a memory reserve when in update or init state.
-    This reserve can be used by queries, composite queries, and (graph-copy) upgrades. *)
-    let keep_memory_reserve_fi = E.add_fun env "keep_memory_reserve" (
+    (* The free memory that allocations have to leave to the GC, see `GcReserve` in the RTS:
+       * Full (2): In update and init state.
+       * Minimum (1): In callbacks and upgrades, which can use the rest of the full reserve.
+       * None (0): Otherwise, such as in queries and explicit (de)stabilization. *)
+    let gc_reserve_level_fi = E.add_fun env "gc_reserve_level" (
       Func.of_body env [] [I32Type] (fun env ->
-        Lifecycle.(is_in int_of_state InUpdate) ^^
-        Lifecycle.(is_in int_of_state InInit) ^^
-        G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
-        Bool.to_rts_int32
+        let full_unless get_exception =
+          get_exception env ^^
+          E.if1 I32Type (compile_const_32 1l) (compile_const_32 2l) in
+        Lifecycle.(is_in env InUpdate) ^^
+        E.if1 I32Type
+          (full_unless IC.get_in_callback)
+          (Lifecycle.(is_in env InInit) ^^
+           E.if1 I32Type
+             (full_unless IC.get_run_post_upgrade)
+             (Lifecycle.(is_in env InPreUpgrade) ^^
+              Lifecycle.(is_in env InPostUpgrade) ^^
+              G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
+              Bool.to_rts_int32))
       )
     ) in
     E.add_export env (nr {
-      name = Lib.Utf8.decode "keep_memory_reserve";
-      edesc = nr (FuncExport (nr keep_memory_reserve_fi))
+      name = Lib.Utf8.decode "gc_reserve_level";
+      edesc = nr (FuncExport (nr gc_reserve_level_fi))
     });
 
     let when_stable_memory_required_else_trap env code =
@@ -9742,13 +9741,15 @@ module FuncDec = struct
     Lifecycle.(is_in env InComposite) ^^
     E.if0
       (G.nop)
-      (message_start env Type.(Shared Write))
+      (message_start env Type.(Shared Write) ^^
+       compile_unboxed_one ^^ IC.set_in_callback env)
 
   let callback_cleanup env =
     Lifecycle.(is_in env InComposite) ^^
     E.if0
       (G.nop)
-      (message_cleanup env (Type.Shared Type.Write))
+      (message_cleanup env (Type.Shared Type.Write) ^^
+       compile_unboxed_zero ^^ IC.set_in_callback env)
 
   let compile_const_message outer_env outer_ae sort control args mk_body ret_tys at : E.func_with_names =
     let ae0 = VarEnv.mk_fun_ae outer_ae in

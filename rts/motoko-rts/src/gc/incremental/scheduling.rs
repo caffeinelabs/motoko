@@ -1,66 +1,39 @@
 //! Heuristics for GC scheduling.
 //! Tuned for 64-bit main memory with unknown IC memory capacity.
 //!
-//! Distinction of three scheduling modes:
-//! * Critical: The heap exceeds 80% of the memory capacity (using capacity probing):
+//! The memory demand is the heap size plus the GC reserve. It decides on the scheduling mode:
+//! * Critical: The heap size exceeds 80% of the maximum memory that the IC offers:
 //!   - Schedule a GC start with a frequency of 1% of the heap growth.
-//! * Medium: The heap exceeds 50% of the memory capacity:
+//! * High: The demand exceeds 80% of the known memory capacity:
+//!   - Schedule a GC start with a frequency of 20% of the heap growth.
+//! * Medium: The demand exceeds 50% of the known memory capacity:
 //!   - Schedule a GC start with a frequency of 35% of the heap growth.
-//! * Low: The heap is below 50% of the memory capacity.
+//! * Low: The demand is below 50% of the known memory capacity.
 //!   - Schedule a GC start with a frequency of 65% of the heap growth.
 //!
-//! A heuristics for capacity probing is used to determine the minimum amount of memory capacity.
-//! This is necessary because the IC does not provide runtime information about the implemented
-//! Wasm memory capacity in 64-bit. This capacity may also increase over time with newer IC versions.
+//! The IC does not provide runtime information about the memory limit of a canister. Probing
+//! the limit is not possible either, because growing beyond `wasm_memory_limit` traps. Therefore,
+//! the known capacity is the memory that the canister has already allocated, with a minimum to
+//! avoid frequent GC runs on small heaps. A canister with a low limit can thus reclaim its garbage
+//! before it reaches the limit.
 
-use crate::gc::incremental::{get_incremental_gc_state, partitioned_heap::PARTITION_SIZE};
+use core::cmp::max;
+
+use crate::constants::GB;
+use crate::gc::incremental::{
+    GcReserve, get_incremental_gc_state, get_partitioned_heap, partitioned_heap::PARTITION_SIZE,
+};
+use crate::memory::ic::enhanced_memory::allocated_wasm_memory;
 use crate::memory::ic::partitioned_memory::{get_heap_size, get_total_allocations};
 use crate::types::Bytes;
 
-struct HeapThresholds {
-    critical_heap_limit: Bytes<usize>,
-    medium_heap_limit: Bytes<usize>,
-}
+/// Memory capacity assumed while the canister has allocated less memory.
+const MINIMUM_KNOWN_CAPACITY: Bytes<usize> = Bytes(GB);
 
-impl HeapThresholds {
-    /// Heuristics: Determine the threshold values of the heap size to schedule a new GC start.
-    /// Note:
-    /// As the maximum Wasm memory capacity supported by the IC is not known and can be increased
-    /// over time, we probe the memory extension when the free space seems to be critically low.
-    /// This is to avoid unnecessary heavy GC scheduling when approaching a supposed memory limit
-    /// that can actually be extended.
-    unsafe fn get() -> HeapThresholds {
-        use crate::memory::ic::enhanced_memory::{minimum_memory_capacity, probe_wasm_memory};
-
-        let thresholds = HeapThresholds::get_without_probing();
-        let heap_size = get_heap_size();
-        // Only if the heap size seems to be critically low, try to expand the Wasm memory beyond the
-        // assumed current available memory.
-        if heap_size > thresholds.critical_heap_limit
-            && probe_wasm_memory(minimum_memory_capacity() + Bytes(1))
-        {
-            // Obtain the extended heap thresholds.
-            HeapThresholds::get_without_probing()
-        } else {
-            thresholds
-        }
-    }
-
-    /// Obtain the heap thresholds without memory probing:
-    /// The critical limit is 80% of the currently known memory size.
-    /// The medium limit is 50% of the currently known memory size.
-    unsafe fn get_without_probing() -> HeapThresholds {
-        use crate::memory::ic::enhanced_memory::minimum_memory_capacity;
-
-        let available_memory = minimum_memory_capacity().as_usize();
-        let critical_heap_limit = Bytes(available_memory / 10 * 8); // 80%
-        let medium_heap_limit: Bytes<usize> = Bytes(available_memory / 2); // 50%
-        HeapThresholds {
-            critical_heap_limit,
-            medium_heap_limit,
-        }
-    }
-}
+/// Maximum Wasm memory of a 64-bit canister, regardless of its settings.
+/// If a newer IC version offers more, the maximum is assumed to increase in steps of 2 GB.
+const IC_MEMORY_CAPACITY: Bytes<usize> = Bytes(6 * GB);
+const IC_MEMORY_CAPACITY_GRANULARITY: usize = 2 * GB;
 
 /// Determine whether a new GC run should be started based on the heap growth since
 /// the last GC completion.
@@ -68,13 +41,22 @@ pub unsafe fn should_start_gc() -> bool {
     let heap_size = get_heap_size();
 
     const CRITICAL_GROWTH_THRESHOLD: f64 = 0.01;
+    const HIGH_GROWTH_THRESHOLD: f64 = 0.20;
     const MEDIUM_GROWTH_THRESHOLD: f64 = 0.35;
     const LOW_GROWTH_THRESHOLD: f64 = 0.65;
 
-    let heap_thresholds = HeapThresholds::get();
-    let growth_threshold = if heap_size > heap_thresholds.critical_heap_limit {
+    let gc_reserve = Bytes(get_partitioned_heap().gc_reserve(GcReserve::Full) * PARTITION_SIZE);
+    let memory_demand = (heap_size + gc_reserve).as_usize();
+    let allocated_memory = allocated_wasm_memory();
+    let known_capacity = max(allocated_memory, MINIMUM_KNOWN_CAPACITY).as_usize();
+    let maximum_capacity = max(allocated_memory, IC_MEMORY_CAPACITY)
+        .next_multiple_of(IC_MEMORY_CAPACITY_GRANULARITY)
+        .as_usize();
+    let growth_threshold = if heap_size.as_usize() > maximum_capacity / 10 * 8 {
         CRITICAL_GROWTH_THRESHOLD
-    } else if heap_size > heap_thresholds.medium_heap_limit {
+    } else if memory_demand > known_capacity / 10 * 8 {
+        HIGH_GROWTH_THRESHOLD
+    } else if memory_demand > known_capacity / 2 {
         MEDIUM_GROWTH_THRESHOLD
     } else {
         LOW_GROWTH_THRESHOLD
