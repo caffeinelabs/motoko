@@ -440,7 +440,7 @@ let is_asyncE e =
 
 let contextual_dot_args e1 e2 dot_note =
   let module T = Mo_types.Type in
-  let _, _, _, params, _ = T.(as_func (normalize dot_note.note.note_typ)) in
+  let _, _, _, params, _ = T.as_func dot_note.note.note_typ in
   let arity = List.length params in
   let effec eff =
     match (e1.note.note_eff, eff) with
