@@ -6,7 +6,7 @@ actor class Holder(slots : Nat) {
 
   func allocateBlock() {
     blocks[next] := ?Prim.Array_init<Nat>(1024 * 1024, next); // 8 MB
-    next := (next + 1) % slots;
+    next := (next + 1) % slots
   };
 
   public func allocate(count : Nat) : async () {
