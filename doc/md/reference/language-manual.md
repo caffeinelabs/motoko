@@ -1286,7 +1286,10 @@ Its secondary constructor is accessed as `(system Lib.<id>)` with typing:
   { #new : CanisterSettings;
     #install : Principal;
     #reinstall : actor {} ;
-    #upgrade : actor {} }  ->
+    #upgrade : actor {};
+    #upgrade_with_persistence : {
+      wasm_memory_persistence : { #keep; #replace };
+      canister : actor {} } }  ->
     (U1, ...​, Un) -> async T
 ```
 
@@ -1319,6 +1322,12 @@ If `<exp>` is:
 -  `#upgrade a`, where `a` has type (or supertype) `actor {}`:
 
     - The call installs the instance as an upgrade of actor `a`, using its current stable storage to initialize stable variables and stable memory of the new instance.
+
+    - The upgrade keeps the canister's Wasm main memory (`wasm_memory_persistence = ?#keep`), as enhanced orthogonal persistence requires.
+
+- `#upgrade_with_persistence { wasm_memory_persistence = m; canister = a }`:
+
+    - Like `#upgrade a`, but passes `m` as the IC's `wasm_memory_persistence` upgrade option. Use `#replace` for the first upgrade of a canister that still runs classical persistence to enhanced orthogonal persistence: the IC refuses to keep classical main memory for an enhanced module, while stable variables still migrate through stable memory. `dfx` and `icp-cli` make this choice automatically by inspecting the installed module; `#upgrade a` cannot, so the migration has to be requested explicitly.
 
 - `#reinstall a`, where `a` has type (or supertype) `actor {}`:
 

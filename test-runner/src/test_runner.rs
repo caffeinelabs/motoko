@@ -1,12 +1,13 @@
 use candid::{CandidType, Principal};
 use hex::decode;
-use ic_management_canister_types::CanisterSettings;
+use pocket_ic::CanisterSettings;
 use pocket_ic::common::rest::IcpConfig;
 use pocket_ic::common::rest::IcpConfigFlag;
 use pocket_ic::common::rest::RawEffectivePrincipal;
 use pocket_ic::common::rest::RawSenderInfo;
 use pocket_ic::{PocketIc, PocketIcBuilder, RejectResponse, call_candid_as};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::str::Chars;
 use std::time::Duration;
@@ -214,6 +215,25 @@ fn parse_str_args(input_str: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// The canisters (by id) whose installed module uses enhanced orthogonal
+/// persistence. Like the IC's own check, the choice of the
+/// `wasm_memory_persistence` upgrade option depends on the installed module.
+pub type EopCanisters = HashSet<String>;
+
+fn uses_eop(wasm_bytes: &[u8]) -> bool {
+    contains_icp_private_custom_section(wasm_bytes, "enhanced-orthogonal-persistence")
+        .unwrap_or(false)
+}
+
+/// Records the persistence of a module after its successful installation.
+fn record_installed(eop_canisters: &mut EopCanisters, canister_id: &str, eop: bool) {
+    if eop {
+        eop_canisters.insert(canister_id.to_string());
+    } else {
+        eop_canisters.remove(canister_id);
+    }
+}
+
 fn contains_icp_private_custom_section(wasm_binary: &[u8], name: &str) -> Result<bool, String> {
     use wasmparser::{Parser, Payload::CustomSection};
 
@@ -326,11 +346,13 @@ impl TestCommand {
     fn install_command(
         &self,
         server: &mut PocketIc,
+        eop_canisters: &mut EopCanisters,
         canister_id: &str,
         wasm_path: &PathBuf,
         init_args: &str,
     ) -> std::io::Result<()> {
         let wasm_bytes = Self::read_wasm_file(wasm_path)?;
+        let eop = uses_eop(&wasm_bytes);
         let args = Self::parse_args(init_args)?;
         let canister_principal = Self::principal_from_text(canister_id)?;
         // server.install_canister(canister_principal, wasm_bytes, args, None);
@@ -350,6 +372,9 @@ impl TestCommand {
                 arg: args,
             },),
         );
+        if res.is_ok() {
+            record_installed(eop_canisters, canister_id, eop);
+        }
         println!("{}", self.handle_result_and_get_response(res));
         Ok(())
     }
@@ -387,14 +412,19 @@ impl TestCommand {
     fn reinstall_command(
         &self,
         server: &mut PocketIc,
+        eop_canisters: &mut EopCanisters,
         canister_id: &str,
         wasm_path: &PathBuf,
         init_args: &str,
     ) -> std::io::Result<()> {
         let canister_principal = Self::principal_from_text(canister_id)?;
         let wasm_bytes = Self::read_wasm_file(wasm_path)?;
+        let eop = uses_eop(&wasm_bytes);
         let args = Self::parse_args(init_args)?;
         let res = server.reinstall_canister(canister_principal, wasm_bytes, args, None);
+        if res.is_ok() {
+            record_installed(eop_canisters, canister_id, eop);
+        }
         println!("{}", self.handle_result_and_get_response(res));
         Ok(())
     }
@@ -402,6 +432,7 @@ impl TestCommand {
     fn upgrade_command(
         &self,
         server: &mut PocketIc,
+        eop_canisters: &mut EopCanisters,
         canister_id: &str,
         wasm_path: &PathBuf,
         upgrade_args: &str,
@@ -413,12 +444,13 @@ impl TestCommand {
         // Use the call_candid_as method instead of upgrade_canister.
         // This is important because it will allow us to specify whether the wasm memory
         // can be kept or not.
-        let wasm_memory_persistence = if contains_icp_private_custom_section(
-            wasm_bytes.as_ref(),
-            "enhanced-orthogonal-persistence",
-        )
-        .unwrap_or(false)
-        {
+        // Keep the Wasm memory only from an EOP module to an EOP module. Keeping a
+        // classical canister's memory for an EOP module fails on the IC, as that
+        // memory is smaller than the minimum the EOP module declares. From an EOP
+        // module to a classical one, the IC refuses the omitted option, as intended.
+        let new_eop = uses_eop(&wasm_bytes);
+        let keep = new_eop && eop_canisters.contains(canister_id);
+        let wasm_memory_persistence = if keep {
             Some(UpgradeFlags {
                 skip_pre_upgrade: Some(false),
                 wasm_memory_persistence: Some(WasmMemoryPersistence::Keep),
@@ -443,6 +475,9 @@ impl TestCommand {
             "install_code",
             (arg,),
         );
+        if res.is_ok() {
+            record_installed(eop_canisters, canister_id, new_eop);
+        }
         println!("{}", self.handle_result_and_get_response(res));
         Ok(())
     }
@@ -582,23 +617,27 @@ impl TestCommand {
         Ok(())
     }
 
-    pub fn execute(&self, server: &mut PocketIc) -> std::io::Result<()> {
+    pub fn execute(
+        &self,
+        server: &mut PocketIc,
+        eop_canisters: &mut EopCanisters,
+    ) -> std::io::Result<()> {
         match self {
             TestCommand::Install {
                 canister_id,
                 wasm_path,
                 init_args,
-            } => self.install_command(server, canister_id, wasm_path, init_args),
+            } => self.install_command(server, eop_canisters, canister_id, wasm_path, init_args),
             TestCommand::Reinstall {
                 canister_id,
                 wasm_path,
                 init_args,
-            } => self.reinstall_command(server, canister_id, wasm_path, init_args),
+            } => self.reinstall_command(server, eop_canisters, canister_id, wasm_path, init_args),
             TestCommand::Upgrade {
                 canister_id,
                 wasm_path,
                 upgrade_args,
-            } => self.upgrade_command(server, canister_id, wasm_path, upgrade_args),
+            } => self.upgrade_command(server, eop_canisters, canister_id, wasm_path, upgrade_args),
             TestCommand::Ingress {
                 canister_id,
                 method_name,
@@ -819,8 +858,9 @@ impl TestRunner {
         if let Some(canister_id) = canister_id {
             self.commands[0].create_canister(&mut server, canister_id)?;
         }
+        let mut eop_canisters = EopCanisters::new();
         for command in &self.commands {
-            command.execute(&mut server)?;
+            command.execute(&mut server, &mut eop_canisters)?;
         }
         Ok(())
     }

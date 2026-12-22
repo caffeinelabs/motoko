@@ -438,7 +438,7 @@ mod tests {
             wasm_path: PathBuf::from("invalid/wasm/path.wasm"),
             init_args: "".to_string(),
         };
-        assert!(command.execute(&mut server).is_err());
+        assert!(command.execute(&mut server, &mut Default::default()).is_err());
     }
 
     #[test]
@@ -447,6 +447,6 @@ mod tests {
         let drun_str = "install aaaaa-aa invalid/wasm/path.wasm \"\"";
         let commands = parse_commands(drun_str);
         assert!(commands.is_ok());
-        assert!(commands.unwrap()[0].execute(&mut server).is_err());
+        assert!(commands.unwrap()[0].execute(&mut server, &mut Default::default()).is_err());
     }
 }
