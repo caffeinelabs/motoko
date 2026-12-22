@@ -13,6 +13,10 @@
     parenthetical, such as `(with cycles = 1_000) x.f()`, or to a function whose
     type is an alias (#6614).
 
+  * bugfix: `ignore` on an `async*` value now reports that it has no effect
+    (M0222, an error by default) also when an alias hides the type, as in
+    `type Id<T> = T; let a : Id<async* ()> = g(); ignore a` (#6614).
+
   * bugfix: Positions after a text or character literal that spans lines are
     no longer too far left on the literal's last line (#6608).
 

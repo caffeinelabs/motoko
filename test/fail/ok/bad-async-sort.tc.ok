@@ -20,3 +20,4 @@ bad-async-sort.mo:20.5-20.36: type error [M0222], ignored argument of `async*` t
 bad-async-sort.mo:24.14-24.23: type error [M0183], async expression cannot produce expected async type 
   async<$> ().
 Use keyword 'async' (not 'async*') to produce the expected type.
+bad-async-sort.mo:29.5-29.13: type error [M0222], ignored argument of `async*` type has no effect

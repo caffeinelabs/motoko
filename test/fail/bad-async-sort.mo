@@ -24,4 +24,9 @@ actor {
     ignore ((async* {}) : async ()); // reject
   };
 
+  type Id<T> = T;
+  func anon5(x : Id<async* ()>) : async () {
+    ignore x // reject, the alias must not hide `async*`
+  }
+
 }

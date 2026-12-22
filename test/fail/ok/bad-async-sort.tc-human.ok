@@ -44,3 +44,7 @@ Use keyword 'async' (not 'async*') to produce the expected type.
     ┌─ bad-async-sort.mo:24:14
  24 │      ignore ((async* {}) : async ()); // reject
     │               ^^^^^^^^^ 
+error[M0222]: ignored argument of `async*` type has no effect
+    ┌─ bad-async-sort.mo:29:5
+ 29 │      ignore x // reject, the alias must not hide `async*`
+    │      ^^^^^^^^ 

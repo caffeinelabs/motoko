@@ -2293,6 +2293,7 @@ let mk_recursive_block at bindings outermost_path hole_typ =
   let mk_dec typ d = { Source.it = d; at; note = {empty_typ_note with note_typ = typ} } in
   let mk_pat name typ = Source.annotate typ (VarP (name @@ no_region)) no_region in
   let let_decs = bindings |> List.map (fun (name, typ, func_exp) ->
+    let typ = T.normalize typ in
     mk_dec typ (LetD (mk_pat name typ, func_exp, None))) in
   let exp_dec = mk_dec hole_typ (ExpD outermost_path) in
   { Source.it = BlockE (let_decs @ [exp_dec]);
