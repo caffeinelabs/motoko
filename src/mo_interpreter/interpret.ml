@@ -636,13 +636,7 @@ and interpret_exp_mut env exp (k : V.value V.cont) =
     interpret_par env par
       (fun v ->
         ignore (V.as_obj v);
-        let exp1, exp2 = match exp1.it with
-          (* Contextual dot call *)
-          | DotE (exp1, _, n) when Option.is_some !n ->
-             let func_exp = Option.get !n in
-             let args = contextual_dot_args exp1 exp2 func_exp in
-             func_exp, args
-          | _ -> exp1, exp2 in
+        let exp1, exp2 = call_elab exp1 exp2 in
         interpret_exp env exp1 (fun v1 ->
          let v1 = begin match v1 with
                   | V.(Tup [Blob aid; Text id]) -> lookup_actor env exp1.at aid id

@@ -4,6 +4,15 @@
 
 * motoko (`moc`)
 
+  * bugfix: A contextual-dot call with an explicit `()`, such as `list.add(())`
+    on a `List<()>`, passes the `()` on instead of dropping it. `moc` rejected
+    the call with an internal error, but `moc.js` and `moc -no-check-ir`
+    miscompiled it (#NNNN).
+
+  * bugfix: `moc` no longer crashes on a contextual-dot call with a
+    parenthetical, such as `(with cycles = 1_000) x.f()`, or to a function whose
+    type is an alias (#NNNN).
+
   * bugfix: Positions after a text or character literal that spans lines are
     no longer too far left on the literal's last line (#6608).
 

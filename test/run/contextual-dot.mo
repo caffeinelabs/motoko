@@ -77,6 +77,24 @@ module Main {
     assert xs.append((3, "hello")).size() == 0
   };
 
+  public func unitArg() {
+    module Cell {
+      public type Cell<T> = { var value : ?T };
+      public func set<T>(self : Cell<T>, x : T) { self.value := ?x };
+      public func isUnit(self : Cell<()>, x : ()) : Bool = self.value == ?x;
+      type IsUnit = (self : Cell<()>, x : ()) -> Bool;
+      public let isUnitViaAlias : IsUnit = isUnit
+    };
+    // The explicit `()` stays an argument, so `set` writes to `cell` and not to `other`
+    let other = { var value : ?Nat = null };
+    let cell = { balance = other; var value : ?() = null };
+    cell.set(());
+    assert cell.value == ?();
+    assert other.value == null;
+    assert cell.isUnit(());
+    assert cell.isUnitViaAlias(())
+  };
+
   public func localFunc() {
     func thrice(self : Nat) : Nat {
       self * 3;
@@ -102,4 +120,5 @@ Main.immutableArray();
 Main.mutableArray();
 Main.nat();
 Main.overlappingSelf();
+Main.unitArg();
 Main.localFunc();
