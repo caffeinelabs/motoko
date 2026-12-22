@@ -4214,17 +4214,23 @@ module Object = struct
     let _, fields = Type.as_obj_sub [s] obj_type in
     Type.is_mut (Type.lookup_val_field s fields)
 
-  (* Computes a lower bound for the positional index of a field in an object *)
+  (* Computes a lower bound for the positional index of a field in an object:
+     its position among the fields stably sorted by hash, found by counting the
+     fields before it in that order *)
   let field_lower_bound env obj_type s =
     let open Type in
     let _, fields = as_obj_sub [s] obj_type in
-    let sorted_by_hash =
-      List.sort
-        (fun (h1, _) (h2, _) -> compare_uint64 h1 h2)
-        (List.map (fun f -> E.hash env f.lab, f) fields) in
-    match Lib.List.index_of s (List.map (fun (_, {lab; _}) -> lab) sorted_by_hash) with
-    | Some i -> i
-    | _ -> assert false
+    let h = E.hash env s in
+    let before = ref 0 in
+    let found = ref false in
+    List.iter (fun f ->
+      let c = compare_uint64 (E.hash env f.lab) h in
+      if c < 0 then incr before
+      else if c = 0 && not !found then
+        (if f.lab = s then found := true else incr before)
+    ) fields;
+    assert !found;
+    !before
 
   (* Returns a pointer to the object field (without following the indirection) *)
   let idx_raw env f =
@@ -6661,29 +6667,38 @@ module VarEnv = struct
   type t = {
     lvl : lvl;
     vars : (varloc * Type.typ) NameEnv.t; (* variables ↦ their location and type *)
+    local_vars : NameEnv.Dom.t; (* the variables in `vars` that are not `is_non_local` *)
     labels : G.depth NameEnv.t; (* jump label ↦ their depth *)
   }
 
   let empty_ae = {
     lvl = TopLvl;
     vars = NameEnv.empty;
+    local_vars = NameEnv.Dom.empty;
     labels = NameEnv.empty;
   }
 
   (* Creating a local environment, resetting the local fields,
-     and removing bindings for local variables (unless they are at global locations)
+     and removing bindings for local variables (unless they are at global locations).
+     Only the local variables are visited, not everything in scope.
   *)
 
   let mk_fun_ae ae = { ae with
     lvl = NotTopLvl;
-    vars = NameEnv.filter (fun v (l, _) ->
-      let non_local = is_non_local l in
-      (* For debugging, enable this:
-      (if not non_local then Printf.eprintf "VarEnv.mk_fun_ae: Removing %s\n" v);
-      *)
-      non_local
-    ) ae.vars;
+    vars = NameEnv.Dom.fold NameEnv.remove ae.local_vars ae.vars;
+    local_vars = NameEnv.Dom.empty;
   }
+
+  (* All bindings go through here, to keep `local_vars` up to date *)
+  let add_var (ae : t) name (l : varloc) typ =
+    { ae with
+      vars = NameEnv.add name (l, typ) ae.vars;
+      local_vars =
+        if is_non_local l
+        then NameEnv.Dom.remove name ae.local_vars
+        else NameEnv.Dom.add name ae.local_vars;
+    }
+
   let lookup ae var =
     match NameEnv.find_opt var ae.vars with
       | Some e -> Some e
@@ -6701,19 +6716,19 @@ module VarEnv = struct
   let add_local_with_heap_ind env (ae : t) name typ =
       let i = E.add_anon_local env I64Type in
       E.add_local_name env i name;
-      ({ ae with vars = NameEnv.add name ((HeapInd i), typ) ae.vars }, i)
+      (add_var ae name (HeapInd i) typ, i)
 
   let add_static_variable (ae : t) name index typ =
-      { ae with vars = NameEnv.add name ((Static index), typ) ae.vars }
+      add_var ae name (Static index) typ
 
   let add_local_public_method (ae : t) name (fi, exported_name) typ =
-      { ae with vars = NameEnv.add name ((PublicMethod (fi, exported_name) : varloc), typ) ae.vars }
+      add_var ae name (PublicMethod (fi, exported_name)) typ
 
   let add_local_const (ae : t) name cv typ =
-      { ae with vars = NameEnv.add name ((Const cv : varloc), typ) ae.vars }
+      add_var ae name (Const cv) typ
 
   let add_local_local env (ae : t) name sr i typ =
-      { ae with vars = NameEnv.add name ((Local (sr, i)), typ) ae.vars }
+      add_var ae name (Local (sr, i)) typ
 
   let add_direct_local env (ae : t) name sr typ =
       let i = E.add_anon_local env (SR.to_var_type sr) in
@@ -6727,7 +6742,7 @@ module VarEnv = struct
       if as_local name then
         let i = E.add_anon_local env I64Type in
         E.add_local_name env i name;
-        let ae' = { ae with vars = NameEnv.add name ((Local (SR.Vanilla, i)), typ) ae.vars } in
+        let ae' = add_var ae name (Local (SR.Vanilla, i)) typ in
         add_arguments env ae' as_local remainder
       else
         let index = MutBox.add_global_mutbox env in
@@ -10769,9 +10784,6 @@ module AllocHow = struct
   type how = Const | LocalImmut of SR.t | LocalMut of SR.t | StoreHeap | StoreStatic
   type allocHow = how M.t
 
-  let disjoint_union : allocHow -> allocHow -> allocHow =
-    M.union (fun v _ _ -> fatal "AllocHow.disjoint_union: %s" v)
-
   let join : allocHow -> allocHow -> allocHow =
     M.union (fun _ x y -> Some (match x, y with
       | StoreStatic, StoreHeap | StoreHeap, StoreStatic
@@ -10789,15 +10801,6 @@ module AllocHow = struct
   let map_of_set = Freevars.map_of_set
   let set_of_map = Freevars.set_of_map
 
-  (* Various filters used in the set operations below *)
-  let is_local_mut _ = function
-    | LocalMut _ -> true
-    | _ -> false
-
-  let is_local _ = function
-    | LocalImmut _ | LocalMut _ -> true
-    | _ -> false
-
   let how_captured lvl how seen captured =
     (* What to do so that we can capture something?
        * For local blocks, put on the dynamic heap:
@@ -10805,16 +10808,18 @@ module AllocHow = struct
          - not yet defined things
        * For top-level blocks, put on the static heap:
          - everything that is non-static (i.e. still in locals)
+       Only the captured variables are looked up in `how`, so the cost does not
+       grow with the number of variables in `how`.
     *)
-    match lvl with
-    | VarEnv.NotTopLvl ->
-      map_of_set StoreHeap (S.union
-        (S.inter (set_of_map (M.filter is_local_mut how)) captured)
-        (S.inter (set_of_map (M.filter is_local how)) (S.diff captured seen))
-      )
-    | VarEnv.TopLvl ->
-      map_of_set StoreStatic
-        (S.inter (set_of_map (M.filter is_local how)) captured)
+    let needs_store v = match lvl, M.find_opt v how with
+      | VarEnv.NotTopLvl, Some (LocalMut _) -> true
+      | VarEnv.NotTopLvl, Some (LocalImmut _) -> not (S.mem v seen)
+      | VarEnv.TopLvl, Some (LocalImmut _ | LocalMut _) -> true
+      | _, _ -> false in
+    let store = match lvl with
+      | VarEnv.NotTopLvl -> StoreHeap
+      | VarEnv.TopLvl -> StoreStatic in
+    map_of_set store (S.filter needs_store captured)
 
   (* A bit like StackRep.of_type, but only for those types and stackreps that
      we support in local variables *)
@@ -10827,11 +10832,11 @@ module AllocHow = struct
     | Prim Float32 -> SR.UnboxedFloat32
     | _ -> SR.Vanilla
 
-  let dec lvl how_outer (seen, how0) dec =
-    let how_all = disjoint_union how_outer how0 in
-
-    let (f,d) = Freevars.dec dec in
-    let captured = S.inter (set_of_map how0) (Freevars.captured_vars f) in
+  (* What a declaration defines, the allocation that requires at least, and
+     which variables of its block it captures. None of this depends on the
+     allocation of the other variables, so it is computed once per declaration. *)
+  let dec_info defined_here dec (f, d) =
+    let captured = S.inter defined_here (Freevars.captured_vars f) in
 
     (* Which allocation is required for the things defined here? *)
     let how1 = match dec.it with
@@ -10847,38 +10852,33 @@ module AllocHow = struct
       | _ ->
         M.map (fun t -> LocalImmut (stackrep_of_type t)) d in
 
+    (set_of_map d, how1, captured)
+
+  let dec lvl (seen, how0) (defined, how1, captured) =
     (* Which allocation does this require for its captured things? *)
-    let how2 = how_captured lvl how_all seen captured in
+    let how2 = how_captured lvl how0 seen captured in
 
     let how = joins [how0; how1; how2] in
-    let seen' = S.union seen (set_of_map d)
+    let seen' = S.union seen defined
     in (seen', how)
 
-  (* find the allocHow for the variables currently in scope *)
-  (* we assume things are mutable, as we do not know better here *)
-  let how_of_ae ae : allocHow =
-    M.map (fun (l, _) -> match l with
-    | VarEnv.Const _        -> (Const : how)
-    | VarEnv.Static _       -> StoreStatic
-    | VarEnv.HeapInd _      -> StoreHeap
-    | VarEnv.Local (sr, _)  -> LocalMut sr (* conservatively assume mutable *)
-    | VarEnv.PublicMethod _ -> LocalMut SR.Vanilla
-    ) ae.VarEnv.vars
-
+  (* Decides the allocation of the variables defined in the block. Only these
+     are looked at: what the block captures from enclosing scopes is already
+     allocated and does not influence the decision. *)
   let decs (ae : VarEnv.t) decs captured_in_body : allocHow =
     let lvl = ae.VarEnv.lvl in
-    let how_outer = how_of_ae ae in
-    let defined_here = snd (Freevars.decs decs) in (* TODO: implement gather_decs more directly *)
-    let how_outer = Freevars.diff how_outer defined_here in (* shadowing *)
-    let how0 = M.map (fun _t -> (Const : how)) defined_here in
-    let captured = S.inter (set_of_map defined_here) captured_in_body in
+    let fds = List.map Freevars.dec decs in
+    let defined_here =
+      List.fold_left (fun s (_, d) -> S.union s (set_of_map d)) S.empty fds in
+    let infos = List.map2 (dec_info defined_here) decs fds in
+    let captured = S.inter defined_here captured_in_body in
     let rec go how =
-      let seen, how1 = List.fold_left (dec lvl how_outer) (S.empty, how) decs in
-      assert (S.equal seen (set_of_map defined_here));
+      let seen, how1 = List.fold_left (dec lvl) (S.empty, how) infos in
+      assert (S.equal seen defined_here);
       let how2 = how_captured lvl how1 seen captured in
       let how' = join how1 how2 in
       if M.equal (=) how how' then how' else go how' in
-    go how0
+    go (map_of_set (Const : how) defined_here)
 
   (* Functions to extend the environment (and possibly allocate memory)
      based on how we want to store them. *)
@@ -13165,10 +13165,7 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
       (code1 ^^ StackRep.adjust env sr1 sr)
       (code2 ^^ StackRep.adjust env sr2 sr)
   | BlockE (decs, exp) ->
-    let captured = Freevars.captured_vars (Freevars.exp exp) in
-    let ae', codeW1 = compile_decs env ae decs captured in
-    let (sr, code2) = compile_exp_with_hint env ae' sr_hint exp in
-    (sr, codeW1 code2)
+    compile_block env ae sr_hint decs exp (Freevars.block_bodies exp)
   | LabelE (name, _ty, e) ->
     (* The value here can come from many places -- the expression,
        or any of the nested returns. Hard to tell which is the best
@@ -13325,6 +13322,19 @@ and compile_exp_with_hint (env : E.t) ae sr_hint exp =
 and compile_exp_ignore env ae e =
   let sr, code = compile_exp env ae e in
   code ^^ StackRep.drop env sr
+
+(* A block with body [exp], given [Freevars.block_bodies exp]: the free variables
+   of the bodies of directly nested blocks are found once for the whole nest *)
+and compile_block env ae sr_hint decs exp fvs =
+  let captured = Freevars.captured_vars (List.hd fvs) in
+  let ae', codeW1 = compile_decs env ae decs captured in
+  let (sr, code2) = match exp.it, List.tl fvs with
+    | BlockE (decs1, exp1), (_ :: _ as fvs1) when not exp.note.Note.const ->
+      (* what [compile_exp_with_hint] does for this block *)
+      let (sr, code) = compile_block env ae' sr_hint decs1 exp1 fvs1 in
+      (sr, G.with_region exp.at code)
+    | _ -> compile_exp_with_hint env ae' sr_hint exp in
+  (sr, codeW1 code2)
 
 and compile_exp_as_opt env ae sr_out_o e =
   let sr_in, code = compile_exp_with_hint env ae sr_out_o e in
@@ -13705,7 +13715,7 @@ and compile_const_exp env pre_ae exp : Const.v * (E.t -> VarEnv.t -> unit) =
       List.iter (fun v ->
         if not (VarEnv.NameEnv.mem v ae.VarEnv.vars)
         then fatal "internal error: const \"%s\": captures \"%s\", not found in static environment\n" name v
-      ) (Freevars.M.keys (Freevars.exp e));
+      ) (Freevars.M.keys (Freevars.body e));
       compile_exp_as env ae (StackRep.of_arity (List.length return_tys)) e in
     FuncDec.closed env sort control name args mk_body fun_rhs return_tys exp.at
   | BlockE (decs, e) ->
@@ -14071,9 +14081,11 @@ and conclude_module env set_serialization_globals =
 
   let table_sz = E.get_end_of_table env in
 
+  (* The calls in the function bodies are renumbered by the linker, in its own
+     rewrite of the bodies *)
   let module_ = rename_funcs remapping {
       types = List.map nr (E.get_types env);
-      funcs = List.map (fun (f,_,_) -> f) funcs;
+      funcs = [];
       tables = [ nr { ttype = HugeTableType (Int64.{ min = of_int32 table_sz; max = Some (of_int32 table_sz) }, FuncRefType) } ];
       elems;
       start = Some (nr rts_start_fi);
@@ -14083,6 +14095,7 @@ and conclude_module env set_serialization_globals =
       exports = E.get_exports env;
       datas
     } in
+  let module_ = { module_ with funcs = List.map (fun (f,_,_) -> f) funcs } in
 
   let emodule =
     let open Wasm_exts.CustomModule in
@@ -14120,9 +14133,10 @@ and conclude_module env set_serialization_globals =
   (* For debugging *)
   if !Flags.verbose then E.object_pool_report env;
 
-  Linking.LinkModule.link emodule "rts" (E.get_rts env)
+  Linking.LinkModule.link ~renumber_calls:remapping emodule "rts" (E.get_rts env)
 
 let compile mode ~(enhanced_migration:string option) rts (prog : Ir.prog) : Wasm_exts.CustomModule.extended_module =
+  G.reset_shared ();
   (* Enhanced orthogonal persistence requires a fixed layout. *)
   let env = E.mk_global mode rts IC.trap_with enhanced_migration in
 
@@ -14142,7 +14156,7 @@ let compile mode ~(enhanced_migration:string option) rts (prog : Ir.prog) : Wasm
   IC.system_imports env;
   RTS.system_imports env;
 
-  compile_init_func env prog;
+  Freevars.memoized (fun () -> compile_init_func env prog);
 
   (* Hook calls are already emitted against a reserved, empty function slot. Defining
      it here fills that slot, once nothing can change `requires_blob_dedup` anymore. *)

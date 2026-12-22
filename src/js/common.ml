@@ -64,8 +64,12 @@ let js_result (result : 'a Diag.result) (wrap_code: 'a -> 'b) =
 
 let js_version = Js.string Source_id.id
 
+(* One call: type constructors and fresh names are numbered as before it, so
+   that calling again on the same program gives the same result *)
+let session f = Mo_types.Cons.session (fun () -> Ir_def.Construct.session f)
+
 let js_check source =
-  Mo_types.Cons.session (fun _ ->
+  session (fun _ ->
     js_result
       (Pipeline.check_files ~enable_recovery:true [Js.to_string source])
       (fun _ -> Js.null))
@@ -84,7 +88,7 @@ let js_set_run_step_limit limit =
   Mo_interpreter.Interpret.step_limit := limit
 
 let js_run list source =
-  Mo_types.Cons.session (fun _ ->
+  session (fun _ ->
     if Array.length (Js.to_array list) <> 0 then
       raise (Invalid_argument "Motoko.run: preloading files is no longer supported, pass []");
     match Pipeline.run_stdin_from_file (Js.to_string source) with
@@ -101,7 +105,7 @@ let js_run list source =
       end)
 
 let js_candid source =
-  Mo_types.Cons.session (fun _ ->
+  session (fun _ ->
     js_result (Pipeline.generate_idl (Js.to_string source))
       (fun prog ->
         let open Idllib in
@@ -120,7 +124,7 @@ let js_compile_wasm mode source =
     | "ic" -> Flags.ICMode
     | _ -> raise (Invalid_argument "js_compile_with: Unexpected mode")
   in
-  Mo_types.Cons.session (fun _ -> js_result (Pipeline.compile_file mode source)
+  session (fun _ -> js_result (Pipeline.compile_file mode source)
     (fun (idl_prog, m) ->
       let open CustomModule in
       let sig_ = match m.motoko.stable_types_text with
@@ -255,7 +259,7 @@ let load_progs_cached_js
     parse_fn
     paths
     scope_cache =
-  Mo_types.Cons.session (fun () ->
+  session (fun () ->
     Pipeline.load_progs_cached ~enable_type_recovery
       parse_fn paths Pipeline.initial_stat_env scope_cache)
 

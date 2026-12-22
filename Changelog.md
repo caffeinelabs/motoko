@@ -11,6 +11,46 @@
     (dfinity/ic#11168), so a plain `#upgrade a` fails there. Stable variables still
     migrate. Documentation only; `moc` is unchanged (#6564).
 
+  * bugfix: Positions after a text or character literal that spans lines are
+    no longer too far left on the literal's last line (#6608).
+
+  * bugfix: Expressions that error recovery makes up get the right column on
+    every line, so editors place them correctly (#6608).
+
+  * bugfix: moc.js gives the same module when it compiles a program again
+    (#6608).
+
+  * bugfix: With field sources on, as for the language server, the fields
+    shared by the two types of a least upper or greatest lower bound are
+    linked (#6608).
+
+  * perf: `moc` compiles programs faster and with much less memory: about a
+    third fewer instructions and about 45% less peak memory for a
+    205,000-line application. The generated code is unchanged (#6606).
+
+  * bugfix: `moc` no longer hangs on a program that uses a type defined only
+    through itself, such as `type T = T`, in a declaration, a pattern or a
+    class; it reports the non-productive definition (M0157) instead (#6606).
+
+  * perf: `moc` compiles programs faster and with less memory: about 16% fewer
+    instructions and 19% less peak memory for a 205,000-line application. The
+    generated code is unchanged (#6605).
+
+  * perf: `moc` type-checks programs that often trigger the dot-notation hint
+    (M0236) much faster and compiles large programs with much less memory:
+    about a sixth of the instructions and about a third of the peak memory for
+    a 205,000-line application. The generated code is unchanged (#6602).
+
+## 2.3.1 (2026-12-15)
+
+* motoko (`moc`)
+
+  * perf: `==` and `!=` against `null`, `#tag`, `?v` or a tuple no longer
+    build that value and call a generic equality function (#6599).
+
+  * perf: `moc` compiles large programs faster, in about a third of the time
+    for a 17,800-line application. The generated code is unchanged (#6600).
+
   * bugfix: With `--sanity-checks`, `decodeUtf8` and `Principal.fromBlob` no
     longer trap on a `Blob` returned by `encodeUtf8` (#6589).
 

@@ -312,7 +312,19 @@ let resolve imports exports : (int32 * int32) list =
     | None -> []
     ) imports)
 
-let calculate_renaming n_imports1 n_things1 n_imports2 resolved12 resolved21 : (renumbering * renumbering) =
+(* [f] below [n], each index computed once: the renumberings are looked up for
+   every reference in the code *)
+let memoize n (f : renumbering) : renumbering =
+  let table = Array.make n None in
+  fun i ->
+    let j = Int32.to_int i in
+    if 0 <= j && j < n then
+      match table.(j) with
+      | Some r -> r
+      | None -> let r = f i in table.(j) <- Some r; r
+    else f i
+
+let calculate_renaming n_imports1 n_things1 n_imports2 n_things2 resolved12 resolved21 : (renumbering * renumbering) =
   let open Int32 in
 
   let n_imports1' = sub n_imports1 (Lib.List32.length resolved12) in
@@ -341,7 +353,8 @@ let calculate_renaming n_imports1 n_things1 n_imports2 resolved12 resolved21 : (
         else sub (add (add i n_imports1') n_things1) skipped
     in go 0l resolved21
   in
-  (fun1, fun2)
+  (memoize (to_int (add n_imports1 n_things1)) fun1,
+   memoize (to_int (add n_imports2 n_things2)) fun2)
 
 
 (* AST traversals *)
@@ -474,36 +487,89 @@ let rename_funcs_name_section rn (ns : name_section) =
     locals_names = List.map (fun (fi, locals) -> (rn fi, locals)) ns.locals_names;
   }
 
-let rename_funcs_extended rn (em : extended_module) =
-  { em with
-    module_ = rename_funcs rn em.module_;
-    name = rename_funcs_name_section rn em.name;
-  }
+(* The renumbering below changes few instructions and keeps the others:
+   [phrase_shared f x] is [phrase f x], or [x] itself where [f] returns [x.it]
+   itself *)
+let phrase_shared f x =
+  let it = f x.it in
+  if it == x.it then x else { x with it }
 
-let rename_globals_extended rn (em : extended_module) =
-  { em with
-    module_ = rename_globals rn em.module_;
-  }
+(* [List.map f xs] that keeps the tail of [xs] after the last element [f]
+   changes (all of [xs] if it changes none); [f] is applied in list order.
+   Tail-recursive, as instruction lists can be long. *)
+let map_shared f xs =
+  (* [rev]: the results so far, last first; [kept]: how many of them, last
+     first, are unchanged; [tail]: what follows the last changed element *)
+  let rec go rev kept tail = function
+    | [] -> (rev, kept, tail)
+    | x :: xs1 ->
+      let x' = f x in
+      if x' == x then go (x' :: rev) (kept + 1) tail xs1
+      else go (x' :: rev) 0 xs1 xs1 in
+  let rev, kept, tail = go [] 0 xs xs in
+  if tail == xs then xs else
+  let rec drop n l = if n = 0 then l else drop (n - 1) (List.tl l) in
+  List.rev_append (drop kept rev) tail
 
-let rename_types rn m =
-  let ty_var = phrase rn in
+(* Renumbers functions (as [rename_funcs]), globals (as [rename_globals]) and
+   types in one rewrite of the module; [calls] renumbers the functions called in
+   function bodies, [funs] all other references to functions. [types] may number
+   the types in the order it meets them; it meets them in the same order as a
+   rewrite of the types alone would. *)
+let rename_funcs_globals_types calls funs globals types m =
+  let call_var = phrase calls in
+  let fun_var = phrase funs in
+  let global_var = phrase globals in
+  let ty_var = phrase types in
 
   let block_type = function
     | VarBlockType tv -> VarBlockType (ty_var tv)
-    | ValBlockType vto -> ValBlockType vto in
+    | ValBlockType _ as bty -> bty in
 
   let rec instr' = function
+    | Call v -> Call (call_var v)
     | CallIndirect (table_index, tv) -> CallIndirect (table_index, (ty_var tv))
-    | Block (bty, is) -> Block (block_type bty, instrs is)
-    | Loop (bty, is) -> Loop (block_type bty, instrs is)
-    | If (bty, is1, is2) -> If (block_type bty, instrs is1, instrs is2)
+    | GlobalGet v -> GlobalGet (global_var v)
+    | GlobalSet v -> GlobalSet (global_var v)
+    | Block (bty, is) as i -> (match Block (block_type bty, instrs is) with
+      | Block (bty', is') when bty' == bty && is' == is -> i
+      | i' -> i')
+    | Loop (bty, is) as i -> (match Loop (block_type bty, instrs is) with
+      | Loop (bty', is') when bty' == bty && is' == is -> i
+      | i' -> i')
+    | If (bty, is1, is2) as i -> (match If (block_type bty, instrs is1, instrs is2) with
+      | If (bty', is1', is2') when bty' == bty && is1' == is1 && is2' == is2 -> i
+      | i' -> i')
     | i -> i
-  and instr i = phrase instr' i
-  and instrs is = List.map instr is in
+  and instr i = phrase_shared instr' i
+  and instrs is = map_shared instr is in
 
   let func' f = { f with ftype = ty_var f.ftype; body = instrs f.body } in
   let func = phrase func' in
   let funcs = List.map func in
+
+  (* Constant expressions have no calls, blocks or type uses: only their globals are renamed *)
+  let const = phrase instrs in
+
+  let global' g = { g with value = const g.value } in
+  let global = phrase global' in
+  let globals = List.map global in
+
+  let table_segment' (s : var list segment') =
+    { s with offset = const s.offset; init = List.map fun_var s.init } in
+  let table_segment = phrase table_segment' in
+  let table_segments = List.map table_segment in
+
+  let segment_mode' (dmode : segment_mode') =
+    match dmode with
+      | Passive -> Passive
+      | Active { index; offset } -> Active { index; offset = const offset }
+      | Declarative -> Declarative
+    in
+  let segment_mode = phrase segment_mode' in
+  let data_segment' (s : data_segment') = { s with dmode = segment_mode s.dmode; } in
+  let data_segment = phrase data_segment' in
+  let data_segments = List.map data_segment in
 
   let idesc' = function
     | FuncImport tv -> FuncImport (ty_var tv)
@@ -513,9 +579,23 @@ let rename_types rn m =
   let import = phrase import' in
   let imports = List.map import in
 
+  let export_desc' = function
+    | FuncExport v -> FuncExport (fun_var v)
+    | GlobalExport v -> GlobalExport (global_var v)
+    | other -> other in
+  let export_desc = phrase export_desc' in
+  let export' (e : export') = { e with edesc = export_desc e.edesc } in
+  let export = phrase export' in
+  let exports = List.map export in
+
   { m with
     funcs = funcs m.funcs;
+    globals = globals m.globals;
+    start = Option.map fun_var m.start;
+    elems = table_segments m.elems;
+    datas = data_segments m.datas;
     imports = imports m.imports;
+    exports = exports m.exports;
   }
 
 (* Setting and getting top-level module data *)
@@ -860,7 +940,15 @@ let patch_got_mem_accesses got_mem_imports memory_base = fun m ->
   and instr (i: instr) : instr list = phrase_one_to_many instr' i
   and instrs (is : instr list) : instr list = List.flatten (List.map instr is) in
 
-  let func' f = { f with body = instrs f.body } in
+  (* Whether [is] accesses a GOT.mem global, in the places [instrs] looks at; code that does not is left as is *)
+  let rec accesses_got_mem is = List.exists (fun i ->
+    match i.it with
+    | GlobalGet v | GlobalSet v -> Option.is_some (find_got_mem v.it)
+    | Block (_, is) | Loop (_, is) -> accesses_got_mem is
+    | If (_, is1, is2) -> accesses_got_mem is1 || accesses_got_mem is2
+    | _ -> false) is in
+
+  let func' f = if accesses_got_mem f.body then { f with body = instrs f.body } else f in
   let func = phrase func' in
   let funcs = List.map func in
 
@@ -940,7 +1028,7 @@ let replace_got_imports (lib_memory_base : int32) (table_size : int32) (imports:
 
 (* The first argument specifies the global of the first module indicating the
 start of free memory *)
-let link (em1 : extended_module) libname (em2 : extended_module) =
+let link ?(renumber_calls = Fun.id) (em1 : extended_module) libname (em2 : extended_module) =
 
   let global_exports1 = find_exports is_global_export em1.module_ in
 
@@ -1005,6 +1093,7 @@ let link (em1 : extended_module) libname (em2 : extended_module) =
       (count_imports is_fun_import em1.module_)
       (Lib.List32.length em1.module_.funcs)
       (count_imports is_fun_import dm2)
+      (Lib.List32.length dm2.funcs)
       fun_resolved12
       fun_resolved21 in
 
@@ -1023,6 +1112,7 @@ let link (em1 : extended_module) libname (em2 : extended_module) =
       (count_imports is_global_import em1.module_)
       (Lib.List32.length em1.module_.globals)
       (count_imports is_global_import dm2)
+      (Lib.List32.length dm2.globals)
       global_resolved12
       global_resolved21 in
   assert (global_required1 = []); (* so far, we do not import globals *)
@@ -1072,14 +1162,14 @@ let link (em1 : extended_module) libname (em2 : extended_module) =
   
   let dm2_data_segment_offset = List.length em1_passive_data_segments in
 
-  (* Rename types in first module *)
-  let em1_tys =
-    map_module (fun m -> { (rename_types (ty_renamer m.types) m) with types = [] }) em1
+  (* Rename functions, globals and types in first module *)
+  let em1_renamed =
+    map_module (fun m -> { (rename_funcs_globals_types (fun fi -> funs1 (renumber_calls fi)) funs1 globals1 (ty_renamer m.types) m) with types = [] }) em1
   in
 
-  (* Rename types in second module *)
-  let dm2 =
-    { (rename_types (ty_renamer dm2.types) dm2) with types = [] }
+  (* Rename functions, globals and types in second module *)
+  let dm2_renamed =
+    { (rename_funcs_globals_types funs2 funs2 globals2 (ty_renamer dm2.types) dm2) with types = [] }
   in
 
   (* Generate type section for the final module *)
@@ -1162,25 +1252,22 @@ let link (em1 : extended_module) libname (em2 : extended_module) =
     in
 
   let merged = join_modules
-    ( em1_tys
+    ( em1_renamed
     |> map_module (fun m -> { m with types = type_indices_sorted })
     |> map_module (remove_imports is_fun_import fun_resolved12)
     |> map_name_section (remove_fun_imports_name_section fun_resolved12)
     |> map_module (remove_imports is_global_import global_resolved12)
-    |> rename_funcs_extended funs1
-    |> rename_globals_extended globals1
+    |> map_name_section (rename_funcs_name_section funs1)
     |> map_module (set_global heap_global new_heap_start)
     |> map_module (set_memory_size (I64_convert.extend_i32_u new_heap_start))
     |> map_module (set_table_size new_table_size)
     )
-    ( dm2
+    ( dm2_renamed
     |> (if uses_memory64 then make_rts_data_segments_passive else (fun m -> m))
     |> remove_imports is_fun_import fun_resolved21
     |> remove_imports is_global_import global_resolved21
     |> remove_imports is_memory_import [0l, 0l]
     |> remove_imports is_table_import [0l, 0l]
-    |> rename_funcs funs2
-    |> rename_globals globals2
     |> remove_export is_fun_export "__wasm_call_ctors"
     |> remove_export is_fun_export "__wasm_apply_data_relocs"
     )

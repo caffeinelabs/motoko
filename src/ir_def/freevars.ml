@@ -110,12 +110,59 @@ let fields fs = unions (fun f ->
   M.singleton f.it.var {captured = Type.is_mut f.note; eager = true}
 ) fs
 
-let rec exp e : f = match e.it with
+(* The first variable a pattern binds *)
+let rec pat_binder p = match p.it with
+  | WildP | LitP _ -> None
+  | VarP i -> Some i
+  | TupP ps -> List.find_map pat_binder ps
+  | ObjP pfs -> List.find_map pat_binder (pats_of_obj_pat pfs)
+  | OptP p | TagP (_, p) | AltP (p, _) -> pat_binder p
+  | AndP (p1, p2) ->
+    (match pat_binder p1 with None -> pat_binder p2 | b -> b)
+
+(* The first variable a function or a block binds *)
+let binder e = match e.it with
+  | FuncE (_, _, _, _, a :: _, _, _) -> Some a.it
+  | BlockE (ds, _) -> List.find_map (fun d -> match d.it with
+    | LetD (p, _) -> pat_binder p
+    | VarD (i, _, _) -> Some i) ds
+  | _ -> None
+
+(* Code generation asks for the free variables of functions and blocks at every
+   level of their nesting. While [memoized] runs, those of functions and blocks
+   are remembered, so nested code is traversed once rather than once per level.
+   Nodes are looked up by identity, hashed by their source region and the
+   first variable they bind (code made up by the compiler has no region, but
+   mostly binds variables); the few with neither are not remembered. *)
+module Memo = Hashtbl.Make (struct
+  type t = exp
+  let equal = (==)
+  let hash e = Hashtbl.hash (e.at, binder e)
+end)
+
+let memo : f Memo.t option ref = ref None
+
+let memoized k = match !memo with
+  | Some _ -> k ()
+  | None ->
+    memo := Some (Memo.create 1024);
+    Fun.protect ~finally:(fun () -> memo := None) k
+
+let rec exp e : f = match e.it, !memo with
+  | (FuncE _ | BlockE _), Some m
+    when not (Source.is_no_region e.at) || Option.is_some (binder e) ->
+    begin match Memo.find_opt m e with
+    | Some f -> f
+    | None -> let f = exp' e in Memo.add m e f; f
+    end
+  | _ -> exp' e
+
+and exp' e : f = match e.it with
   | VarE (_, i)         -> id i
   | LitE l              -> M.empty
   | PrimE (_, es)       -> exps es
   | AssignE (e1, e2)    -> lexp e1 ++ exp e2
-  | BlockE (ds, e1)     -> close (decs ds +++ exp e1)
+  | BlockE (ds, e1)     -> close (decs ds +++ body e1)
   | IfE (e1, e2, e3)    -> exps [e1; e2; e3]
   | SwitchE (e, cs)     -> exp e ++ cases cs
   | LoopE e1            -> exp e1
@@ -123,11 +170,19 @@ let rec exp e : f = match e.it with
   | AsyncE (_, _, e, _) -> exp e
   | DeclareE (i, t, e)  -> exp e  // i
   | DefineE (i, m, e)   -> id i ++ exp e
-  | FuncE (x, s, c, tp, as_, t, e) -> under_lambda (exp e /// args as_)
+  | FuncE (x, s, c, tp, as_, t, e) -> under_lambda (body e /// args as_)
   | ActorE (ds, fs, u, _)  -> actor ds fs u
   | NewObjE (_, fs, _)  -> fields fs
   | TryE (e, cs, cl)    -> exp e ++ cases cs ++ (match cl with Some (v, _) -> id v | _ -> M.empty)
   | SelfCallE (_, e1, e2, e3, e4) -> under_lambda (exp e1) ++ exps [e2; e3; e4]
+
+(* The free variables of the body of a function or a block, which are not
+   remembered: code generation asks about the function or the outer block
+   instead, about the body of a constant function only once, and finds those
+   of nested blocks together (see [block_bodies]) *)
+and body e = match e.it with
+  | FuncE _ | BlockE _ -> exp' e
+  | _ -> exp e
 
 and actor ds fs u = close (decs ds +++ fields fs +++ system u)
 
@@ -160,3 +215,11 @@ and captured e =
   List.map fst (M.bindings (exp e))
 
 and decs ps : fd = union_binders dec ps
+
+(* [exp e] and, while [e] is a block, [exp] of the bodies of the blocks nested
+   directly in it, outermost first, from one traversal of [e] *)
+let rec block_bodies e : f list = match e.it with
+  | BlockE (ds, e1) ->
+    let fs = block_bodies e1 in
+    close (decs ds +++ List.hd fs) :: fs
+  | _ -> [exp e]

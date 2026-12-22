@@ -158,6 +158,67 @@ let%expect_test "" =
     test-field-srcs.mo:9.17-9.21: test-field-srcs.mo:3.17-3.21 test-field-srcs.mo:9.17-9.21
     test-field-srcs.mo:14.15-14.19: test-field-srcs.mo:14.15-14.19 |}]
 
+(* Each field of a record passed to a module function is linked to the same
+   field of the parameter's type, whether or not the function's first
+   parameter is named `self`. *)
+let%expect_test "record arguments of module functions" =
+  let s = {|actor {
+  module M {
+    public type R = { a : Nat; b : Text };
+    public func plain(r : { a : Nat; b : Text }) : Nat { r.a };
+    public func pair(r : { a : Nat; b : Text }, n : Nat) : Nat { r.a + n };
+    public func named(r : R) : Nat { r.a };
+    public func generic<T>(r : { a : T }) : T { r.a };
+    public func size(self : { a : Nat; b : Text }) : Nat { self.a };
+    public module N {
+      public func plain(r : { c : Int }) : Int { r.c };
+      public func size(self : { c : Int }) : Int { self.c }
+    }
+  };
+
+  public query func run() : async Int {
+    let r = { a = 1; b = "x" };
+    let s = { c = -2 };
+    let t = { a = true };
+    ignore M.generic(t);
+    M.plain(r) + M.pair(r, 3) + M.named(r) + M.size(r) + M.N.plain(s) + M.N.size(s)
+  }
+}
+|}
+  in
+  run_get_sources_test s;
+  [%expect {|
+    Ok:
+    Collected sources:
+    Sources table:
+    test-field-srcs.mo:2.10-2.11: test-field-srcs.mo:2.10-2.11
+    test-field-srcs.mo:3.17-3.18: test-field-srcs.mo:3.17-3.18
+    test-field-srcs.mo:3.23-3.24: test-field-srcs.mo:3.23-3.24 test-field-srcs.mo:4.29-4.30 test-field-srcs.mo:5.28-5.29 test-field-srcs.mo:16.15-16.16
+    test-field-srcs.mo:3.32-3.33: test-field-srcs.mo:3.32-3.33 test-field-srcs.mo:4.38-4.39 test-field-srcs.mo:5.37-5.38 test-field-srcs.mo:16.22-16.23
+    test-field-srcs.mo:4.17-4.22: test-field-srcs.mo:4.17-4.22
+    test-field-srcs.mo:4.29-4.30: test-field-srcs.mo:4.29-4.30 test-field-srcs.mo:16.15-16.16
+    test-field-srcs.mo:4.38-4.39: test-field-srcs.mo:4.38-4.39 test-field-srcs.mo:16.22-16.23
+    test-field-srcs.mo:5.17-5.21: test-field-srcs.mo:5.17-5.21
+    test-field-srcs.mo:5.28-5.29: test-field-srcs.mo:4.29-4.30 test-field-srcs.mo:5.28-5.29 test-field-srcs.mo:16.15-16.16
+    test-field-srcs.mo:5.37-5.38: test-field-srcs.mo:4.38-4.39 test-field-srcs.mo:5.37-5.38 test-field-srcs.mo:16.22-16.23
+    test-field-srcs.mo:6.17-6.22: test-field-srcs.mo:6.17-6.22
+    test-field-srcs.mo:7.17-7.24: test-field-srcs.mo:7.17-7.24
+    test-field-srcs.mo:7.34-7.35: test-field-srcs.mo:7.34-7.35 test-field-srcs.mo:18.15-18.16
+    test-field-srcs.mo:8.17-8.21: test-field-srcs.mo:8.17-8.21
+    test-field-srcs.mo:8.31-8.32: test-field-srcs.mo:3.23-3.24 test-field-srcs.mo:4.29-4.30 test-field-srcs.mo:5.28-5.29 test-field-srcs.mo:8.31-8.32 test-field-srcs.mo:16.15-16.16
+    test-field-srcs.mo:8.40-8.41: test-field-srcs.mo:3.32-3.33 test-field-srcs.mo:4.38-4.39 test-field-srcs.mo:5.37-5.38 test-field-srcs.mo:8.40-8.41 test-field-srcs.mo:16.22-16.23
+    test-field-srcs.mo:9.19-9.20: test-field-srcs.mo:9.19-9.20
+    test-field-srcs.mo:10.19-10.24: test-field-srcs.mo:10.19-10.24
+    test-field-srcs.mo:10.31-10.32: test-field-srcs.mo:10.31-10.32 test-field-srcs.mo:17.15-17.16
+    test-field-srcs.mo:11.19-11.23: test-field-srcs.mo:11.19-11.23
+    test-field-srcs.mo:11.33-11.34: test-field-srcs.mo:10.31-10.32 test-field-srcs.mo:11.33-11.34 test-field-srcs.mo:17.15-17.16
+    test-field-srcs.mo:15.21-15.24: test-field-srcs.mo:15.21-15.24
+    test-field-srcs.mo:16.15-16.16: test-field-srcs.mo:3.23-3.24 test-field-srcs.mo:4.29-4.30 test-field-srcs.mo:5.28-5.29 test-field-srcs.mo:8.31-8.32 test-field-srcs.mo:16.15-16.16
+    test-field-srcs.mo:16.22-16.23: test-field-srcs.mo:3.32-3.33 test-field-srcs.mo:4.38-4.39 test-field-srcs.mo:5.37-5.38 test-field-srcs.mo:8.40-8.41 test-field-srcs.mo:16.22-16.23
+    test-field-srcs.mo:17.15-17.16: test-field-srcs.mo:10.31-10.32 test-field-srcs.mo:11.33-11.34 test-field-srcs.mo:17.15-17.16
+    test-field-srcs.mo:18.15-18.16: test-field-srcs.mo:7.34-7.35 test-field-srcs.mo:18.15-18.16
+    |}]
+
 let run_compare_typed_asts_test filename =
   let open Diag.Syntax in
   let load_prog () =
@@ -213,3 +274,24 @@ let%test_unit "ASTs in test match with and without combining sources" =
   List.iter
     run_compare_typed_asts_tests_on_dir
     ["run"; "run-drun"; "perf"; "bench"]
+
+(* The least upper bound of two object types links each field they share. *)
+let%expect_test "least upper bound of object types" =
+  let s = {|actor {
+  public query func run(b : Bool) : async Nat {
+    let r = if b { { a = 1; c = 2 } } else { { a = 3 } };
+    r.a
+  }
+}
+|}
+  in
+  run_get_sources_test s;
+  [%expect {|
+    Ok:
+    Collected sources:
+    Sources table:
+    test-field-srcs.mo:2.21-2.24: test-field-srcs.mo:2.21-2.24
+    test-field-srcs.mo:3.22-3.23: test-field-srcs.mo:3.22-3.23 test-field-srcs.mo:3.48-3.49
+    test-field-srcs.mo:3.29-3.30: test-field-srcs.mo:3.29-3.30
+    test-field-srcs.mo:3.48-3.49: test-field-srcs.mo:3.22-3.23 test-field-srcs.mo:3.48-3.49
+    |}]

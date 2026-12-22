@@ -32,13 +32,13 @@ type reason =
   { actual : typ; expected : typ; at : Source.region }
 
 exception Bimatch of {
-  message : string;
+  message : string Lazy.t; (* formatted when a handler forces it *)
   hint : string option;
   reason : reason option;
 }
 
 let bimatch ?(hint=None) ?(reason=None) message =
-  Bimatch { message; hint; reason }
+  Bimatch { message = Lazy.from_val message; hint; reason }
 
 let error ?(hint=None) ?(reason=None) message =
   raise (bimatch ~hint ~reason message)
@@ -532,15 +532,18 @@ let solve ctx (ts1, ts2, ats) must_solve =
       else
         None
     in
-    let rel = match t2 with
-    | Named ("@ret", t2) ->
-      Format.asprintf "%a  (for the expected return type) " display_rel (t1, "<:", t2)
-    | Named (n, t2) ->
-      Format.asprintf "%a  (for argument `%s`) " display_rel (t1, "<:", t2) n
-    | t2 ->
-      Format.asprintf "%a" display_rel (t1, "<:", t2)
+    let message = lazy (
+      let rel = match t2 with
+      | Named ("@ret", t2) ->
+        Format.asprintf "%a  (for the expected return type) " display_rel (t1, "<:", t2)
+      | Named (n, t2) ->
+        Format.asprintf "%a  (for argument `%s`) " display_rel (t1, "<:", t2) n
+      | t2 ->
+        Format.asprintf "%a" display_rel (t1, "<:", t2)
+      in
+      Format.asprintf "there is no way to satisfy subtyping%s" rel)
     in
-    error ~reason (Format.asprintf "there is no way to satisfy subtyping%s" rel)
+    raise (Bimatch { message; hint = None; reason })
 
 let bi_match_subs scope_opt tbs ret_typ =
   (* Create a fresh constructor for each type parameter.

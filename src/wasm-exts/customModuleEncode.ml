@@ -70,15 +70,20 @@ let put s b = Buffer.add_char s.buf b
 let put_string s bs = Buffer.add_string s.buf bs
 let patch s pos b = s.patches := (pos, b) :: !(s.patches)
 
+(* One copy of the encoded module: [bs] is not used after *)
 let to_string s =
   let bs = Buffer.to_bytes s.buf in
   List.iter (fun (pos, b) -> Bytes.set bs pos b) !(s.patches);
-  Bytes.to_string bs
+  Bytes.unsafe_to_string bs
 
 (* Encoding *)
 
-let encode (em : extended_module) =
+let encode ?(source_map = false) (em : extended_module) =
   let s = stream () in
+
+  (* The source map and the DWARF line table are only built when they are
+     emitted: with [source_map], and with the debug-info flag, respectively. *)
+  let debug_info = !Mo_config.Flags.debug_info in
 
   (* source map *)
   let map = Buffer.create 0 in
@@ -254,7 +259,7 @@ let encode (em : extended_module) =
       | ValBlockType (Some t) -> value_type t
 
     let rec instr noting e =
-      if e.at <> no_region then add_to_map e.at.left.file e.at.left.line e.at.left.column 0 (pos s);
+      if source_map && e.at <> no_region then add_to_map e.at.left.file e.at.left.line e.at.left.column 0 (pos s);
       noting e;
       let instr = instr noting in
 
@@ -655,13 +660,16 @@ let encode (em : extended_module) =
       let note i =
         modif instr_notes (Instrs.add (pos s, i.at.left));
         ignore (add_source_name i.at.left.file) in
-      list (instr note) body;
-      modif instr_notes (Instrs.add (pos s, f.at.right));
-      ignore (add_source_name f.at.right.file);
+      list (instr (if debug_info then note else ignore)) body;
+      if debug_info then begin
+        modif instr_notes (Instrs.add (pos s, f.at.right));
+        ignore (add_source_name f.at.right.file)
+      end;
       end_ ();
       let sequence_end = pos s in
       patch_gap32 g (sequence_end - p);
-      modif sequence_bounds (DW_Sequence.add (p, !instr_notes, sequence_end))
+      if debug_info then
+        modif sequence_bounds (DW_Sequence.add (p, !instr_notes, sequence_end))
 
     let code_section fs =
       section 10 (fun fs -> code_section_start := pos s; vec code fs) fs (fs <> [])
@@ -916,13 +924,15 @@ let encode (em : extended_module) =
       wasm_features_section em.wasm_features;
       target_features_section em.target_features;
       source_mapping_url_section em.source_mapping_url;
-      if !Mo_config.Flags.debug_info then
+      if debug_info then
         begin
           debug_line_str_section ();
           debug_line_section m.funcs
         end
   end
   in E.module_ em;
+
+  if not source_map then ("", to_string s) else
 
   let mappings = Buffer.contents map in
   let n = max 0 ((String.length mappings) - 1) in

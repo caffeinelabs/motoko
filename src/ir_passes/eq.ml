@@ -187,6 +187,53 @@ let eq_decls : T.typ M.t -> Ir.dec list = fun roots ->
       decl :: go (deps @ todo)
   in go (List.map snd (M.bindings roots))
 
+(* Equality against a constructor form *)
+
+(* When one operand of `==` is built from `null`, `?_`, `#l _` and tuples,
+   there is no need to build that value and hand it to an equality function:
+   the other operand can be matched against the corresponding pattern.
+
+     e == null     ~>  switch e { case null true; case _ false }
+     e == #l       ~>  switch e { case (#l ()) true; case _ false }
+     e == ?(v, 1)  ~>  switch e { case (?(y1, y2)) y1 == v and y2 == 1; case _ false }
+
+   `pat_of_form t e` turns the form `e` (at equality type `t`) into such a
+   pattern, binding a fresh variable for each leaf `v` that is not a form
+   itself. It also returns these leaves as residual equalities `(y, v, t')`.
+*)
+
+type residual = var * Ir.exp * T.typ
+
+let rec pat_of_form (t : T.typ) (e : Ir.exp) : (Ir.pat * residual list) option =
+  let pat it = { it; at = e.at; note = t } in
+  match e.it, T.normalize t with
+  | LitE NullLit, T.Opt _ -> Some (pat (LitP NullLit), [])
+  | PrimE (OptPrim, [e1]), T.Opt t1 ->
+    let p, rs = pat_of_leaf t1 e1 in
+    Some (pat (OptP p), rs)
+  | PrimE (TagPrim l, [e1]), T.Variant fs ->
+    Option.map (fun t1 ->
+      let p, rs = pat_of_leaf t1 e1 in
+      pat (TagP (l, p)), rs) (T.lookup_val_field_opt l fs)
+  | PrimE (TupPrim, es), T.Tup ts when List.length es = List.length ts ->
+    let ps, rss = List.split (List.map2 pat_of_leaf ts es) in
+    Some (pat (TupP ps), List.concat rss)
+  | _ -> None
+
+and pat_of_leaf t e =
+  match pat_of_form t e with
+  | Some r -> r
+  | None ->
+    let t = T.normalize t in
+    let y = fresh_var "y" t in
+    varP y, [(y, e, t)]
+
+(* Leaves that need no name to be used in a residual equality *)
+let is_atom e =
+  match e.it with
+  | LitE _ | VarE (Const, _) -> true
+  | _ -> false
+
 (* The AST traversal *)
 
 (* Does two things:
@@ -198,7 +245,7 @@ let eq_decls : T.typ M.t -> Ir.dec list = fun roots ->
 let rec t_exps env = List.map (t_exp env)
 
 and t_exp env (e : Ir.exp) =
-  { e with it = t_exp' env e.it }
+  keep same_exp' e (t_exp' env e.it)
 
 and t_exp' env = function
   | (LitE _ | VarE _) as e -> e
@@ -209,8 +256,39 @@ and t_exp' env = function
     (blockE [expD (ignoreE e1); expD (ignoreE e2)] (trueE ())).it
   | PrimE (RelPrim (ot, Operator.EqOp), [exp1; exp2]) when not (Check_ir.has_prim_eq ot) ->
     let t' = T.normalize ot in
-    add_type env t';
-    (varE (eq_var_for t') -*- (tupE [t_exp env exp1; t_exp env exp2])).it
+    (* The form's leaves are evaluated as before: all of them, in order,
+       and on the same side of the other operand. *)
+    let by_match ~form_first exp form =
+      Option.map (fun (pat, residuals) ->
+        let decss, conds = List.split (List.map (fun (y, v, t) ->
+          let decs, v =
+            if is_atom v then [], v else
+            let x = fresh_var "v" v.note.Note.typ in
+            [letD x (t_exp env v)], varE x
+          in
+          decs, t_exp env (primE (RelPrim (t, Operator.EqOp)) [varE y; v])) residuals) in
+        let case pat exp = { it = { pat; exp }; at = no_region; note = () } in
+        let switch exp =
+          { it = SwitchE (exp, [case pat (conjE conds); case wildP (falseE ())]);
+            at = no_region;
+            note = Note.{ def with typ = T.bool; eff = exp.note.eff } } in
+        match List.concat decss with
+        | [] -> switch (t_exp env exp)
+        | decs when form_first -> blockE decs (switch (t_exp env exp))
+        | decs ->
+          let x = fresh_var "v" exp.note.Note.typ in
+          blockE (letD x (t_exp env exp) :: decs) (switch (varE x))
+      ) (pat_of_form t' form)
+    in
+    begin match by_match ~form_first:false exp1 exp2 with
+    | Some e -> e.it
+    | None ->
+      match by_match ~form_first:true exp2 exp1 with
+      | Some e -> e.it
+      | None ->
+        add_type env t';
+        (varE (eq_var_for t') -*- (tupE [t_exp env exp1; t_exp env exp2])).it
+    end
   | PrimE (p, es) -> PrimE (p, t_exps env es)
   | AssignE (lexp1, exp2) ->
     AssignE (t_lexp env lexp1, t_exp env exp2)
@@ -220,20 +298,10 @@ and t_exp' env = function
   | IfE (exp1, exp2, exp3) ->
     IfE (t_exp env exp1, t_exp env exp2, t_exp env exp3)
   | SwitchE (exp1, cases) ->
-    let cases' =
-      List.map
-        (fun {it = {pat;exp}; at; note} ->
-          {it = {pat = pat; exp = t_exp env exp}; at; note})
-        cases
-    in
+    let cases' = t_cases env cases in
     SwitchE (t_exp env exp1, cases')
   | TryE (exp1, cases, vt) ->
-    let cases' =
-      List.map
-        (fun {it = {pat;exp}; at; note} ->
-          {it = {pat = pat; exp = t_exp env exp}; at; note})
-        cases
-    in
+    let cases' = t_cases env cases in
     TryE (t_exp env exp1, cases', vt)
   | LoopE exp1 ->
     LoopE (t_exp env exp1)
@@ -275,7 +343,11 @@ and t_exp' env = function
       typ
       )
 
-and t_lexp env (e : Ir.lexp) = { e with it = t_lexp' env e.it }
+and t_cases env cases =
+  List.map (fun c ->
+    keep same_case' c {c.it with exp = t_exp env c.it.exp}) cases
+
+and t_lexp env (e : Ir.lexp) = keep same_lexp' e (t_lexp' env e.it)
 and t_lexp' env = function
   | VarLE id -> VarLE id
   | IdxLE (exp1, exp2) ->
@@ -283,7 +355,7 @@ and t_lexp' env = function
   | DotLE (exp1, n) ->
     DotLE (t_exp env exp1, n)
 
-and t_dec env dec = { dec with it = t_dec' env dec.it }
+and t_dec env dec = keep same_dec' dec (t_dec' env dec.it)
 
 and t_dec' env dec' =
   match dec' with

@@ -64,23 +64,35 @@ type info = {
   loc_known : bool;
   const : Lbool.t;
 }
-type env = info M.t
 
+(* The variables in scope. Entering a scope adds its variables, hiding outer
+   ones of the same name, and leaving it removes them again. *)
+module H = Hashtbl.Make (struct
+  type t = string
+  let equal = String.equal
+  let hash = Hashtbl.hash
+end)
+type env = info H.t
+
+let bind env v info = H.add env v info
+let unbind env v = H.remove env v
 
 let no_info = { loc_known = false; const = surely_false }
-let arg lvl env a = M.add a.it { no_info with loc_known = lvl = TopLvl } env
-let args lvl env as_ = List.fold_left (arg lvl) env as_
+let arg lvl env a = bind env a.it { no_info with loc_known = lvl = TopLvl }
+let args lvl env as_ = List.iter (arg lvl env) as_
+let unbind_args env as_ = List.iter (fun a -> unbind env a.it) as_
 
-let rec pat env p = match p.it with
+(* Applies [f] to the variables [p] binds *)
+let rec pat_vars f p = match p.it with
   | WildP
-  | LitP _ -> env
-  | VarP id -> M.add id no_info env
-  | TupP pats -> List.fold_left pat env pats
-  | ObjP pfs -> List.fold_left pat env (pats_of_obj_pat pfs)
-  | AltP (pat1, _) | OptP pat1 | TagP (_, pat1) -> pat env pat1
-  | AndP (pat1, pat2) -> pat (pat env pat1) pat2
+  | LitP _ -> ()
+  | VarP id -> f id
+  | TupP pats -> List.iter (pat_vars f) pats
+  | ObjP pfs -> List.iter (pat_vars f) (pats_of_obj_pat pfs)
+  | AltP (pat1, _) | OptP pat1 | TagP (_, pat1) -> pat_vars f pat1
+  | AndP (pat1, pat2) -> pat_vars f pat1; pat_vars f pat2
 
-let find v env = match M.find_opt v env with
+let find v env = match H.find_opt env v with
   | None -> raise (Invalid_argument (Printf.sprintf "Unbound var: %s\n" v))
   | Some lb -> lb
 
@@ -91,9 +103,19 @@ let set_const e b =
   if e.note.Note.const != b
   then e.note <- Note.{ e.note with const = b }
 
+(* Most nodes are known not to be const at this point: their notes need no
+   update, as notes start out not const *)
 let set_lazy_const e lb =
-  set_const e true;
-  when_false lb (lazy (set_const e false))
+  if is_false lb then set_const e false else begin
+    set_const e true;
+    when_false lb (lazy (set_const e false))
+  end
+
+(* The variables a declaration defines: the defined part of `Freevars.dec`,
+   without traversing the right-hand side for its free variables *)
+let defined_by dec = match dec.it with
+  | LetD (p, _) -> Freevars.pat p
+  | VarD (i, t, _) -> M.singleton i t
 
 (* Traversals *)
 
@@ -102,7 +124,9 @@ let rec exp lvl (env : env) e : Lbool.t =
     match e.it with
     | VarE (_, v) -> (find v env).const (*FIXME: use the mutability marker?*)
     | FuncE (x, s, c, tp, as_ , ts, body) ->
-      exp_ NotTopLvl (args NotTopLvl env as_) body;
+      args NotTopLvl env as_;
+      exp_ NotTopLvl env body;
+      unbind_args env as_;
       begin match s, lvl with
       (* shared functions are not const for now *)
       | Type.Shared _, _ -> surely_false
@@ -134,7 +158,9 @@ let rec exp lvl (env : env) e : Lbool.t =
       List.iter (exp_ lvl env) es;
       surely_false
     | DeclareE (id, _, e1) ->
-      exp_ lvl (M.add id no_info env) e1;
+      bind env id no_info;
+      exp_ lvl env e1;
+      unbind env id;
       surely_false
     | LoopE e1 | AsyncE (_, _, e1, _) ->
       exp_ NotTopLvl env e1;
@@ -166,14 +192,15 @@ let rec exp lvl (env : env) e : Lbool.t =
       surely_false
     | ActorE (ds, fs, {meta; preupgrade; postupgrade; heartbeat; timer; inspect; low_memory; stable_record; stable_type}, _typ) ->
       (* this may well be “the” top-level actor, so don’t update lvl here *)
-      let (env', _) = decs lvl env ds in
-      exp_ lvl env' preupgrade;
-      exp_ lvl env' postupgrade;
-      exp_ lvl env' heartbeat;
-      exp_ lvl env' timer;
-      exp_ lvl env' inspect;
-      exp_ lvl env' low_memory;
-      exp_ lvl env' stable_record;
+      let (vs, _) = decs lvl env ds in
+      exp_ lvl env preupgrade;
+      exp_ lvl env postupgrade;
+      exp_ lvl env heartbeat;
+      exp_ lvl env timer;
+      exp_ lvl env inspect;
+      exp_ lvl env low_memory;
+      exp_ lvl env stable_record;
+      List.iter (unbind env) vs;
       surely_false
   in
   set_lazy_const e lb;
@@ -181,28 +208,29 @@ let rec exp lvl (env : env) e : Lbool.t =
 
 and exp_ lvl env e : unit = ignore (exp lvl env e)
 and case_ lvl env c : unit =
-  exp_ lvl (pat env c.it.pat) c.it.exp
+  pat_vars (fun id -> bind env id no_info) c.it.pat;
+  exp_ lvl env c.it.exp;
+  pat_vars (unbind env) c.it.pat
 
-and gather_dec lvl scope dec : env =
+(* Adds the variables [dec] defines to [env], and to the list [vs] *)
+and gather_dec lvl env vs dec =
   let mk_info const = { loc_known = lvl = TopLvl; const } in
   let ok = match dec.it with
   | LetD (p, _) -> Ir_utils.is_irrefutable p
   | VarD _ -> false
   in
-  M.fold (fun v _ scope ->
+  M.fold (fun v _ vs ->
     if ok
-    then M.add v (mk_info (maybe_false ())) scope
-    else M.add v (mk_info surely_false) scope
-  ) (snd (Freevars.dec dec)) scope (* TODO: implement gather_dec more directly *)
-
-and gather_decs lvl ds : env =
-  List.fold_left (gather_dec lvl) M.empty ds
+    then bind env v (mk_info (maybe_false ()))
+    else bind env v (mk_info surely_false);
+    v :: vs
+  ) (defined_by dec) vs
 
 and check_dec lvl env dec : Lbool.t = match dec.it with
   | LetD (p, e) when Ir_utils.is_irrefutable p ->
-    let vs = snd (Freevars.dec dec) in (* TODO: implement gather_dec more directly *)
+    let vs = defined_by dec in
     let lb = exp lvl env e in
-    M.iter (fun v _ -> required_for lb (M.find v env).const) vs;
+    M.iter (fun v _ -> required_for lb (find v env).const) vs;
     lb
   | VarD (_, _, e) | LetD (_, e) ->
     exp_ lvl env e;
@@ -211,35 +239,32 @@ and check_dec lvl env dec : Lbool.t = match dec.it with
 and check_decs lvl env ds : Lbool.t =
   all (List.map (check_dec lvl env) ds)
 
-and decs lvl env ds : (env * Lbool.t) =
-  let scope = gather_decs lvl ds in
-  let env' = M.adjoin env scope in
-  let could_be = check_decs lvl env' ds in
-  (env', could_be)
-
-and decs_ lvl env ds = ignore (decs lvl env ds)
+(* Adds the variables [ds] define to [env], and returns them *)
+and decs lvl env ds : (string list * Lbool.t) =
+  let vs = List.fold_left (gather_dec lvl env) [] ds in
+  let could_be = check_decs lvl env ds in
+  (vs, could_be)
 
 and block lvl env (ds, body) =
-  let (env', decs_const) = decs lvl env ds in
-  let exp_const = exp lvl env' body in
+  let (vs, decs_const) = decs lvl env ds in
+  let exp_const = exp lvl env body in
+  List.iter (unbind env) vs;
   all [decs_const; exp_const]
 
 and comp_unit = function
   | LibU _ -> raise (Invalid_argument "cannot compile library")
-  | ProgU ds -> decs_ TopLvl M.empty ds
+  | ProgU ds -> ignore (decs TopLvl (H.create 1024) ds)
   | ActorU (as_opt, ds, fs, {meta; preupgrade; postupgrade; heartbeat; timer; inspect; low_memory; stable_record; stable_type}, typ) ->
-    let env = match as_opt with
-      | None -> M.empty
-      | Some as_ -> args TopLvl M.empty as_
-    in
-    let (env', _) = decs TopLvl env ds in
-    exp_ TopLvl env' preupgrade;
-    exp_ TopLvl env' postupgrade;
-    exp_ TopLvl env' heartbeat;
-    exp_ TopLvl env' timer;
-    exp_ TopLvl env' inspect;
-    exp_ TopLvl env' low_memory;
-    exp_ TopLvl env' stable_record
+    let env = H.create 1024 in
+    Option.iter (args TopLvl env) as_opt;
+    ignore (decs TopLvl env ds);
+    exp_ TopLvl env preupgrade;
+    exp_ TopLvl env postupgrade;
+    exp_ TopLvl env heartbeat;
+    exp_ TopLvl env timer;
+    exp_ TopLvl env inspect;
+    exp_ TopLvl env low_memory;
+    exp_ TopLvl env stable_record
 
 let analyze ((cu, _flavor) : prog) =
   ignore (comp_unit cu)

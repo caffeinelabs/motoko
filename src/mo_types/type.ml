@@ -322,6 +322,86 @@ module OrdPair = struct
   let compare = compare_rel
 end
 
+(* Hash tables keyed by types *)
+
+module Tbl = Hashtbl.Make (struct
+  type t = typ
+  let rec equal t1 t2 =
+    t1 == t2 ||
+    match t1, t2 with
+    | Prim p1, Prim p2 -> p1 = p2
+    | Var (s1, i1), Var (s2, i2) -> i1 = i2 && String.equal s1 s2
+    | Con (c1, ts1), Con (c2, ts2) -> c1 == c2 && equals ts1 ts2
+    | Array t1, Array t2
+    | Opt t1, Opt t2
+    | Mut t1, Mut t2
+    | Weak t1, Weak t2 -> equal t1 t2
+    | Tup ts1, Tup ts2 -> equals ts1 ts2
+    | Func (s1, c1, tbs1, ts11, ts12), Func (s2, c2, tbs2, ts21, ts22) ->
+      s1 = s2 && c1 = c2 && List.equal equal_bind tbs1 tbs2 &&
+      equals ts11 ts21 && equals ts12 ts22
+    | Async (s1, t11, t12), Async (s2, t21, t22) ->
+      s1 = s2 && equal t11 t21 && equal t12 t22
+    | Obj (s1, fs1, tfs1), Obj (s2, fs2, tfs2) ->
+      s1 = s2 && List.equal equal_field fs1 fs2 && List.equal equal_typ_field tfs1 tfs2
+    | Variant fs1, Variant fs2 -> List.equal equal_field fs1 fs2
+    | Named (n1, t1), Named (n2, t2) -> String.equal n1 n2 && equal t1 t2
+    | Any, Any
+    | Non, Non
+    | Pre, Pre -> true
+    | _ -> false
+  and equals ts1 ts2 = List.equal equal ts1 ts2
+  and equal_bind tb1 tb2 =
+    String.equal tb1.var tb2.var && tb1.sort = tb2.sort && equal tb1.bound tb2.bound
+  and equal_field f1 f2 =
+    String.equal f1.lab f2.lab && equal f1.typ f2.typ && (f1.src == f2.src || f1.src = f2.src)
+  and equal_typ_field f1 f2 =
+    String.equal f1.lab f2.lab && f1.typ == f2.typ && (f1.src == f2.src || f1.src = f2.src)
+  (* The hash reads at most [hash_size] nodes of a type, depth first, and of
+     a label only its length and its first and last characters. It takes a
+     constructor by the hash of its name and stamp, as [equal] compares
+     constructors by identity, not by their definitions. *)
+  let hash_size = 12
+  let budget = ref 0
+  let mix h x = (h lxor x) * 0x100000001b3
+  let mix_lab h l =
+    let n = String.length l in
+    if n = 0 then mix h 0 else
+    mix h ((n lsl 16) lor (Char.code l.[0] lsl 8) lor Char.code l.[n - 1])
+  let rec hash_typ h t =
+    if !budget <= 0 then h else begin
+      decr budget;
+      let h = mix h (tag t) in
+      match t with
+      | Prim p -> mix h (tag_prim p)
+      | Var (s, i) -> mix_lab (mix h i) s
+      | Con (c, ts) -> hash_typs (mix h (Cons.hash c)) ts
+      | Array t | Opt t | Mut t | Weak t -> hash_typ h t
+      | Tup ts -> hash_typs h ts
+      | Func (s, c, tbs, ts1, ts2) ->
+        let h = mix (mix h (tag_func_sort s)) (tag_control c) in
+        hash_typs (hash_typs (mix h (List.length tbs)) ts1) ts2
+      | Async (_, t1, t2) -> hash_typ (hash_typ h t1) t2
+      | Obj (s, fs, tfs) ->
+        hash_fields (mix (mix h (tag_obj_sort s)) (List.length tfs)) fs
+      | Variant fs -> hash_fields h fs
+      | Named (n, t) -> hash_typ (mix_lab h n) t
+      | Any | Non | Pre -> h
+    end
+  and hash_typs h = function
+    | t :: ts when !budget > 0 -> hash_typs (hash_typ h t) ts
+    | _ -> h
+  and hash_fields h = function
+    | f :: fs when !budget > 0 ->
+      hash_fields (hash_typ (mix_lab h f.lab) f.typ) fs
+    | _ -> h
+  let hash t =
+    budget := hash_size;
+    let h = hash_typ 0 t in
+    let h = h lxor (h lsr 32) in
+    (h lxor (h lsr 16)) land max_int
+end)
+
 (* Function sorts *)
 
 let is_shared_sort sort = sort <> Local
@@ -1030,17 +1110,37 @@ let str = ref (fun _ -> failwith "")
 let src_field_updates = ref []
 let src_field_map = ref (empty_srcs_tbl ())
 
-(* Helper to perform source field updates to the given map. *)
+(* The map to update: the given one, or a fresh one that is dropped afterwards.
+   The helpers below only run the action when source fields are not tracked,
+   as then nothing reads or writes these maps. *)
+let srcs_tbl_or_fresh = function
+  | Some src_fields -> src_fields
+  | None -> empty_srcs_tbl ()
+
+(* Helper to perform source field updates to the given map. Afterwards the
+   map of an enclosing call is back in place: these helpers nest (lub and glb
+   check eq and sub, for example), and the enclosing call goes on recording
+   into its own map. *)
 let with_src_field_updates src_fields action =
-  Fun.protect ~finally:(fun () -> src_field_map := empty_srcs_tbl ()) (fun () ->
+  if not !Mo_config.Flags.typechecker_combine_srcs then action () else
+  let src_fields = srcs_tbl_or_fresh src_fields in
+  let outer_map = !src_field_map in
+  Fun.protect ~finally:(fun () -> src_field_map := outer_map) (fun () ->
     src_field_map := src_fields;
     action ())
 
 (* Helper to aggregate field updates with an empty list, perform some check,
-   commit field updates if the check holds, and restore the empty list. It
-   will update the actions given to it in the source fields map . *)
+   commit field updates if the check holds, and restore the list and the map
+   of an enclosing call. It will update the actions given to it in the source
+   fields map. *)
 let with_src_field_updates_predicate_general src_fields check passes =
-  Fun.protect ~finally:(fun () -> src_field_updates := []; src_field_map := empty_srcs_tbl ()) (fun () ->
+  if not !Mo_config.Flags.typechecker_combine_srcs then check () else
+  let src_fields = srcs_tbl_or_fresh src_fields in
+  let outer_updates = !src_field_updates in
+  let outer_map = !src_field_map in
+  Fun.protect
+    ~finally:(fun () -> src_field_updates := outer_updates; src_field_map := outer_map)
+    (fun () ->
     src_field_updates := [];
     src_field_map := src_fields;
     let result = check () in
@@ -1393,23 +1493,23 @@ and eq_con' d eq c1 c2 =
     | None -> false
     )
 
-let eq_binds ?(src_fields = empty_srcs_tbl ()) tbs1 tbs2 =
+let eq_binds ?src_fields tbs1 tbs2 =
   with_src_field_updates_predicate src_fields (fun () ->
     let eq = ref SS.empty in rel_binds (RelArg.sub []) eq eq tbs1 tbs2 <> None)
 
-let eq ?(src_fields = empty_srcs_tbl ()) t1 t2 : bool =
+let eq ?src_fields t1 t2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     let eq = ref SS.empty in eq_typ (RelArg.sub []) eq eq t1 t2)
 
-let eq_kind ?(src_fields = empty_srcs_tbl ()) k1 k2 : bool =
+let eq_kind ?src_fields k1 k2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     eq_kind' (ref SS.empty) k1 k2)
 
-let eq_con ?(src_fields = empty_srcs_tbl ()) c1 c2 : bool =
+let eq_con ?src_fields c1 c2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     eq_con' (RelArg.sub []) (ref SS.empty) c1 c2)
 
-let sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
+let sub_explained ?src_fields context t1 t2 =
   with_src_field_updates_predicate_general src_fields (fun () ->
     let d = RelArg.sub context in
     if rel_typ d (ref SS.empty) (ref SS.empty) t1 t2
@@ -1418,7 +1518,7 @@ let sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
       | None -> Incompatible (IncompatibleTypes (context, t1, t2)))
     (fun result -> result = Compatible)
 
-let sub ?(src_fields = empty_srcs_tbl ()) t1 t2 : bool =
+let sub ?src_fields t1 t2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
     rel_typ (RelArg.sub []) (ref SS.empty) (ref SS.empty) t1 t2)
 
@@ -1751,12 +1851,12 @@ and combine_tags rel lubs glbs fs1 fs2 =
     | Lib.That(f2) -> cons_if (rel == lubs) f2 acc) []
   |> List.rev
 
-let lub ?(src_fields = empty_srcs_tbl ()) t1 t2 =
+let lub ?src_fields t1 t2 =
   with_src_field_updates src_fields (fun () ->
     let lubs = ref M.empty in
     combine lubs lubs (ref M.empty) t1 t2)
 
-let glb ?(src_fields = empty_srcs_tbl ()) t1 t2 =
+let glb ?src_fields t1 t2 =
   with_src_field_updates src_fields (fun () ->
     let glbs = ref M.empty in
     combine glbs (ref M.empty) glbs t1 t2)
@@ -1976,10 +2076,11 @@ end
 
 module MakePretty(Cfg : PrettyConfig) = struct
 
-let con_map = ref (ConEnv.empty : path ConEnv.t)
+(* Computed only when a message names a type constructor *)
+let con_map = ref (Lazy.from_val ConEnv.empty : path ConEnv.t Lazy.t)
 
 let set_con_map cm = con_map := cm
-let clear_con_map () = con_map := ConEnv.empty
+let clear_con_map () = con_map := Lazy.from_val ConEnv.empty
 
 let remove_hash_suffix s =
   let len = String.length s in
@@ -2028,7 +2129,7 @@ module StringSet = Set.Make(String)
 
 let vs_of_cs cs =
   let names = ConSet.fold (fun c ns ->
-      match ConEnv.find_opt c (!con_map) with
+      match ConEnv.find_opt c (Lazy.force !con_map) with
       | Some (IdP id) -> StringSet.add id ns (* avoid required simple paths *)
       | Some (DotP _) -> ns (* ignore qualified paths *)
       | None -> (* avoid other anonymous cons *)
@@ -2046,7 +2147,7 @@ let rec string_of_path p = match p with
   | DotP (p1, lab) -> string_of_path p1 ^ "." ^ lab
 
 let string_of_con c =
-  match ConEnv.find_opt c !con_map with
+  match ConEnv.find_opt c (Lazy.force !con_map) with
   | Some path -> string_of_path path
   | None ->
     let name = Cons.to_string Cfg.show_stamps Cfg.con_sep c in
@@ -2517,7 +2618,7 @@ let is_redundant_explanation t1 t2 = function
 end
 
 module type Pretty = sig
-  val set_con_map : path ConEnv.t -> unit
+  val set_con_map : path ConEnv.t Lazy.t -> unit
   val clear_con_map : unit -> unit
   val pp_lab : Format.formatter -> lab -> unit
   val pp_typ : Format.formatter -> typ -> unit
@@ -2541,7 +2642,7 @@ include MakePretty(ElideStamps)
 let _ = str := string_of_typ
 
 (* Stable signatures *)
-let stable_sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
+let stable_sub_explained ?src_fields context t1 t2 =
   with_src_field_updates_predicate_general src_fields (fun () ->
     let d = RelArg.stable_sub context in
     if rel_typ d (ref SS.empty) (ref SS.empty) t1 t2
@@ -2551,7 +2652,7 @@ let stable_sub_explained ?(src_fields = empty_srcs_tbl ()) context t1 t2 =
       | None -> Incompatible (IncompatibleTypes (context, t1, t2)))
     (fun result -> result = Compatible)
 
-let stable_sub ?(src_fields = empty_srcs_tbl ()) t1 t2 =
+let stable_sub ?src_fields t1 t2 =
   with_src_field_updates_predicate src_fields (fun () ->
     rel_typ (RelArg.stable_sub []) (ref SS.empty) (ref SS.empty) t1 t2)
 

@@ -88,6 +88,12 @@ module OrdPair : sig
   val compare : t -> t -> int
 end
 
+(* Hash tables keyed by types. Two keys are the same when they have the same
+   structure, field sources and constructors (the same constructor value, not
+   just an equal one), so a pass that rebuilds types can rebuild each distinct
+   type once and share the result. *)
+module Tbl : Hashtbl.S with type key = typ
+
 
 (* Function sorts *)
 
@@ -391,7 +397,7 @@ val string_of_obj_sort : obj_sort -> string
 val string_of_func_sort : func_sort -> string
 
 module type Pretty = sig
-  val set_con_map : path ConEnv.t -> unit
+  val set_con_map : path ConEnv.t Lazy.t -> unit
   val clear_con_map : unit -> unit
   val pp_lab : Format.formatter -> lab -> unit
   val pp_typ : Format.formatter -> typ -> unit

@@ -36,11 +36,12 @@ type stream =
   name : string;
   bytes : string;
   pos : int ref;
+  regions : bool; (* whether phrases record their regions *)
 }
 
 exception EOS
 
-let stream name bs = {name; bytes = bs; pos = ref 0}
+let stream regions name bs = {name; bytes = bs; pos = ref 0; regions}
 
 let len s = String.length s.bytes
 let pos s = !(s.pos)
@@ -85,7 +86,7 @@ let at f s =
   let left = pos s in
   let x = f s in
   let right = pos s in
-  Source.(x @@ region s left right)
+  Source.(x @@ if s.regions then region s left right else no_region)
 
 
 
@@ -511,7 +512,8 @@ and instr_block' s es =
   | _ ->
     let pos = pos s in
     let e' = instr s in
-    instr_block' s (Source.(e' @@ region s pos pos) :: es)
+    let r = if s.regions then region s pos pos else Source.no_region in
+    instr_block' s (Source.(e' @@ r) :: es)
 
 let const s =
   let c = at instr_block s in
@@ -1026,4 +1028,4 @@ let module_ s =
   }
 
 
-let decode name bs = module_ (stream name bs)
+let decode ?(regions = true) name bs = module_ (stream regions name bs)

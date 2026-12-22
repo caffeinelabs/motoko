@@ -254,6 +254,16 @@ sig
 
 
   (**
+   * Runs [f ()], during which [open_in] lists each directory at most once
+   * and checks later files in it against that listing. A nested call shares
+   * the enclosing call's listings. They are dropped when the outermost call
+   * returns or raises, so the next call sees files added or renamed in
+   * between.
+   *)
+  val with_dir_cache : (unit -> 'a) -> 'a
+
+
+  (**
    * Reads all bytes from the indicated file
    *)
   val contents : string -> string
