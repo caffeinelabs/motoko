@@ -7,6 +7,7 @@ open Source
 
 (* Notes *)
 
+(* Typing stores [note_typ] in [Type.normalize]d form, so later passes can match on its shape *)
 type typ_note = {note_typ : Type.typ; note_eff : Type.eff}
 
 let empty_typ_note = {note_typ = Type.Pre; note_eff = Type.Triv}

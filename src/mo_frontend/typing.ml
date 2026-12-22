@@ -3171,7 +3171,7 @@ and check_exp env t exp =
   assert (t <> T.Pre);
   let t' = check_exp' env (T.normalize t) exp in
   let e = A.infer_effect_exp exp in
-  exp.note <- {exp.note with note_typ = t'; note_eff = e}
+  exp.note <- {exp.note with note_typ = T.normalize t'; note_eff = e}
 
 and check_exp' env0 t exp : T.typ =
   let env = {env0 with in_prog = false; in_actor = false; context = exp.it :: env0.context } in
@@ -3568,8 +3568,7 @@ and infer_callee env exp =
     | DotCtxDot (Ok { path; func_ty; inst; _ }, _) ->
       note := Some path;
       if not env.pre then begin
-        (* Infer, since checking keeps an alias in the note, but lowering needs a manifest function type *)
-        ignore (infer_exp env path);
+        check_exp env func_ty path;
         let note_eff = A.infer_effect_exp exp in
         exp.note <- {note_typ = func_ty; note_eff}
       end;
@@ -5417,7 +5416,7 @@ and infer_dec env dec : T.typ =
     T.unit
   in
   let eff = A.infer_effect_dec dec in
-  dec.note <- {empty_typ_note with note_typ = t; note_eff = eff};
+  dec.note <- {empty_typ_note with note_typ = T.normalize t; note_eff = eff};
   t
 
 
@@ -5854,7 +5853,7 @@ let infer_import env dec = match dec.it with
     let t' = T.normalize t in
     assert (t' <> T.Pre);
     exp.note <- {note_typ = t'; note_eff = T.Triv};
-    dec.note <- {empty_typ_note with note_typ = t; note_eff = T.Triv};
+    dec.note <- {empty_typ_note with note_typ = t'; note_eff = T.Triv};
     scope
   | _ -> assert false
 
