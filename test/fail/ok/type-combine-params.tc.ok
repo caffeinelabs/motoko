@@ -1,0 +1,18 @@
+type-combine-params.mo:17.40-17.44: type error [M0096], expression of type
+  {head : Text; next : Null; one : Nat; two : Nat}
+cannot produce expected type
+  {head : Nat; next : ?glb<L1<T>, L2<T>><Nat>; one : Nat; two : Nat}
+because the type 
+  Text
+ is not compatible with type 
+  Nat
+ in `head`
+type-combine-params.mo:25.32-25.36: type error [M0096], expression of type
+  ?lub<L1<T>, L2<T>><Text>
+cannot produce expected type
+  ?lub<L1<T>, L2<T>><Nat>
+because the type 
+  Text
+ is not compatible with type 
+  Nat
+ in `head` (used by `lub<L1<T>, L2<T>>`)

@@ -460,3 +460,52 @@ do {
   let _ : [var Nat or Any] = [var] : [var Any];
   let _ : [var Nat or None] = [var] : [var Nat];
 };
+
+// Unrelated recursive types that mention type parameters
+do {
+  type L1<T> = {a : T; b : ?L1<T>; c : Nat};
+  type L2<T> = {a : T; b : ?L2<T>; d : Nat};
+  type Lub<T> = {a : T; b : ?Lub<T>};
+  type Glb<T> = {a : T; b : ?Glb<T>; c : Nat; d : Nat};
+
+  let _ : [var <T>L1<T> -> L1<T>] = do { let x =
+    [ func<T>(_ : L1<T>) : L1<T> { bot() },
+      func<T>(_ : L1<T>) : L1<T> { bot() },
+    ]; [var x[0]]
+  };
+  let _ : [var <T>Glb<T> -> Lub<T>] = do { let x =
+    [ func<T>(_ : L1<T>) : L1<T> { bot() },
+      func<T>(_ : L2<T>) : L2<T> { bot() },
+    ]; [var x[0]]
+  };
+  let _ : [var <T>L1<T> -> L1<T> and <T>L2<T> -> L2<T>] = [var] : [var <T>Lub<T> -> Glb<T>];
+  let _ : [var <A, B>(A, B) -> <C>C -> Lub<(A, B, C)>] = [var] : [var <A, B>(A, B) -> <C>C -> L1<(A, B, C)> or <A, B>(A, B) -> <C>C -> L2<(A, B, C)>];
+
+  func f<T>(x : L1<T> and L2<T>) : L1<T> or L2<T> { x };
+  let _ : [var <T>Glb<T> -> Lub<T>] = [var f];
+
+  type U<A, B> = L1<A> or L2<B>;
+  let _ : [var U<Nat, Text>] = [var] : [var {a : Any; b : ?U<Nat, Text>}];
+
+  // `A` occurs only in the bounds of `B` and `C`
+  func g<A, B <: L1<A>, C <: L2<A>>(x : B or C) : Lub<A> { x };
+  let _ : [var <A, B <: L1<A>, C <: L2<A>>Lub<A> -> Lub<A>] = [var g];
+  func h<A, B <: L1<A> and L2<A>>(x : B) : Glb<A> { x };
+  let _ : [var <A, B <: Glb<A>>B -> Glb<A>] = [var h];
+};
+
+// Constructors with bounded parameters, and types used before their definition
+do {
+  type N<T <: {a : Nat}> = {n : T};
+  type L1<T <: {a : Nat}> = {a : N<T>; b : ?L1<T>; c : Nat};
+  type L2<T <: {a : Nat}> = {a : N<T>; b : ?L2<T>; d : Nat};
+  type U = L1<Later> or L2<Later>;
+  type Later = {a : Nat; b : Text};
+  func f(x : U) : N<Later> { x.a };
+  func g<A <: {a : Nat}, B <: L1<A> or L2<A>>(x : B) : N<A> { x.a };
+  ignore (f, g);
+
+  class C(x : R<Nat>, y : R<Text>) { let xs = [x, y]; public func f() : Nat { xs.size() } };
+  type R<T> = {a : T};
+  ignore C;
+};
