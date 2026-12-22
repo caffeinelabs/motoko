@@ -174,6 +174,8 @@ fn normalizer() -> &'static Normalizer {
             (r": *0x[0-9a-fA-F]+( - <unknown>!)", ":    0x${1}"),
             (r"wasm `unreachable` instruction executed", "unreachable"),
             (r"(Error from Canister .*[^.])$", "${1}."),
+            // the module's declared minimum memory differs between release and debug RTS
+            (r"minimum Wasm memory \([0-9]+ bytes\)", "minimum Wasm memory (XXX bytes)"),
             (r"(?i)Ignore Diff:.*", "Ignore Diff: (ignored)"),
             (r"(?i)Motoko compiler \(source .*\)", "Motoko compiler (source XXX)"),
             (r"(?i)Motoko compiler [^ ]* \(source .*\)", "Motoko compiler (source XXX)"),

@@ -17,6 +17,13 @@
     (M0222, an error by default) also when an alias hides the type, as in
     `type Id<T> = T; let a : Id<async* ()> = g(); ignore a` (#6614).
 
+  * Upgrading a canister from classical to enhanced orthogonal persistence through
+    an actor class now requires
+    `(system C)(#upgrade_with_persistence { wasm_memory_persistence = #replace; canister = a })`:
+    the IC refuses to keep classical Wasm main memory for an enhanced module
+    (dfinity/ic#11168), so a plain `#upgrade a` fails there. Stable variables still
+    migrate. Documentation only; `moc` is unchanged (#6564).
+
   * bugfix: Positions after a text or character literal that spans lines are
     no longer too far left on the literal's last line (#6608).
 
