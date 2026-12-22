@@ -493,3 +493,19 @@ do {
   func h<A, B <: L1<A> and L2<A>>(x : B) : Glb<A> { x };
   let _ : [var <A, B <: Glb<A>>B -> Glb<A>] = [var h];
 };
+
+// Constructors with bounded parameters, and types used before their definition
+do {
+  type N<T <: {a : Nat}> = {n : T};
+  type L1<T <: {a : Nat}> = {a : N<T>; b : ?L1<T>; c : Nat};
+  type L2<T <: {a : Nat}> = {a : N<T>; b : ?L2<T>; d : Nat};
+  type U = L1<Later> or L2<Later>;
+  type Later = {a : Nat; b : Text};
+  func f(x : U) : N<Later> { x.a };
+  func g<A <: {a : Nat}, B <: L1<A> or L2<A>>(x : B) : N<A> { x.a };
+  ignore (f, g);
+
+  class C(x : R<Nat>, y : R<Text>) { let xs = [x, y]; public func f() : Nat { xs.size() } };
+  type R<T> = {a : T};
+  ignore C;
+};

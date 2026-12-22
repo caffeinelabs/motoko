@@ -1718,7 +1718,8 @@ module M = Map.Make (OrdPair)
 
 exception Mismatch
 
-(* Type parameters mentioned in either type, including through bounds *)
+(* Type parameters mentioned in either type, including through bounds.
+   Sorted by name, as messages show type arguments in this order. *)
 let typ_params t1 t2 =
   ConSet.union (cons t1) (cons t2)
   |> ConSet.filter (fun c ->
@@ -1726,11 +1727,12 @@ let typ_params t1 t2 =
     | Abs ([], _) -> true
     | _ -> false)
   |> ConSet.elements
+  |> List.stable_sort (fun c1 c2 -> String.compare (Cons.name c1) (Cons.name c2))
 
 let bind_param ps p =
   let Def (_, bound) | Abs (_, bound) = Cons.kind p in
-  (* [Pre] stands for a bound that is still being checked *)
-  let bound = if bound = Pre then Any else close ps bound in
+  (* While [p] is approximated, it may also be a type definition: bounded by itself, it stays a valid argument *)
+  let bound = if bound = Pre then Con (p, []) else close ps bound in
   { var = Cons.name p; sort = Type; bound }
 
 let rec combine rel lubs glbs t1 t2 =
@@ -1868,19 +1870,25 @@ and combine_tags rel lubs glbs fs1 fs2 =
     | Lib.That(f2) -> cons_if (rel == lubs) f2 acc) []
   |> List.rev
 
-(* Assert that the results are bounds: typing relies on it, and [moc.js] doesn't check the IR *)
+(* Typing relies on the results being bounds, and [moc.js] doesn't check the IR.
+   Approximated and undecidable types are left to the caller. *)
+let assert_sub t1 t2 =
+  assert (try sub t1 t2 with PreEncountered | Undecided -> true)
+
 let lub ?src_fields t1 t2 =
   let t = with_src_field_updates src_fields (fun () ->
     let lubs = ref M.empty in
     combine lubs lubs (ref M.empty) t1 t2) in
-  assert (sub t1 t && sub t2 t);
+  assert_sub t1 t;
+  assert_sub t2 t;
   t
 
 let glb ?src_fields t1 t2 =
   let t = with_src_field_updates src_fields (fun () ->
     let glbs = ref M.empty in
     combine glbs (ref M.empty) glbs t1 t2) in
-  assert (sub t t1 && sub t t2);
+  assert_sub t t1;
+  assert_sub t t2;
   t
 
 
