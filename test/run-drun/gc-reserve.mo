@@ -49,15 +49,27 @@ actor {
     }
   };
 
+  func fill(holder : Holder.Holder) : async () {
+    try { while true { await holder.allocate(1) } } catch _ {}
+  };
+
+  // Updates that don't need new memory start and advance the GC.
+  func retry(holder : Holder.Holder, count : Nat, attempts : Nat) : async () {
+    var i = 0;
+    while i < attempts {
+      try { return await holder.allocate(count) } catch _ {};
+      await holder.ping();
+      i += 1
+    };
+    assert false
+  };
+
   public func fillToLimit() : async () {
     let holder = await installWithLimit(1000, 512 * MB);
     // From 64 MB, the canister asks the IC for its limit. The IC answers in call order.
     await holder.allocate(10);
     await setLimit(holder, 512 * MB);
-    var filling = true;
-    while filling {
-      try { await holder.allocate(1) } catch _ { filling := false }
-    };
+    await fill(holder);
     await succeeds("update at limit", func() : async () { await holder.ping() });
     await succeeds("callback at limit", func() : async () { await holder.allocateInCallback() });
     await succeeds("update after callback", func() : async () { await holder.ping() });
@@ -65,31 +77,22 @@ actor {
     await succeeds("upgrade at limit", func() : async () {
       ignore await (system Holder.Holder)(#upgrade holder)(1000)
     });
+    await holder.clear();
+    await succeeds("allocation after clear", func() : async () { await retry(holder, 20, 2000) });
+    await fill(holder);
     // The new limit applies right away, although the canister has not asked for it yet.
     await setLimit(holder, 1024 * MB);
-    await succeeds("allocation after raising the limit", func() : async () { await holder.allocate(10) });
-    await holder.clear();
-    await succeeds("GC after clear", func() : async () { await collect(holder) });
-    await succeeds("allocation after GC", func() : async () { await holder.allocate(20) })
+    await succeeds("allocation after raising the limit", func() : async () { await holder.allocate(10) })
   };
 
-  // Allocates 512 MB of live data and then replaces it.
+  // Allocates 512 MB of live data and then replaces it. No other message advances the GC.
   public func collectBeforeLimit() : async () {
     let slots = 64;
     let holder = await installWithLimit(slots, 1024 * MB);
     var allocated = 0;
-    var consecutiveFailures = 0;
-    while allocated < 2 * slots {
-      try {
-        await holder.allocate(2);
-        allocated += 2;
-        consecutiveFailures := 0
-      } catch _ {
-        consecutiveFailures += 1;
-        assert consecutiveFailures < 50;
-        // Updates that don't need new memory advance the GC.
-        await holder.ping()
-      }
+    while allocated < 3 * slots {
+      await holder.allocate(1);
+      allocated += 1
     };
     Prim.debugPrint("replaced live data: ok")
   }

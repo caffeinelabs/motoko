@@ -6260,24 +6260,22 @@ module RTS_Exports = struct
     });
 
     (* The free memory that allocations have to leave to the GC, see `GcReserve` in the RTS:
-       * Full (2): In update and init state.
-       * Minimum (1): In callbacks and upgrades, which can use the rest of the full reserve.
+       * Full (3): In updates and the first initialization.
+       * Upgrade (2): In the initialization and post-upgrade of an upgrade.
+       * Callback (1): In callbacks and pre-upgrade.
        * None (0): Otherwise, such as in queries and explicit (de)stabilization. *)
     let gc_reserve_level_fi = E.add_fun env "gc_reserve_level" (
       Func.of_body env [] [I32Type] (fun env ->
-        let full_unless get_exception =
+        let if_in state then_ else_ =
+          Lifecycle.is_in env state ^^
+          E.if1 I32Type then_ else_ in
+        let full_unless get_exception level =
           get_exception env ^^
-          E.if1 I32Type (compile_const_32 1l) (compile_const_32 2l) in
-        Lifecycle.(is_in env InUpdate) ^^
-        E.if1 I32Type
-          (full_unless IC.get_in_callback)
-          (Lifecycle.(is_in env InInit) ^^
-           E.if1 I32Type
-             (full_unless IC.get_run_post_upgrade)
-             (Lifecycle.(is_in env InPreUpgrade) ^^
-              Lifecycle.(is_in env InPostUpgrade) ^^
-              G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
-              Bool.to_rts_int32))
+          E.if1 I32Type (compile_const_32 level) (compile_const_32 3l) in
+        if_in Lifecycle.InUpdate (full_unless IC.get_in_callback 1l)
+          (if_in Lifecycle.InInit (full_unless IC.get_run_post_upgrade 2l)
+             (if_in Lifecycle.InPostUpgrade (compile_const_32 2l)
+                (if_in Lifecycle.InPreUpgrade (compile_const_32 1l) (compile_const_32 0l))))
       )
     ) in
     E.add_export env (nr {

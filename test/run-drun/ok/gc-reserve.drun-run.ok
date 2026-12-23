@@ -5,9 +5,8 @@ debug.print: callback at limit: ok
 debug.print: update after callback: ok
 debug.print: GC at limit: ok
 debug.print: upgrade at limit: ok
+debug.print: allocation after clear: ok
 debug.print: allocation after raising the limit: ok
-debug.print: GC after clear: ok
-debug.print: allocation after GC: ok
 ingress Completed: Reply: 0x4449444c0000
 debug.print: replaced live data: ok
 ingress Completed: Reply: 0x4449444c0000

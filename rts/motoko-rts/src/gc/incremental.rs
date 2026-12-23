@@ -65,9 +65,15 @@ unsafe fn schedule_incremental_gc<M: Memory>(mem: &mut M) {
         MEMORY_LIMIT_REQUESTED = true;
     }
     if running || starting {
+        ALLOCATION_STEPS = scheduling::allocation_steps();
         incremental_gc(mem);
+        ALLOCATION_STEPS = 0;
     }
+    scheduling::record_message(running || starting);
 }
+
+/// Additional time for the current GC increment, see `scheduling::allocation_steps`.
+static mut ALLOCATION_STEPS: usize = 0;
 
 /// Whether the generated code should ask the IC for the memory limit at the end of the message.
 #[cfg(feature = "ic")]
@@ -245,7 +251,8 @@ impl<'a, M: Memory + 'a> IncrementalGC<'a, M> {
         let limit = usize::saturating_add(
             INCREMENT_BASE_LIMIT,
             usize::saturating_mul(state.allocation_count, INCREMENT_ALLOCATION_FACTOR),
-        );
+        )
+        .saturating_add(ALLOCATION_STEPS);
         state.allocation_count = 0;
         let time = BoundedTime::new(limit);
         IncrementalGC { mem, state, time }
@@ -368,12 +375,8 @@ unsafe fn pre_write_barrier<M: Memory>(mem: &mut M, state: &mut State, overwritt
     if state.phase() == Phase::Mark {
         let base_address = state.partitioned_heap.base_address();
         if overwritten_value.points_to_or_beyond(base_address) {
-            let mut time = BoundedTime::new(0);
-            let mut increment = MarkIncrement::instance(mem, state, &mut time);
-
             debug_assert_ne!(overwritten_value, NULL_POINTER);
-
-            increment.mark_object(overwritten_value);
+            mark_in_barrier(mem, state, overwritten_value);
         }
     }
 }
@@ -389,11 +392,19 @@ unsafe fn pre_read_barrier<M: Memory>(mem: &mut M, state: &mut State, value: Val
     if state.phase() == Phase::Mark {
         let base_address = state.partitioned_heap.base_address();
         if value.points_to_or_beyond(base_address) {
-            let mut time = BoundedTime::new(0);
-            let mut increment = MarkIncrement::instance(mem, state, &mut time);
-            increment.mark_object(value);
+            mark_in_barrier(mem, state, value);
         }
     }
+}
+
+/// The mark stack may need to grow. Like a GC increment, use the memory reserve for this, such that
+/// a program can still drop its data when the heap is full.
+unsafe fn mark_in_barrier<M: Memory>(mem: &mut M, state: &mut State, value: Value) {
+    debug_assert!(!RUNNING_GC_INCREMENT);
+    RUNNING_GC_INCREMENT = true;
+    let mut time = BoundedTime::new(0);
+    MarkIncrement::instance(mem, state, &mut time).mark_object(value);
+    RUNNING_GC_INCREMENT = false;
 }
 
 /// Allocation barrier to be called AFTER a new object allocation.
@@ -532,9 +543,13 @@ pub unsafe fn set_incremental_gc_state(state: Option<State>) {
 pub enum GcReserve {
     /// GC increments and queries can use the entire reserve.
     None,
-    /// Callbacks and upgrades only leave what the GC needs to make progress.
-    Minimum,
-    /// Updates and initialization keep the full reserve.
+    /// Callbacks and pre-upgrade only leave what the GC needs to make progress. The IC does not
+    /// enforce the memory limit.
+    Callback,
+    /// Initialization and post-upgrade during an upgrade also leave the minimum, but the IC enforces
+    /// the memory limit.
+    Upgrade,
+    /// Updates and the first initialization keep the full reserve.
     Full,
 }
 
@@ -545,7 +560,8 @@ pub(crate) unsafe fn required_gc_reserve() -> GcReserve {
     }
     match crate::memory::ic::gc_reserve_level() {
         0 => GcReserve::None,
-        1 => GcReserve::Minimum,
+        1 => GcReserve::Callback,
+        2 => GcReserve::Upgrade,
         _ => GcReserve::Full,
     }
 }

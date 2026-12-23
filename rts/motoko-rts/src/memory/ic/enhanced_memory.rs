@@ -31,7 +31,7 @@ fn allocated_memory() -> usize {
 }
 
 /// The memory limit as last reported by the IC, or `None` if it is not yet known.
-/// The limit can change at any time. More allocated memory proves that it has been raised.
+/// The limit can change at any time. More allocated memory indicates that it has been raised.
 pub(crate) unsafe fn known_memory_limit() -> Option<usize> {
     match get_wasm_memory_limit() {
         0 => None,
@@ -58,14 +58,23 @@ pub(crate) unsafe fn grow_memory(ptr: usize) {
     let heap = get_partitioned_heap();
     let demand = match required_gc_reserve() {
         GcReserve::None => ptr,
-        GcReserve::Minimum => {
+        GcReserve::Callback => {
             // The IC does not enforce the limit in callbacks, but rejects all later updates if a
             // callback exceeds it. Therefore, check the limit instead of growing by the reserve.
-            let demand = max(ptr, heap.used_size() + heap.gc_reserve(GcReserve::Minimum));
+            let demand = max(ptr, heap.used_size() + heap.gc_reserve(GcReserve::Callback));
             if known_memory_limit().is_some_and(|limit| demand > limit) {
                 rts_trap_with("Cannot grow memory");
             }
             ptr
+        }
+        GcReserve::Upgrade => {
+            let demand = heap.used_size() + heap.gc_reserve(GcReserve::Upgrade);
+            if known_memory_limit().is_some_and(|limit| demand > limit) {
+                // The limit may have been raised. Let the IC check it.
+                max(ptr, demand)
+            } else {
+                ptr
+            }
         }
         GcReserve::Full => {
             let reserve = heap.gc_reserve(GcReserve::Full);

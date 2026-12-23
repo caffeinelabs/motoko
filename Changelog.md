@@ -5,18 +5,21 @@
 * motoko (`moc`)
 
   * bugfix: A canister no longer gets stuck when it fills its Wasm memory up to its
-    `wasm_memory_limit`. The GC now keeps enough free memory to run below any limit,
+    `wasm_memory_limit`. The GC now keeps enough free memory to run below the limit,
     and canisters with a limit of 4 GiB or more can use more of it (#6617).
 
     To know the limit, a canister with more than 64 MB of heap now calls
     `canister_status` on itself whenever a GC run starts. Your messages don't wait
     for this call, but upgrading a canister without stopping it can fail while the
     call is outstanding, which is usually for one or two rounds. Stop the canister
-    before the upgrade, or retry.
+    before you upgrade or reinstall it, or retry the upgrade.
 
     Allocation now fails before the limit instead of at the limit: with the default
-    limit of 3 GiB, at 2.5 to 2.8 GiB of heap. To recover a canister that is already
-    stuck, raise its `wasm_memory_limit`.
+    limit of 3 GiB, from 2.1 to 2.6 GiB of heap, and with a limit of 256 MiB, at about
+    125 MB. If your canister uses more, raise its `wasm_memory_limit` before the
+    upgrade. This also recovers a canister that is already stuck. If you use
+    `lowmemory`, set `wasm_memory_threshold` to more than the memory that the GC
+    keeps free, for example to 1 GiB with the default limit.
 
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires

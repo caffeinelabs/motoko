@@ -104,6 +104,9 @@ const EVACUATION_RESERVE: usize = 12;
 /// often than without a reserve at the default limit of 3 GB.
 const EVACUATION_RESERVE_LIMIT_FRACTION: usize = 6;
 
+/// The mark stack is assumed to need at most this fraction of the heap.
+const MARK_STACK_FRACTION: usize = 8;
+
 /// Heap partition of size `PARTITION_SIZE`.
 /// Use a long-term representation by relying on C layout.
 #[repr(C)]
@@ -560,15 +563,26 @@ impl PartitionedHeap {
         let worst_case_partitions = (2 * pending_partitions).saturating_sub(1);
         let evacuation_partitions = match reserve {
             GcReserve::None => return 0,
-            GcReserve::Full if !self.gc_running => {
+            GcReserve::Full if !self.evacuating => {
                 let limit = assumed_memory_limit() / PARTITION_SIZE;
-                (limit / EVACUATION_RESERVE_LIMIT_FRACTION).clamp(2, EVACUATION_RESERVE)
+                let reserve =
+                    (limit / EVACUATION_RESERVE_LIMIT_FRACTION).clamp(2, EVACUATION_RESERVE);
+                if self.gc_running {
+                    // While marking, updates can use what the mark stack does not need. The stack
+                    // needs up to one word per object, for example for a linked list.
+                    let mark_stack = self.used_partitions().div_ceil(MARK_STACK_FRACTION);
+                    mark_stack.clamp(2, reserve)
+                } else {
+                    reserve
+                }
             }
-            // A running GC only needs to finish, such that updates can use the rest of the reserve.
-            // Keep one more partition for callbacks.
-            GcReserve::Full => max(worst_case_partitions, 1) + 1,
+            // The evacuation only needs to finish, such that updates can use the rest of the
+            // reserve. Keep one more partition for callbacks.
+            GcReserve::Full => worst_case_partitions + 1,
             // Not always the worst case, as a trap in a callback can break the program logic.
-            GcReserve::Minimum => max(min(pending_partitions + 1, worst_case_partitions), 1),
+            GcReserve::Callback | GcReserve::Upgrade => {
+                max(min(pending_partitions + 1, worst_case_partitions), 1)
+            }
         };
 
         // Each partition needs a mark bitmap, including those allocated during the GC run.
@@ -785,8 +799,9 @@ impl PartitionedHeap {
         );
         let ranked_partitions = self.rank_partitions_by_garbage(mem);
         // Do not use all free partitions for evacuation.
-        // Leave a reserve for mutator allocations during a GC run.
-        const EVACUATION_FRACTION: usize = 2;
+        // In the worst case, the evacuation needs twice the planned size, see `gc_reserve`. Leave the
+        // rest for mutator allocations, as a trapped message does not advance the GC.
+        const EVACUATION_FRACTION: usize = 3;
         let available_partitions = min(
             self.free_partitions,
             (assumed_memory_limit() / PARTITION_SIZE).saturating_sub(self.used_partitions()),
