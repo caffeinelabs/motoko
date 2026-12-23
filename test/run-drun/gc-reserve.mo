@@ -7,19 +7,24 @@ import Holder "gc-reserve/holder";
 actor {
   let MB = 1024 * 1024;
 
-  func installWithLimit(slots : Nat, limit : Nat) : async Holder.Holder {
-    Cycles.add<system>(20_000_000_000_000);
-    let holder = await Holder.Holder(slots);
-    let ic00 = actor "aaaaa-aa" : actor {
-      update_settings : shared {
-        canister_id : Principal;
-        settings : { wasm_memory_limit : ?Nat }
-      } -> async ()
-    };
+  let ic00 = actor "aaaaa-aa" : actor {
+    update_settings : shared {
+      canister_id : Principal;
+      settings : { wasm_memory_limit : ?Nat }
+    } -> async ()
+  };
+
+  func setLimit(holder : Holder.Holder, limit : Nat) : async () {
     await ic00.update_settings({
       canister_id = Prim.principalOfActor(holder);
       settings = { wasm_memory_limit = ?limit }
-    });
+    })
+  };
+
+  func installWithLimit(slots : Nat, limit : Nat) : async Holder.Holder {
+    Cycles.add<system>(20_000_000_000_000);
+    let holder = await Holder.Holder(slots);
+    await setLimit(holder, limit);
     holder
   };
 
@@ -46,6 +51,9 @@ actor {
 
   public func fillToLimit() : async () {
     let holder = await installWithLimit(1000, 512 * MB);
+    // From 64 MB, the canister asks the IC for its limit. The IC answers in call order.
+    await holder.allocate(10);
+    await setLimit(holder, 512 * MB);
     var filling = true;
     while filling {
       try { await holder.allocate(1) } catch _ { filling := false }
@@ -57,6 +65,9 @@ actor {
     await succeeds("upgrade at limit", func() : async () {
       ignore await (system Holder.Holder)(#upgrade holder)(1000)
     });
+    // The new limit applies right away, although the canister has not asked for it yet.
+    await setLimit(holder, 1024 * MB);
+    await succeeds("allocation after raising the limit", func() : async () { await holder.allocate(10) });
     await holder.clear();
     await succeeds("GC after clear", func() : async () { await collect(holder) });
     await succeeds("allocation after GC", func() : async () { await holder.allocate(20) })

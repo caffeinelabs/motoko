@@ -1232,6 +1232,8 @@ module RTS = struct
     add_rts_import "alloc_words" [I64Type] [I64Type];
     add_rts_import "get_total_allocations" [] [I64Type];
     add_rts_import "get_heap_size" [] [I64Type];
+    add_rts_import "take_memory_limit_request" [] [I32Type];
+    add_rts_import "set_memory_limit" [I64Type] [];
     add_rts_import "alloc_blob" [I64Type; I64Type] [I64Type];
     add_rts_import "alloc_array" [I64Type; I64Type] [I64Type];
     add_rts_import "read_persistence_version" [] [I64Type];
@@ -4886,7 +4888,8 @@ module IC = struct
     E.add_global64 env "__call_perform_status" Mutable 0L;
     E.add_global64 env "__call_perform_message" Mutable 0L;
     E.add_global64 env "__run_post_upgrade" Mutable 0L;
-    E.add_global64 env "__in_callback" Mutable 0L
+    E.add_global64 env "__in_callback" Mutable 0L;
+    E.add_global64 env "__memory_limit_requested" Mutable 0L
     (* NB: __call_perform_message is not a root so text contents *must* be static *)
 
   let get_call_perform_status env =
@@ -4905,6 +4908,10 @@ module IC = struct
     G.i (GlobalGet (nr (E.get_global env "__in_callback")))
   let set_in_callback env =
     G.i (GlobalSet (nr (E.get_global env "__in_callback")))
+  let get_memory_limit_requested env =
+    G.i (GlobalGet (nr (E.get_global env "__memory_limit_requested")))
+  let set_memory_limit_requested env =
+    G.i (GlobalSet (nr (E.get_global env "__memory_limit_requested")))
 
   let init_globals env =
     Blob.lit env Tagged.T "" ^^
@@ -5265,6 +5272,8 @@ module IC = struct
       E.if0
        (G.nop)
        (ContinuationTable.count env ^^
+          get_memory_limit_requested env ^^
+          G.i (Binary (Wasm_exts.Values.I64 I64Op.Or)) ^^
           E.then_trap_with env "canister_pre_upgrade attempted with outstanding message callbacks (try stopping the canister before upgrade)") ^^
       (* call pre_upgrade expression & any system method *)
       (G.i (Call (nr (E.built_in env "pre_exp")))) ^^
@@ -9673,6 +9682,93 @@ module GCRoots = struct
     )
 end (* GCRoots *)
 
+(* The GC needs to know the `wasm_memory_limit` of the canister. There is no system call for it,
+   so the canister asks the management canister whenever a scheduled GC run starts. *)
+module MemoryLimit = struct
+  let reply_callback_name = "@memory_limit_reply_callback"
+  let reject_callback_name = "@memory_limit_reject_callback"
+  let cleanup_callback_name = "@memory_limit_cleanup_callback"
+
+  let callback env name =
+    compile_unboxed_const (Wasm.I64_convert.extend_i32_u (E.add_fun_ptr env (E.built_in env name)))
+
+  let request_completed env =
+    compile_unboxed_zero ^^ IC.set_memory_limit_requested env
+
+  let define_callbacks env =
+    (* All callbacks stay in lifecycle state `Idle`: Decoding the reply must work without the GC
+       reserve, as the limit may have been raised for a full canister. *)
+    Func.define_built_in env reply_callback_name ["env", I64Type] [] (fun env ->
+      request_completed env ^^
+      (* Do not touch the heap during an explicit stabilization. *)
+      Lifecycle.(is_in env Idle) ^^
+      E.if0
+        begin
+          let settings = Type.(obj Object ["wasm_memory_limit", nat]) in
+          let status = Type.(obj Object ["settings", settings]) in
+          Serialization.deserialize env [status] ^^
+          Object.load_idx env status "settings" ^^
+          Object.load_idx env settings "wasm_memory_limit" ^^
+          BigNum.to_word64 env ^^
+          E.call_rts env "set_memory_limit"
+        end
+        G.nop);
+    (* If the call fails, keep the last known limit and ask again on the next GC run. *)
+    Func.define_built_in env reject_callback_name ["env", I64Type] [] request_completed;
+    (* Only runs if a callback traps. *)
+    Func.define_built_in env cleanup_callback_name ["env", I64Type] [] request_completed
+
+  (* Must not trap nor allocate on the heap, as this would revert the message of the user. *)
+  let send env =
+    (* `(record { canister_id = <self> })`, up to the length of the principal. *)
+    let arg_prefix = "DIDL\x01\x6c\x01\xb3\xc4\xb1\xf2\x04\x68\x01\x00\x01" in
+    let set_len, get_len = new_local env "len" in
+    (* The management canister is the empty principal. *)
+    compile_unboxed_zero ^^ compile_unboxed_zero ^^
+    Blob.lit_ptr_len env Tagged.T "canister_status" ^^
+    callback env reply_callback_name ^^ compile_unboxed_zero ^^
+    callback env reject_callback_name ^^ compile_unboxed_zero ^^
+    IC.system_call env "call_new" ^^
+    callback env cleanup_callback_name ^^ compile_unboxed_zero ^^
+    IC.system_call env "call_on_cleanup" ^^
+    (* Do not hold up stopping or upgrading the canister for longer than this many seconds. *)
+    compile_const_32 60l ^^
+    IC.system_call env "call_with_best_effort_response" ^^
+    Blob.lit_ptr_len env Tagged.B arg_prefix ^^
+    IC.system_call env "call_data_append" ^^
+    IC.system_call env "canister_self_size" ^^ set_len ^^
+    (* One length byte and at most 29 bytes for the principal. *)
+    Stack.with_words env "principal" 4L (fun get_principal ->
+      get_principal ^^
+      get_len ^^ G.i (Convert (Wasm_exts.Values.I32 I32Op.WrapI64)) ^^
+      G.i (Store {ty = I32Type; align = 0; offset = 0L; sz = Some Wasm_exts.Types.Pack8}) ^^
+      get_principal ^^ compile_add_const 1L ^^
+      compile_unboxed_zero ^^
+      get_len ^^
+      IC.system_call env "canister_self_copy" ^^
+      get_principal ^^
+      get_len ^^ compile_add_const 1L ^^
+      IC.system_call env "call_data_append") ^^
+    (* If the call cannot be performed, for example due to a low cycle balance, ask again on the
+       next GC run. *)
+    IC.system_call env "call_perform" ^^
+    G.i (Test (Wasm_exts.Values.I32 I32Op.Eqz)) ^^
+    Bool.from_rts_int32 ^^
+    IC.set_memory_limit_requested env
+
+  let request env =
+    match E.mode env with
+    | Flags.ICMode ->
+      Func.share_code0 Func.Never env "request_memory_limit" [] (fun env ->
+        E.call_rts env "take_memory_limit_request" ^^
+        Bool.from_rts_int32 ^^
+        IC.get_memory_limit_requested env ^^
+        compile_test I64Op.Eqz ^^
+        G.i (Binary (Wasm_exts.Values.I64 I64Op.And)) ^^
+        E.if0 (send env) G.nop)
+    | Flags.WASIMode -> G.nop
+end (* MemoryLimit *)
+
 (* This comes late because it also deals with messages *)
 module FuncDec = struct
   let bind_args env ae0 first_arg args =
@@ -9725,7 +9821,8 @@ module FuncDec = struct
           G.nop
           begin
             GC.collect_garbage env ^^
-            Lifecycle.(trans env Idle)
+            Lifecycle.(trans env Idle) ^^
+            MemoryLimit.request env
           end
       | Type.Shared Type.Query ->
         Lifecycle.(trans env PostQuery)
@@ -14164,7 +14261,7 @@ let compile mode ~(enhanced_migration:string option) rts (prog : Ir.prog) : Wasm
   BlobDedup.define_hook env;
 
   begin match E.mode env with
-  | Flags.ICMode -> IC.export_init env
+  | Flags.ICMode -> MemoryLimit.define_callbacks env; IC.export_init env
   | Flags.WASIMode -> IC.export_wasi_start env
   end;
   conclude_module env set_serialization_globals

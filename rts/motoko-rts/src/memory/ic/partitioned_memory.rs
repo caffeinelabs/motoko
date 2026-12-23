@@ -29,6 +29,6 @@ impl Memory for IcMemory {
 
     #[inline(never)]
     unsafe fn grow_memory(&mut self, ptr: usize) {
-        super::allocate_wasm_memory(Bytes(ptr));
+        super::enhanced_memory::grow_memory(ptr);
     }
 }

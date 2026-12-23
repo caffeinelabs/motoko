@@ -117,15 +117,23 @@ However, more specific handling is required for the Rust-implemented runtime sys
 As an optimization, the top-level `null` pointer is represented as a constant sentinel value pointing to the last unallocated Wasm page. This allows fast null tests without involving forwarding pointer resolution of potential non-null comparand pointers.
 
 ### Memory Capacity
-The canister has no knowledge of the maximum allocatable Wasm main memory, as there is no IC API call to query it. The limit is the smaller of:
+Two different bounds apply to the Wasm main memory of a canister:
 
-* The maximum memory that the IC offers in 64-bit address space, which may increase in future IC releases. `memory.grow` returns an error beyond this limit.
-* The `wasm_memory_limit` in the canister settings, 3 GiB by default. `memory.grow` traps beyond this limit, such that the limit cannot be probed. The IC enforces it for updates and initialization, but not for queries, callbacks, timers, and heartbeats. However, it rejects all updates of a canister that already exceeds the limit.
+* The memory limit: The canister setting `wasm_memory_limit`, 3 GB by default. Controllers can change it at any time. If an update, an initialization, or a post-upgrade hook exceeds the limit, the IC reverts the entire message.
+* The memory capacity: The maximum memory of any 64-bit canister, which can increase in future IC releases. Growing the memory beyond the capacity fails without reverting the message.
 
-Therefore, the runtime system only relies on memory that is already allocated:
+There is no system call for either of them. The canister asks the management canister for its memory limit (`canister_status`) and determines the capacity by probing, that is, by growing the memory. Probing beyond the memory limit would revert the message.
 
-* GC reserve (strict): When a heap allocation uses a new partition, the runtime system ensures that enough free partitions remain in allocated memory for a GC run to start and finish. Otherwise, the allocation traps. The reserve contains the mark bitmaps and the evacuation space, which is a quarter of the used partitions and at most 768 MB. The GC limits its evacuations to the free partitions in allocated memory. Heaps that fit in the first partition (64 MB) have no reserve. Callbacks and upgrades can use the reserve down to the minimum that the GC needs to make progress. Queries can use the entire reserve.
-* GC scheduling (heuristic): The GC runs more frequently when the heap size plus the GC reserve approaches the size of the allocated memory, because the next memory growth may fail. For small heaps below 1 GB of memory, the GC only considers whether 1 GB is becoming scarce. The highest frequency applies when the maximum memory of the IC is becoming scarce.
+#### Asking for the memory limit
+The generated code sends the call at the end of an update or callback in which a scheduled GC run starts, and before that as soon as the heap has reached the size of one partition while the limit is still unknown. The user message does not wait for the answer. The answer is stored in the persistent metadata, such that it is available right after an upgrade. Until the first answer, the runtime system assumes the default limit.
+
+The runtime system only relies on the last known limit as a hint. The limit can have changed since, and the call can fail. In this case, the canister keeps the last known limit and asks again on the next GC run.
+
+While the call is outstanding, the canister rejects an upgrade unless it is stopped, as for any other call. The new program version does not have the callback of the old version. The call uses a best-effort response, such that it never holds up stopping or upgrading a canister for longer than 60 seconds.
+
+#### Using the memory limit
+* GC reserve (strict): An update must leave enough free memory for a GC run to start and finish, even if the heap is full. The reserve is one sixth of the memory limit, but at least 128 MB and at most 768 MB, plus space for the mark bitmaps. While the GC is running, updates can use the part of the reserve that the GC run does not need any more. Callbacks can always use this part, because a trap in a callback can break the program logic. If an allocation exceeds the last known limit including the reserve, the runtime system grows the memory by the reserve, such that the IC checks the actual limit. Above 4 GB, the runtime system also allocates the reserve in advance, because the capacity of the IC may be lower than the memory limit.
+* GC scheduling (heuristic): Far below the memory limit, the heap growth relative to the heap size determines when a GC run starts, independent of the limit. When the heap growth has consumed most of the free memory below the limit, a GC run starts earlier. The capacity is only probed below the memory limit, in multiples of 2 GB. If probing fails, the critical high-frequency GC scheduling rate is activated.
 
 ### Migration Path
 When migrating from the old serialization-based stabilization to the new persistent heap, the old data is deserialized one last time from stable memory and then placed in the new persistent heap layout. Once operating on the persistent heap, the system should prevent downgrade attempts to the old serialization-based persistence. 

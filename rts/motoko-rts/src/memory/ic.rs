@@ -19,7 +19,8 @@ pub(crate) unsafe fn get_aligned_heap_base() -> usize {
 /// `Memory` implementation allocates in Wasm heap with Wasm `memory.grow` instruction.
 pub struct IcMemory;
 
-/// Grow memory without ensuring the GC reserve.
+/// Grow memory without memory reserve (except the last WASM page).
+/// Used during RTS initialization.
 pub(crate) unsafe fn allocate_wasm_memory(memory_size: crate::types::Bytes<usize>) {
     enhanced_memory::allocate_wasm_memory(memory_size);
 }

@@ -68,6 +68,9 @@ struct PersistentMetadata {
     /// This is for the purpose of multi-migration tracking such that a single migration function
     /// cannot be executed multiple times, removing the risk of data loss.
     migration_functions: Value,
+    /// The canister's `wasm_memory_limit` as last reported by the IC, in bytes. Zero if not yet known,
+    /// which is also the value after upgrading from an RTS version without this field.
+    wasm_memory_limit: u64,
 }
 
 /// Location of the persistent metadata. Prereserved and fixed forever.
@@ -120,6 +123,7 @@ impl PersistentMetadata {
         (*self).dedup_table = NULL_POINTER;
         // Initialize the migration functions list as the null pointer.
         (*self).migration_functions = NULL_POINTER;
+        (*self).wasm_memory_limit = 0;
     }
 }
 
@@ -404,4 +408,13 @@ pub(crate) unsafe fn set_migration_functions_ptr<M: Memory>(
         &mut (*metadata).migration_functions,
         migration_functions,
     );
+}
+
+/// The last known `wasm_memory_limit` in bytes, or zero if it is not yet known.
+pub(crate) unsafe fn get_wasm_memory_limit() -> u64 {
+    (*PersistentMetadata::get()).wasm_memory_limit
+}
+
+pub(crate) unsafe fn set_wasm_memory_limit(limit: u64) {
+    (*PersistentMetadata::get()).wasm_memory_limit = limit;
 }

@@ -60,9 +60,23 @@ unsafe fn schedule_incremental_gc<M: Memory>(mem: &mut M) {
     #[cfg(debug_assertions)]
     assert_eq!(get_running_gc(), (state.phase() != Phase::Pause) as i32);
     let running = state.phase() != Phase::Pause;
-    if running || scheduling::should_start_gc() {
+    let starting = !running && scheduling::should_start_gc();
+    if starting || scheduling::needs_memory_limit() {
+        MEMORY_LIMIT_REQUESTED = true;
+    }
+    if running || starting {
         incremental_gc(mem);
     }
+}
+
+/// Whether the generated code should ask the IC for the memory limit at the end of the message.
+#[cfg(feature = "ic")]
+static mut MEMORY_LIMIT_REQUESTED: bool = false;
+
+#[cfg(feature = "ic")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn take_memory_limit_request() -> bool {
+    core::mem::replace(&mut *(&raw mut MEMORY_LIMIT_REQUESTED), false)
 }
 
 #[ic_mem_fn(ic_only)]
@@ -518,16 +532,14 @@ pub unsafe fn set_incremental_gc_state(state: Option<State>) {
 pub enum GcReserve {
     /// GC increments and queries can use the entire reserve.
     None,
-    /// Callbacks and upgrades only leave what the GC needs to make progress. The IC does not
-    /// enforce `wasm_memory_limit` in callbacks, but rejects all later updates if a callback
-    /// exceeds it. Callbacks should thus use the reserve instead of growing the memory.
+    /// Callbacks and upgrades only leave what the GC needs to make progress.
     Minimum,
     /// Updates and initialization keep the full reserve.
     Full,
 }
 
 #[cfg(feature = "ic")]
-unsafe fn required_gc_reserve() -> GcReserve {
+pub(crate) unsafe fn required_gc_reserve() -> GcReserve {
     if RUNNING_GC_INCREMENT {
         return GcReserve::None;
     }
@@ -536,10 +548,4 @@ unsafe fn required_gc_reserve() -> GcReserve {
         1 => GcReserve::Minimum,
         _ => GcReserve::Full,
     }
-}
-
-/// For RTS unit testing only.
-#[cfg(not(feature = "ic"))]
-unsafe fn required_gc_reserve() -> GcReserve {
-    GcReserve::None
 }
