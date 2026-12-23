@@ -78,7 +78,7 @@ pub unsafe fn should_start_gc() -> bool {
     // data, so also start a GC run after enough messages.
     let minimum_growth = absolute_growth + MESSAGES_SINCE_GC * MINIMUM_MESSAGE_GROWTH;
     minimum_growth as f64 / heap_size.as_usize() as f64 > CRITICAL_GROWTH_THRESHOLD
-        && is_close_to_limit(absolute_growth)
+        && is_close_to_limit(minimum_growth)
 }
 
 /// Close to the limit, count each message as at least this heap growth.
@@ -97,7 +97,8 @@ pub unsafe fn record_message(gc_running: bool) {
 
 /// Additional time for a GC increment, in proportion to the size of the allocations in this message.
 /// A GC run takes about one step per four bytes of the heap. Therefore, it finishes before new
-/// allocations have consumed about a quarter of the free memory below the limit.
+/// allocations have consumed about a quarter of the free memory below the limit, unless a message
+/// reaches `MAXIMUM_STEPS`, which keeps the increment far below the instruction limit.
 pub unsafe fn allocation_steps() -> usize {
     const MAXIMUM_STEPS: usize = 100_000_000;
     let (Some(limit), true) = (assumed_memory_limit(), RECORDED_ALLOCATIONS > 0) else {

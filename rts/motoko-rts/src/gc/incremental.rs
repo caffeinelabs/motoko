@@ -543,11 +543,9 @@ pub unsafe fn set_incremental_gc_state(state: Option<State>) {
 pub enum GcReserve {
     /// GC increments and queries can use the entire reserve.
     None,
-    /// Callbacks and pre-upgrade only leave what the GC needs to make progress. The IC does not
-    /// enforce the memory limit.
+    /// Callbacks only leave a minimum. The IC does not enforce the memory limit.
     Callback,
-    /// Initialization and post-upgrade during an upgrade also leave the minimum, but the IC enforces
-    /// the memory limit.
+    /// Upgrades also leave the minimum. The IC enforces the memory limit at the end.
     Upgrade,
     /// Updates and the first initialization keep the full reserve.
     Full,

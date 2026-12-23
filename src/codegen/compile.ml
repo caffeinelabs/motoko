@@ -6261,8 +6261,8 @@ module RTS_Exports = struct
 
     (* The free memory that allocations have to leave to the GC, see `GcReserve` in the RTS:
        * Full (3): In updates and the first initialization.
-       * Upgrade (2): In the initialization and post-upgrade of an upgrade.
-       * Callback (1): In callbacks and pre-upgrade.
+       * Upgrade (2): In pre-upgrade, post-upgrade, and the initialization of an upgrade.
+       * Callback (1): In callbacks.
        * None (0): Otherwise, such as in queries and explicit (de)stabilization. *)
     let gc_reserve_level_fi = E.add_fun env "gc_reserve_level" (
       Func.of_body env [] [I32Type] (fun env ->
@@ -6275,7 +6275,7 @@ module RTS_Exports = struct
         if_in Lifecycle.InUpdate (full_unless IC.get_in_callback 1l)
           (if_in Lifecycle.InInit (full_unless IC.get_run_post_upgrade 2l)
              (if_in Lifecycle.InPostUpgrade (compile_const_32 2l)
-                (if_in Lifecycle.InPreUpgrade (compile_const_32 1l) (compile_const_32 0l))))
+                (if_in Lifecycle.InPreUpgrade (compile_const_32 2l) (compile_const_32 0l))))
       )
     ) in
     E.add_export env (nr {

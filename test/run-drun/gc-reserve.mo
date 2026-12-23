@@ -91,8 +91,8 @@ actor {
     let holder = await installWithLimit(slots, 1024 * MB);
     var allocated = 0;
     while allocated < 3 * slots {
-      await holder.allocate(1);
-      allocated += 1
+      await holder.allocate(2);
+      allocated += 2
     };
     Prim.debugPrint("replaced live data: ok")
   }

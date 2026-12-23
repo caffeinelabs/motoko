@@ -563,23 +563,27 @@ impl PartitionedHeap {
         let worst_case_partitions = (2 * pending_partitions).saturating_sub(1);
         let evacuation_partitions = match reserve {
             GcReserve::None => return 0,
-            GcReserve::Full if !self.evacuating => {
-                let limit = assumed_memory_limit() / PARTITION_SIZE;
-                let reserve =
-                    (limit / EVACUATION_RESERVE_LIMIT_FRACTION).clamp(2, EVACUATION_RESERVE);
-                if self.gc_running {
-                    // While marking, updates can use what the mark stack does not need. The stack
-                    // needs up to one word per object, for example for a linked list.
-                    let mark_stack = self.used_partitions().div_ceil(MARK_STACK_FRACTION);
-                    mark_stack.clamp(2, reserve)
+            GcReserve::Full if !self.gc_running => self.pause_reserve(),
+            GcReserve::Full => {
+                // While marking, updates can use what the mark stack does not need. The stack needs
+                // up to one word per object, for example for a linked list.
+                let mark_stack = min(
+                    max(self.used_partitions().div_ceil(MARK_STACK_FRACTION), 2),
+                    self.pause_reserve(),
+                );
+                if self.evacuating {
+                    // The evacuation only needs to finish, and to leave enough for the mark stack of
+                    // the next GC run. Keep one more partition for callbacks.
+                    max(
+                        worst_case_partitions + 1,
+                        mark_stack.saturating_sub(self.evacuated_partitions()),
+                    )
                 } else {
-                    reserve
+                    mark_stack
                 }
             }
-            // The evacuation only needs to finish, such that updates can use the rest of the
-            // reserve. Keep one more partition for callbacks.
-            GcReserve::Full => worst_case_partitions + 1,
-            // Not always the worst case, as a trap in a callback can break the program logic.
+            // Neither the worst case nor the mark stack of a large heap, as a trap in a callback can
+            // break the program logic.
             GcReserve::Callback | GcReserve::Upgrade => {
                 max(min(pending_partitions + 1, worst_case_partitions), 1)
             }
@@ -602,6 +606,22 @@ impl PartitionedHeap {
             .div_ceil(BITMAPS_PER_PARTITION);
 
         (evacuation_partitions + bitmap_partitions) * PARTITION_SIZE
+    }
+
+    /// Number of partitions that updates leave free while the GC is paused.
+    fn pause_reserve(&self) -> usize {
+        let limit = assumed_memory_limit() / PARTITION_SIZE;
+        let reserve = (limit / EVACUATION_RESERVE_LIMIT_FRACTION).clamp(2, EVACUATION_RESERVE);
+        // With a very low limit, rather let the heap reach the size at which the GC starts. This needs
+        // two partitions and another one for the mark bitmaps.
+        min(reserve, limit.saturating_sub(3))
+    }
+
+    /// Number of partitions that the running GC frees when it completes.
+    fn evacuated_partitions(&self) -> usize {
+        (0..self.number_of_partitions)
+            .filter(|index| self.get_partition(*index).evacuate)
+            .count()
     }
 
     /// Size of the live objects that the running GC still needs to evacuate.

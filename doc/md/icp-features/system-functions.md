@@ -95,7 +95,7 @@ actor {
 ```
 
 The following properties apply to the low memory hook:
-* Updates fail to allocate before the memory limit is reached, because the garbage collector keeps some memory free: up to one sixth of `wasm_memory_limit`, but at least 192 MiB and at most 1 GiB. Set `wasm_memory_threshold` to a higher value, for example to 1 GiB with the default limit of 3 GiB. Otherwise, `lowmemory` may not run before updates fail.
+* Updates fail to allocate before the memory limit is reached, because the garbage collector keeps some memory free, for example about 0.6 GiB with the default limit of 3 GiB. Set `wasm_memory_threshold` to a higher value, for example to 1 GiB. Otherwise, `lowmemory` may not run before updates fail.
 * The execution of `lowmemory` happens with a certain delay, as it is scheduled as a separate asynchronous message that runs after the message in which the threshold was crossed.
 * Once executed, `lowmemory` is only triggered again when the main memory free space first exceeds and then falls below the threshold.
 * Traps or unhandled errors in `lowmemory` are ignored. Traps only revert the changes done in `lowmemory`.
