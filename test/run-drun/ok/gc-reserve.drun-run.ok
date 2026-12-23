@@ -10,3 +10,5 @@ debug.print: allocation after raising the limit: ok
 ingress Completed: Reply: 0x4449444c0000
 debug.print: replaced live data: ok
 ingress Completed: Reply: 0x4449444c0000
+debug.print: replaced a block at a low limit: ok
+ingress Completed: Reply: 0x4449444c0000

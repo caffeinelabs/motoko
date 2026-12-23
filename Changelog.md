@@ -16,10 +16,11 @@
 
     Allocation now fails before the limit instead of at the limit: with the default
     limit of 3 GiB, from 2.1 to 2.6 GiB of heap, and with a limit of 256 MiB, at about
-    125 MB. Limits below 256 MiB leave too little room for the GC. If your canister uses more, raise its `wasm_memory_limit` before the
-    upgrade. This also recovers a canister that is already stuck. If you use
-    `lowmemory`, set `wasm_memory_threshold` to more than the memory that the GC
-    keeps free, for example to 1 GiB with the default limit.
+    125 MB. Limits below 256 MiB leave too little room for the GC. If your canister
+    uses more, raise its `wasm_memory_limit` before the upgrade. This also recovers a
+    canister that is already stuck. If you use `lowmemory`, set
+    `wasm_memory_threshold` to more than the memory that the GC keeps free, for
+    example to 1 GiB with the default limit.
 
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires

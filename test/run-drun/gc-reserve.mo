@@ -95,6 +95,18 @@ actor {
       allocated += 2
     };
     Prim.debugPrint("replaced live data: ok")
+  };
+
+  // Replaces a single live block. The reserve must not keep the GC from starting.
+  public func collectAtLowLimit() : async () {
+    let holder = await installWithLimit(1, 256 * MB);
+    var i = 0;
+    while i < 50 {
+      await holder.allocate(1);
+      if i % 8 == 0 { await setLimit(holder, 256 * MB) };
+      i += 1
+    };
+    Prim.debugPrint("replaced a block at a low limit: ok")
   }
 }
 
@@ -103,3 +115,4 @@ actor {
 //SKIP run-ir
 //CALL ingress fillToLimit "DIDL\x00\x00"
 //CALL ingress collectBeforeLimit "DIDL\x00\x00"
+//CALL ingress collectAtLowLimit "DIDL\x00\x00"
