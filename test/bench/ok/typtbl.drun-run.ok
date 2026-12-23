@@ -5,5 +5,5 @@ debug.print: {cycles = 213_915}
 debug.print: {cycles = 588_699}
 debug.print: {cycles = 803_483}
 debug.print: {cycles = 1_178_267}
-debug.print: {cycles = 484_532}
+debug.print: {cycles = 324_221}
 ingress Completed: Reply: 0x4449444c0000
