@@ -1,13 +1,19 @@
+# `tick` lets the IC answer the call for the memory limit, which blocks the upgrade while outstanding.
 install $ID weak-ref-upgrade/v1.mo ""
 ingress $ID test1 "DIDL\x00\x00"
+tick 2
 upgrade $ID weak-ref-upgrade/v2.mo ""
 ingress $ID test2 "DIDL\x00\x00"
+tick 2
 upgrade $ID weak-ref-upgrade/v3.mo ""
 ingress $ID test3 "DIDL\x00\x00"
 # the rest should fail
+tick 2
 upgrade $ID weak-ref-upgrade/v4.mo ""
 ingress $ID test3 "DIDL\x00\x00"
+tick 2
 upgrade $ID weak-ref-upgrade/v5.mo ""
 ingress $ID test3 "DIDL\x00\x00"
+tick 2
 upgrade $ID weak-ref-upgrade/v6.mo ""
 ingress $ID test3 "DIDL\x00\x00"

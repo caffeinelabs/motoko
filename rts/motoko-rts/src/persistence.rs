@@ -10,8 +10,11 @@ use crate::gc::incremental::mark_stack::MarkStack;
 use crate::{
     barriers::write_with_barrier,
     constants::{KB, MB},
-    gc::incremental::{State, partitioned_heap::allocate_initial_memory},
-    memory::{Memory, alloc_blob},
+    gc::incremental::{
+        State,
+        partitioned_heap::{PartitionedHeap, allocate_initial_memory},
+    },
+    memory::Memory,
     persistence::compatibility::memory_compatible,
     region::{
         LEGACY_VERSION_NO_STABLE_MEMORY, LEGACY_VERSION_REGIONS, LEGACY_VERSION_SOME_STABLE_MEMORY,
@@ -68,6 +71,9 @@ struct PersistentMetadata {
     /// This is for the purpose of multi-migration tracking such that a single migration function
     /// cannot be executed multiple times, removing the risk of data loss.
     migration_functions: Value,
+    /// The canister's `wasm_memory_limit` as last reported by the IC, in bytes. Zero if not yet known,
+    /// which is also the value after upgrading from an RTS version without this field.
+    wasm_memory_limit: u64,
 }
 
 /// Location of the persistent metadata. Prereserved and fixed forever.
@@ -120,6 +126,7 @@ impl PersistentMetadata {
         (*self).dedup_table = NULL_POINTER;
         // Initialize the migration functions list as the null pointer.
         (*self).migration_functions = NULL_POINTER;
+        (*self).wasm_memory_limit = 0;
     }
 }
 
@@ -319,43 +326,30 @@ pub unsafe extern "C" fn buffer_in_32_bit_range() -> usize {
     METADATA_ADDRESS + METADATA_RESERVE - BUFFER_SIZE
 }
 
-/// Accessor method for the weak reference registry.
-pub(crate) unsafe fn get_weak_ref_registry<M: Memory>(mem: &mut M) -> &'static mut MarkStack {
-    debug_assert!((*PersistentMetadata::get()).weak_ref_registry.get_raw() != 0);
-
-    // Lazy initialization of the weak reference registry.
-    if is_weak_ref_registry_null() {
-        // This can be run during an increment from a version of the RTS without weak reference
-        // support. In this case, the weak reference registry is NULL_POINTER (see the initial migration
-        // in function `initialize_memory`).
-        // We need to properly initialize it so that it can be used if needed.
-        // Also certain assertions in the weak reference code rely on an existing
-        // weak reference registry on which we can call is_empty().
-        initialize_weak_ref_registry(mem);
-    }
-
-    let metadata = PersistentMetadata::get();
-    let registry_value = (*metadata).weak_ref_registry;
-    let markstack_ptr = registry_value.get_ptr() as *mut MarkStack;
-    &mut *markstack_ptr
+/// The weak reference registry of the current GC run, if the run has already found weak references.
+pub(crate) unsafe fn get_weak_ref_registry() -> Option<&'static mut MarkStack> {
+    let registry = (*PersistentMetadata::get()).weak_ref_registry;
+    debug_assert!(registry.get_raw() != 0);
+    (registry != NULL_POINTER).then(|| &mut *(registry.get_ptr() as *mut MarkStack))
 }
 
-/// Initialize the weak reference registry in persistent metadata.
-unsafe fn initialize_weak_ref_registry<M: Memory>(mem: &mut M) {
-    debug_assert!((*PersistentMetadata::get()).weak_ref_registry == NULL_POINTER);
-    // Allocate a pointer to a MarkStack object explicitly on the heap, through a blob.
-    // No barrier needed, the lifetime of the whole weak reference registry
-    // is just during the GC marking phase. After this it can be garbage collected.
-    // Every GC phase will reinitialize the weak reference registry.
-    let markstack_blob = alloc_blob(mem, TAG_BLOB_B, Bytes(size_of::<MarkStack>()));
-    let markstack_ptr = markstack_blob.as_blob_mut() as *mut MarkStack;
-    // Initialize the MarkStack object inside this pointer.
-    *markstack_ptr = MarkStack::new(mem);
-
-    let metadata = PersistentMetadata::get();
-    // Barrier is not needed here, as object is transitional and
-    // thus marking of previous weak ref object is not needed.
-    (*metadata).weak_ref_registry = Value::from_ptr(markstack_ptr as usize);
+/// Returns `None` if there is not enough memory for the registry.
+pub(crate) unsafe fn get_or_create_weak_ref_registry<M: Memory>(
+    mem: &mut M,
+    heap: &mut PartitionedHeap,
+) -> Option<&'static mut MarkStack> {
+    if get_weak_ref_registry().is_none() {
+        // The registry only lives during the marking phase, in a temporary partition like its tables.
+        let size = Bytes(size_of::<MarkStack>())
+            .to_words()
+            .to_bytes()
+            .as_usize();
+        let registry = heap.allocate_temporary(mem, size)? as *mut MarkStack;
+        *registry = MarkStack::new_temporary(mem, heap)?;
+        // No barrier is needed, as the registry is not a heap object.
+        (*PersistentMetadata::get()).weak_ref_registry = Value::from_ptr(registry as usize);
+    }
+    get_weak_ref_registry()
 }
 
 /// Clear the weak reference registry in persistent metadata.
@@ -363,14 +357,6 @@ unsafe fn initialize_weak_ref_registry<M: Memory>(mem: &mut M) {
 pub(crate) unsafe fn clear_weak_ref_registry() {
     let metadata = PersistentMetadata::get();
     (*metadata).weak_ref_registry = NULL_POINTER;
-}
-
-/// Check if the weak reference registry is NULL_POINTER.
-unsafe fn is_weak_ref_registry_null() -> bool {
-    let metadata = PersistentMetadata::get();
-    // Barrier is not needed here, as object is transitional and
-    // thus marking of previous weak ref object is not needed.
-    (*metadata).weak_ref_registry == NULL_POINTER
 }
 
 /// Accessor method for the dedup table.
@@ -404,4 +390,13 @@ pub(crate) unsafe fn set_migration_functions_ptr<M: Memory>(
         &mut (*metadata).migration_functions,
         migration_functions,
     );
+}
+
+/// The last known `wasm_memory_limit` in bytes, or zero if it is not yet known.
+pub(crate) unsafe fn get_wasm_memory_limit() -> u64 {
+    (*PersistentMetadata::get()).wasm_memory_limit
+}
+
+pub(crate) unsafe fn set_wasm_memory_limit(limit: u64) {
+    (*PersistentMetadata::get()).wasm_memory_limit = limit;
 }

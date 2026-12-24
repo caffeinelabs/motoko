@@ -1,8 +1,11 @@
 # Upgrading mid-GC-cycle must re-seat the fresh module's `__running_gc` global from the persisted phase.
+# `tick` lets the IC answer the call for the memory limit, which blocks the upgrade while outstanding.
 install $ID gc-cache-upgrade/v1.mo ""
 ingress $ID build "DIDL\x00\x00"
+tick 2
 upgrade $ID gc-cache-upgrade/v2.mo ""
 ingress $ID churn "DIDL\x00\x00"
+tick 2
 upgrade $ID gc-cache-upgrade/v1.mo ""
 ingress $ID churn "DIDL\x00\x00"
 ingress $ID size "DIDL\x00\x00"

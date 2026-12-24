@@ -16,7 +16,7 @@ use motoko_rts_macros::ic_mem_fn;
 use crate::{memory::Memory, stable_option::StableOption, types::*, visitor::visit_pointer_fields};
 
 use self::{
-    partitioned_heap::{PartitionedHeap, PartitionedHeapIterator},
+    partitioned_heap::{PartitionedHeap, PartitionedHeapIterator, has_low_memory_limit},
     phases::{
         evacuation_increment::EvacuationIncrement,
         mark_increment::{MarkIncrement, MarkState},
@@ -60,9 +60,32 @@ unsafe fn schedule_incremental_gc<M: Memory>(mem: &mut M) {
     #[cfg(debug_assertions)]
     assert_eq!(get_running_gc(), (state.phase() != Phase::Pause) as i32);
     let running = state.phase() != Phase::Pause;
-    if running || scheduling::should_start_gc() {
+    let should_start =
+        !running && scheduling::should_start_gc() && state.partitioned_heap.can_start_collection();
+    let starting = should_start && !scheduling::postpone_start();
+    if running || starting {
+        ALLOCATION_STEPS = scheduling::allocation_steps();
         incremental_gc(mem);
+        ALLOCATION_STEPS = 0;
     }
+    if should_start || scheduling::needs_memory_limit() {
+        MEMORY_LIMIT_REQUESTED = true;
+        scheduling::record_memory_limit_request();
+    }
+    scheduling::record_message(running || starting);
+}
+
+/// Additional time for the current GC increment, see `scheduling::allocation_steps`.
+static mut ALLOCATION_STEPS: usize = 0;
+
+/// Whether the generated code should ask the IC for the memory limit at the end of the message.
+#[cfg(feature = "ic")]
+static mut MEMORY_LIMIT_REQUESTED: bool = false;
+
+#[cfg(feature = "ic")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn take_memory_limit_request() -> bool {
+    core::mem::replace(&mut *(&raw mut MEMORY_LIMIT_REQUESTED), false)
 }
 
 #[ic_mem_fn(ic_only)]
@@ -121,7 +144,7 @@ struct Statistics {
 ///    Must complete on empty call stack.
 ///     * Concurrent copying of old pointer values is intercepted to resolve forwarding.
 /// Finally, all the evacuated and temporary partitions are freed.
-/// The temporary partitions store mark bitmaps.
+/// The temporary partitions store mark bitmaps and the mark stack.
 
 /// The limit on the GC increment has a fixed base with a linear increase depending on the number of
 /// allocations that were performed during a running GC. The allocation-proportional term adapts
@@ -231,7 +254,8 @@ impl<'a, M: Memory + 'a> IncrementalGC<'a, M> {
         let limit = usize::saturating_add(
             INCREMENT_BASE_LIMIT,
             usize::saturating_mul(state.allocation_count, INCREMENT_ALLOCATION_FACTOR),
-        );
+        )
+        .saturating_add(ALLOCATION_STEPS);
         state.allocation_count = 0;
         let time = BoundedTime::new(limit);
         IncrementalGC { mem, state, time }
@@ -244,17 +268,29 @@ impl<'a, M: Memory + 'a> IncrementalGC<'a, M> {
     pub unsafe fn empty_call_stack_increment(&mut self, roots: Roots) {
         debug_assert!(!RUNNING_GC_INCREMENT);
         RUNNING_GC_INCREMENT = true;
-        if self.pausing() {
+        if self.pausing() && self.state.partitioned_heap.can_start_collection() {
             self.start_marking(roots);
         }
         if self.state.phase() == Phase::Mark {
-            MarkIncrement::instance(self.mem, self.state, &mut self.time).run();
+            let mut increment = MarkIncrement::instance(self.mem, self.state, &mut self.time);
+            increment.run();
+            if increment.out_of_memory {
+                MarkIncrement::<M>::abort(self.state);
+            }
         }
         if self.mark_completed() {
             self.start_evacuating(roots);
         }
         if self.state.phase() == Phase::Evacuate {
-            EvacuationIncrement::instance(self.mem, self.state, &mut self.time).run();
+            // With a low limit, the program allocates in the same partitions as the evacuation, so do
+            // not let it continue in between. The evacuated size is small in this case.
+            let mut unlimited = BoundedTime::new(usize::MAX);
+            let time = if has_low_memory_limit(false) {
+                &mut unlimited
+            } else {
+                &mut self.time
+            };
+            EvacuationIncrement::instance(self.mem, self.state, time).run();
         }
         if self.evacuation_completed() {
             self.start_updating(roots);
@@ -280,11 +316,13 @@ impl<'a, M: Memory + 'a> IncrementalGC<'a, M> {
         MarkIncrement::start_phase(self.mem, self.state, &mut self.time);
         let mut increment = MarkIncrement::instance(self.mem, self.state, &mut self.time);
         increment.mark_roots(roots);
+        if increment.out_of_memory {
+            MarkIncrement::<M>::abort(self.state);
+        }
     }
 
     unsafe fn mark_completed(&mut self) -> bool {
-        self.state.phase() == Phase::Mark
-            && MarkIncrement::<M>::mark_completed(self.mem, self.state)
+        self.state.phase() == Phase::Mark && MarkIncrement::<M>::mark_completed(self.state)
     }
 
     unsafe fn check_mark_completion(&mut self, _roots: Roots) {
@@ -302,9 +340,13 @@ impl<'a, M: Memory + 'a> IncrementalGC<'a, M> {
     unsafe fn start_evacuating(&mut self, roots: Roots) {
         self.check_mark_completion(roots);
         debug_assert!(self.mark_completed());
-        MarkIncrement::<M>::complete_phase(self.mem, self.state);
+        // There may be no free memory for the plan.
+        let length = self.state.partitioned_heap.number_of_partitions();
+        let mark_state = self.state.mark_state.as_mut().unwrap();
+        let buffer = mark_state.mark_stack.reuse(length);
+        MarkIncrement::<M>::complete_phase(self.state);
         self.state.set_phase(Phase::Evacuate);
-        EvacuationIncrement::<M>::start_phase(self.mem, self.state);
+        EvacuationIncrement::<M>::start_phase(self.mem, self.state, buffer);
     }
 
     unsafe fn evacuation_completed(&self) -> bool {
@@ -354,12 +396,8 @@ unsafe fn pre_write_barrier<M: Memory>(mem: &mut M, state: &mut State, overwritt
     if state.phase() == Phase::Mark {
         let base_address = state.partitioned_heap.base_address();
         if overwritten_value.points_to_or_beyond(base_address) {
-            let mut time = BoundedTime::new(0);
-            let mut increment = MarkIncrement::instance(mem, state, &mut time);
-
             debug_assert_ne!(overwritten_value, NULL_POINTER);
-
-            increment.mark_object(overwritten_value);
+            mark_in_barrier(mem, state, overwritten_value);
         }
     }
 }
@@ -375,11 +413,23 @@ unsafe fn pre_read_barrier<M: Memory>(mem: &mut M, state: &mut State, value: Val
     if state.phase() == Phase::Mark {
         let base_address = state.partitioned_heap.base_address();
         if value.points_to_or_beyond(base_address) {
-            let mut time = BoundedTime::new(0);
-            let mut increment = MarkIncrement::instance(mem, state, &mut time);
-            increment.mark_object(value);
+            mark_in_barrier(mem, state, value);
         }
     }
+}
+
+/// The mark stack may need to grow. Like a GC increment, use the memory reserve for this, such that
+/// a program can still drop its data when the heap is full.
+unsafe fn mark_in_barrier<M: Memory>(mem: &mut M, state: &mut State, value: Value) {
+    debug_assert!(!RUNNING_GC_INCREMENT);
+    RUNNING_GC_INCREMENT = true;
+    let mut time = BoundedTime::new(0);
+    let mut increment = MarkIncrement::instance(mem, state, &mut time);
+    increment.mark_object(value);
+    if increment.out_of_memory {
+        MarkIncrement::<M>::abort(state);
+    }
+    RUNNING_GC_INCREMENT = false;
 }
 
 /// Allocation barrier to be called AFTER a new object allocation.
@@ -514,21 +564,27 @@ pub unsafe fn set_incremental_gc_state(state: Option<State>) {
     TEST_GC_STATE = state;
 }
 
-#[cfg(feature = "ic")]
-pub unsafe fn memory_reserve() -> usize {
-    use crate::constants::MB;
-    use crate::memory::GENERAL_MEMORY_RESERVE;
+/// Free memory that an allocation has to leave to the GC.
+pub enum GcReserve {
+    /// GC increments and queries can use all memory.
+    None,
+    /// Callbacks only leave a minimum. The IC does not enforce the memory limit there.
+    Callback,
+    /// Upgrades also leave the minimum. The IC enforces the memory limit at the end.
+    Upgrade,
+    /// Updates and the first initialization leave enough for a GC run to start and finish.
+    Full,
+}
 
+#[cfg(feature = "ic")]
+pub(crate) unsafe fn required_gc_reserve() -> GcReserve {
     if RUNNING_GC_INCREMENT {
-        0
-    } else {
-        // Ensure there are free partitions for evacuation.
-        // 16 free partitions in 32-bit. 8 free partitions in 64-bit.
-        const EVACUATION_RESERVE: usize = 512 * MB;
-        // Reserve space for the mark bitmap, the evacuation space, and
-        // extra space for query and (stabilization) upgrade calls.
-        get_partitioned_heap().maximum_mark_bitmap_size()
-            + EVACUATION_RESERVE
-            + GENERAL_MEMORY_RESERVE
+        return GcReserve::None;
+    }
+    match crate::memory::ic::gc_reserve_level() {
+        0 => GcReserve::None,
+        1 => GcReserve::Callback,
+        2 => GcReserve::Upgrade,
+        _ => GcReserve::Full,
     }
 }

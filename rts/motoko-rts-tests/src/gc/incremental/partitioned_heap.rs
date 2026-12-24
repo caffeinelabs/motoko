@@ -2,6 +2,7 @@ use std::{
     collections::HashSet,
     io::{Write, stdout},
     mem::size_of,
+    ptr::null_mut,
 };
 
 use motoko_rts::{
@@ -31,6 +32,7 @@ pub unsafe fn test() {
     println!("  Testing partitioned heap...");
     test_normal_size_scenario();
     test_large_size_scenario();
+    test_separate_partitions();
 }
 
 unsafe fn test_normal_size_scenario() {
@@ -121,7 +123,7 @@ unsafe fn iterate_partition(
 unsafe fn test_evacuation_plan(heap: &mut PartitionedTestHeap, occupied_partitions: usize) {
     println!("    Test evacuation plan...");
     unmark_all_objects(heap);
-    heap.inner.plan_evacuations(&mut heap.memory);
+    heap.inner.plan_evacuations(&mut heap.memory, null_mut());
     let mut iterator = PartitionedHeapIterator::new(&heap.inner);
     while iterator.has_partition() {
         let partition = iterator.current_partition(&heap.inner);
@@ -295,12 +297,49 @@ unsafe fn test_allocation_sizes(sizes: &[usize], number_of_partitions: usize) {
     );
     iterate_large_objects(&heap.inner, sizes);
     unmark_all_objects(&mut heap);
-    heap.inner.plan_evacuations(&mut heap.memory);
+    heap.inner.plan_evacuations(&mut heap.memory, null_mut());
     heap.inner.collect_large_objects();
     heap.inner.complete_collection();
     heap.inner.start_collection(&mut heap.memory, &mut time);
     iterate_large_objects(&heap.inner, &[]);
     assert!(heap.inner.occupied_size().as_usize() < PARTITION_SIZE + heap.heap_base());
+    set_incremental_gc_state(None);
+}
+
+/// The mark stack and evacuated objects must not open a partition for the program.
+unsafe fn test_separate_partitions() {
+    println!("    Test mark stack and evacuation partitions...");
+    const SIZE: usize = PARTITION_SIZE / 2;
+    let mut heap = PartitionedTestHeap::new(6 * PARTITION_SIZE);
+    let state = IncrementalGC::<PartitionedTestHeap>::initial_gc_state(heap.heap_base());
+    set_incremental_gc_state(Some(state));
+    let partition_of = |address: usize| address / PARTITION_SIZE;
+    let allocation_partition = partition_of(heap.allocate_blob(0).get_ptr());
+    let initial_size = heap.inner.occupied_size();
+    let initial_allocations = heap.inner.total_allocated_size();
+
+    let mut time = BoundedTime::new(0);
+    heap.inner.start_collection(&mut heap.memory, &mut time);
+    let mark_stack = heap.inner.allocate_temporary(&mut heap.memory, SIZE);
+    assert_ne!(partition_of(mark_stack.unwrap()), allocation_partition);
+    assert!(heap.inner.is_allocation_partition(allocation_partition));
+    heap.inner.complete_collection();
+    assert!(heap.inner.occupied_size() == initial_size);
+
+    heap.inner.start_collection(&mut heap.memory, &mut time);
+    heap.inner.plan_evacuations(&mut heap.memory, null_mut());
+    let words = Bytes(SIZE).to_words();
+    let copy = heap.inner.allocate_evacuated(&mut heap.memory, words);
+    heap.inner.increase_evacuated_size(words);
+    let evacuation_partition = partition_of(copy.get_ptr());
+    assert_ne!(evacuation_partition, allocation_partition);
+    let blob = heap.allocate_blob(SIZE);
+    assert_eq!(partition_of(blob.get_ptr()), allocation_partition);
+    heap.inner.complete_evacuation();
+    // The evacuation partition has more free space.
+    assert!(heap.inner.is_allocation_partition(evacuation_partition));
+    assert!(heap.inner.total_allocated_size() > initial_allocations);
+    heap.inner.complete_collection();
     set_incremental_gc_state(None);
 }
 

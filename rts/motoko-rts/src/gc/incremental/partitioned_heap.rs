@@ -30,7 +30,7 @@
 //!
 //! On garbage collection, partitions are selected for evacuation by prioritizing high-garbage
 //! partitions. The live objects of the partitions selected for evacuation are moved out to
-//! other remaining partitions (through allocation). Thereby, objects from different evacuated
+//! a separate partition, and to new ones when it is full. Thereby, objects from different evacuated
 //! partitions can be allocated to a common partition. Allocation partitions must not be evacuated.
 //!
 //! To prevent that the evacuation phase runs out of free space, the number of evacuated
@@ -50,12 +50,14 @@
 
 use core::{
     array::from_fn,
+    cmp::{max, min},
     iter::Iterator,
     ops::Range,
     ptr::{null, null_mut},
 };
 
 use crate::{
+    constants::{GB, KB},
     gc::incremental::mark_bitmap::BITMAP_ITERATION_END,
     memory::{Memory, alloc_blob},
     rts_trap_with,
@@ -64,6 +66,7 @@ use crate::{
 };
 
 use super::{
+    GcReserve,
     mark_bitmap::{BITMAP_SIZE, BitmapIterator, MarkBitmap},
     sort::sort,
     time::BoundedTime,
@@ -95,6 +98,20 @@ const MAX_PARTITIONS: usize = usize::MAX / PARTITION_SIZE;
 /// 2. Lowest WASM memory size (i.e. for minimum heap size).
 pub const SURVIVAL_RATE_THRESHOLD: f64 = 0.85;
 
+/// Free partitions that the GC schedule aims at for efficient evacuations (768 MB).
+const EVACUATION_RESERVE: usize = 12;
+
+/// With a low memory limit, aim at this fraction of the limit. Tuned to not run the GC more
+/// often than without a reserve at the default limit of 3 GB.
+const EVACUATION_RESERVE_LIMIT_FRACTION: usize = 6;
+
+const BITMAPS_PER_PARTITION: usize = PARTITION_SIZE / BITMAP_SIZE;
+
+/// Partition that receives the evacuated objects. It is separate from the allocation partition, as the
+/// program could otherwise fill the space that the evacuation needs to finish. After an upgrade
+/// during the evacuation, the evacuation continues in a new partition. Not used with a low limit.
+static mut EVACUATION_INDEX: Option<usize> = None;
+
 /// Heap partition of size `PARTITION_SIZE`.
 /// Use a long-term representation by relying on C layout.
 #[repr(C)]
@@ -106,9 +123,9 @@ pub struct Partition {
     static_size: usize,  // Size of the static space.
     dynamic_size: usize, // Size of the dynamic space.
     bitmap: MarkBitmap,  // Mark bitmap used for marking objects inside this partition.
-    temporary: bool,     // Specifies a temporary partition used during a GC run to store bitmaps.
-    evacuate: bool,      // Specifies whether the partition is to be evacuated or being evacuated.
-    update: bool,        // Specifies whether the pointers in the partition have to be updated.
+    temporary: bool, // Specifies a temporary partition used during a GC run to store bitmaps or the mark stack.
+    evacuate: bool,  // Specifies whether the partition is to be evacuated or being evacuated.
+    update: bool,    // Specifies whether the pointers in the partition have to be updated.
 }
 
 /// Optimization: Avoiding `Option` or `Lazy`.
@@ -174,6 +191,7 @@ impl Partition {
     pub fn is_evacuation_candidate(&self) -> bool {
         !self.is_free()
             && !self.has_large_content()
+            && !self.temporary
             && self.dynamic_size() > 0
             && self.survival_rate() <= SURVIVAL_RATE_THRESHOLD
     }
@@ -532,10 +550,181 @@ impl PartitionedHeap {
         }
     }
 
-    pub fn maximum_mark_bitmap_size(&self) -> usize {
+    fn used_partitions(&self) -> usize {
         debug_assert!(self.free_partitions <= self.number_of_partitions);
-        let used_partitions = self.number_of_partitions - self.free_partitions;
-        used_partitions * BITMAP_SIZE
+        self.number_of_partitions - self.free_partitions
+    }
+
+    pub fn number_of_partitions(&self) -> usize {
+        self.number_of_partitions
+    }
+
+    /// Memory size of all partitions in use.
+    pub fn used_size(&self) -> usize {
+        self.used_partitions() * PARTITION_SIZE
+    }
+
+    /// Memory size that allows a GC run to start and finish, or a running GC to finish.
+    pub fn gc_reserve(&self, reserve: GcReserve) -> usize {
+        let pending_partitions = self.pending_evacuation_size().div_ceil(PARTITION_SIZE);
+        // Evacuated objects may only fill half of each partition: Two consecutive partitions
+        // together hold more than `PARTITION_SIZE`, otherwise the first object of the second
+        // partition would fit in the first partition.
+        let worst_case_partitions = (2 * pending_partitions).saturating_sub(1);
+        let evacuation_partitions = match reserve {
+            GcReserve::None => return 0,
+            // The evacuation only needs to finish.
+            GcReserve::Full if self.evacuating => {
+                worst_case_partitions + !has_low_memory_limit(true) as usize
+            }
+            GcReserve::Full => self.minimum_reserve(),
+            // Not the worst case, as a trap in a callback can break the program logic.
+            GcReserve::Callback | GcReserve::Upgrade => {
+                max(min(pending_partitions + 1, worst_case_partitions), 1)
+            }
+        };
+        // The evacuation can reuse the partitions of the mark stack.
+        let evacuation_partitions =
+            evacuation_partitions.saturating_sub(self.mark_stack_partitions().count());
+
+        (evacuation_partitions + self.needed_bitmap_partitions(evacuation_partitions))
+            * PARTITION_SIZE
+    }
+
+    /// Free memory below the limit that the GC schedule aims at, such that a GC run can evacuate many
+    /// partitions. Programs that need the memory for live data can still allocate it.
+    pub fn target_reserve(&self) -> usize {
+        debug_assert!(!self.gc_running);
+        let limit = assumed_memory_limit() / PARTITION_SIZE;
+        let reserve = (limit / EVACUATION_RESERVE_LIMIT_FRACTION).clamp(2, EVACUATION_RESERVE);
+        // With a very low limit, rather let the heap reach the size at which the GC starts. This needs
+        // two partitions and another one for the mark bitmaps.
+        let partitions = min(reserve, limit.saturating_sub(3));
+        (partitions + self.needed_bitmap_partitions(partitions)) * PARTITION_SIZE
+    }
+
+    fn needed_bitmap_partitions(&self, evacuation_partitions: usize) -> usize {
+        // Each partition needs a mark bitmap, including those allocated during the GC run.
+        let needed_bitmaps = if self.gc_running {
+            evacuation_partitions
+        } else {
+            self.used_partitions() + evacuation_partitions
+        };
+        let available_bitmaps = self
+            .bitmap_allocation_pointer
+            .next_multiple_of(PARTITION_SIZE)
+            / BITMAP_SIZE
+            - self.bitmap_allocation_pointer / BITMAP_SIZE;
+        needed_bitmaps
+            .saturating_sub(available_bitmaps)
+            .div_ceil(BITMAPS_PER_PARTITION)
+    }
+
+    /// Number of partitions that updates leave free while the GC does not evacuate. Keep it small, as
+    /// it takes room from live data, also after an upgrade from an RTS version without this reserve.
+    /// Callbacks can use one of them, unless the limit is low.
+    fn minimum_reserve(&self) -> usize {
+        // The IC may have less memory than a higher limit allows. RTS versions without this reserve
+        // already kept more memory free there.
+        const GUARANTEED_PARTITIONS: usize = 4 * GB / PARTITION_SIZE;
+        const MAXIMUM_RESERVE: usize = 11;
+        let limit = assumed_memory_limit() / PARTITION_SIZE;
+        let additional_partitions = limit.saturating_sub(GUARANTEED_PARTITIONS);
+        min(
+            1 + !has_low_memory_limit(true) as usize + additional_partitions,
+            MAXIMUM_RESERVE,
+        )
+    }
+
+    /// Completely free partitions below the memory limit, as far as the IC has this memory.
+    fn available_partitions(&self) -> usize {
+        self.available_partitions_within(min(assumed_memory_limit(), assumed_memory_capacity()))
+    }
+
+    fn available_partitions_within(&self, memory_size: usize) -> usize {
+        let limit = memory_size / PARTITION_SIZE;
+        let existing = (0..min(self.number_of_partitions, limit))
+            .filter(|index| self.get_partition(*index).is_completely_free())
+            .count();
+        existing + limit.saturating_sub(self.number_of_partitions)
+    }
+
+    /// Whether there is enough memory for the mark bitmaps and a mark stack. If only the bitmaps get
+    /// their own partition, the mark stack starts in the allocation partition. This allows a program
+    /// that has dropped its data to recover.
+    pub fn can_start_collection(&self) -> bool {
+        const MARK_STACK_SPACE: usize = 64 * KB;
+        debug_assert!(!self.gc_running);
+        let bitmap_partitions = self.used_partitions().div_ceil(BITMAPS_PER_PARTITION);
+        let available_partitions = self.available_partitions();
+        available_partitions > bitmap_partitions
+            || available_partitions == bitmap_partitions
+                && self.allocation_space() >= MARK_STACK_SPACE
+    }
+
+    /// Whether a GC run can start without growing the memory beyond this size.
+    #[cfg(feature = "ic")]
+    pub fn can_start_collection_within(&self, memory_size: usize) -> bool {
+        self.available_partitions_within(memory_size)
+            > self.used_partitions().div_ceil(BITMAPS_PER_PARTITION)
+    }
+
+    /// Indices of the temporary partitions that contain the mark stack, but no bitmaps.
+    fn mark_stack_partitions(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.number_of_partitions).filter(|index| {
+            let partition = self.get_partition(*index);
+            partition.temporary && partition.dynamic_size > 0
+        })
+    }
+
+    /// Allocate memory for the mark phase, outside the partitions with objects. Otherwise, programs
+    /// could allocate in partitions that the GC has opened by using the reserve.
+    /// Returns `None` if there is not enough memory below the limit.
+    pub unsafe fn allocate_temporary<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        size: usize,
+    ) -> Option<usize> {
+        debug_assert!(size > 0 && size <= PARTITION_SIZE);
+        debug_assert!(self.gc_running);
+        let existing = self
+            .mark_stack_partitions()
+            .find(|index| self.get_partition(*index).free_size() >= size);
+        let index = match existing {
+            Some(index) => index,
+            None if self.available_partitions() == 0 => return None,
+            None => self.allocate_temporary_partition(mem).index,
+        };
+        let partition = self.mutable_partition(index);
+        let address = partition.dynamic_space_end();
+        partition.dynamic_size += size;
+        self.precomputed_heap_size += size;
+        intra_partition_memory_grow(mem, address + size);
+        Some(address)
+    }
+
+    unsafe fn free_temporary_partition(&mut self, index: usize) {
+        let partition = self.mutable_partition(index);
+        debug_assert!(partition.temporary);
+        let size = partition.dynamic_size;
+        partition.free();
+        self.precomputed_heap_size -= size;
+        self.reclaimed += size as u64;
+        self.free_partitions += 1;
+    }
+
+    /// Size of the live objects that the running GC still needs to evacuate.
+    fn pending_evacuation_size(&self) -> usize {
+        if !self.evacuating {
+            return 0;
+        }
+        let planned_size: usize = (0..self.number_of_partitions)
+            .map(|index| self.get_partition(index))
+            .filter(|partition| partition.evacuate)
+            .map(|partition| partition.marked_size)
+            .sum();
+        debug_assert!(self.evacuated_size <= planned_size);
+        planned_size - self.evacuated_size
     }
 
     fn partitions(&mut self) -> PartitionIterator {
@@ -710,28 +899,49 @@ impl PartitionedHeap {
         }
     }
 
-    pub unsafe fn plan_evacuations<M: Memory>(&mut self, mem: &mut M) {
+    /// Select the partitions to be evacuated. The buffer needs one word per partition, or is null.
+    /// Returns the previous allocation partition if it must be evacuated immediately, before the program
+    /// continues. Its objects belong to the new allocation partition.
+    pub unsafe fn plan_evacuations<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        buffer: *mut usize,
+    ) -> Option<usize> {
         debug_assert_eq!(
             self.partitions()
                 .filter(|partition| partition.is_free())
                 .count(),
             self.free_partitions
         );
+        let ranked_partitions = self.rank_partitions_by_garbage(mem, buffer);
         // Do not use all free partitions for evacuation.
-        // Leave a reserve for mutator allocations during a GC run.
-        const EVACUATION_FRACTION: usize = 2;
-        let reserved_partitions =
-            (self.free_partitions + EVACUATION_FRACTION - 1) / EVACUATION_FRACTION;
-        let mut evacuation_space = reserved_partitions * PARTITION_SIZE;
-        let ranked_partitions = self.rank_partitions_by_garbage(mem);
+        // In the worst case, the evacuation needs twice the planned size, see `gc_reserve`. Leave the
+        // rest for mutator allocations, as a trapped message does not advance the GC.
+        const EVACUATION_FRACTION: usize = 3;
+        let available_partitions =
+            self.available_partitions() + self.mark_stack_partitions().count();
+        let available_partitions = available_partitions
+            .saturating_sub(self.needed_bitmap_partitions(available_partitions));
+        let mut evacuation_space =
+            available_partitions.div_ceil(EVACUATION_FRACTION) * PARTITION_SIZE;
+        // On a full heap, updates cannot open a new partition. If they have filled the allocation
+        // partition with garbage, only its evacuation lets them continue.
+        let allocation_partition = self.allocation_partition();
+        let evacuate_allocations = available_partitions > 0
+            && available_partitions <= self.minimum_reserve()
+            && allocation_partition.garbage_amount() > allocation_partition.free_size();
+        if evacuate_allocations {
+            evacuation_space -= allocation_partition.marked_size();
+        }
         for rank in 0..self.number_of_partitions {
             let index = *ranked_partitions.add(rank);
             if index != self.allocation_index && self.get_partition(index).is_evacuation_candidate()
             {
                 let partition = self.mutable_partition(index);
                 if evacuation_space < partition.marked_size() {
-                    // Limit the evacuations to the available free space for the current GC run.
-                    return;
+                    // Not enough free space for this partition in the current GC run. Partitions with
+                    // less live data can follow, in particular those with garbage only.
+                    continue;
                 }
                 evacuation_space -= partition.marked_size();
                 partition.evacuate = true;
@@ -739,6 +949,27 @@ impl PartitionedHeap {
                 debug_assert_eq!(self.evacuated_size, 0);
             }
         }
+        EVACUATION_INDEX = None;
+        loop {
+            let Some(index) = self.mark_stack_partitions().next() else {
+                break;
+            };
+            self.free_temporary_partition(index);
+        }
+        evacuate_allocations.then(|| self.replace_allocation_partition(mem))
+    }
+
+    unsafe fn replace_allocation_partition<M: Memory>(&mut self, mem: &mut M) -> usize {
+        let index = self.allocation_index;
+        #[cfg(feature = "memory_check")]
+        self.allocation_partition().clear_free_remainder();
+
+        self.precomputed_heap_size += self.allocation_partition().dynamic_size;
+        let marked_size = self.allocation_partition().marked_size();
+        self.allocation_index = self.allocate_free_partition(mem, marked_size).index;
+        self.mutable_partition(index).evacuate = true;
+        self.evacuating = true;
+        index
     }
 
     unsafe fn temporary_array<M: Memory>(mem: &mut M, length: usize) -> *mut usize {
@@ -748,8 +979,16 @@ impl PartitionedHeap {
         payload as *mut usize
     }
 
-    unsafe fn rank_partitions_by_garbage<M: Memory>(&self, mem: &mut M) -> *mut usize {
-        let ranked_partitions = Self::temporary_array(mem, self.number_of_partitions);
+    unsafe fn rank_partitions_by_garbage<M: Memory>(
+        &self,
+        mem: &mut M,
+        buffer: *mut usize,
+    ) -> *mut usize {
+        let ranked_partitions = if buffer != null_mut() {
+            buffer
+        } else {
+            Self::temporary_array(mem, self.number_of_partitions)
+        };
         for index in 0..self.number_of_partitions {
             *ranked_partitions.add(index) = index;
         }
@@ -784,7 +1023,9 @@ impl PartitionedHeap {
                 debug_assert!(partition.dynamic_size >= marked_size);
                 self.reclaimed += (partition.dynamic_size - marked_size) as u64;
             }
-            if partition.to_be_evacuated() || partition.temporary {
+            if partition.temporary {
+                self.free_temporary_partition(partition.index);
+            } else if partition.to_be_evacuated() {
                 self.precomputed_heap_size -= partition.dynamic_size;
                 partition.free();
                 self.free_partitions += 1;
@@ -800,6 +1041,11 @@ impl PartitionedHeap {
 
     pub fn updates_needed(&self) -> bool {
         self.evacuating
+    }
+
+    /// Free space for objects without opening a new partition.
+    pub fn allocation_space(&self) -> usize {
+        self.allocation_partition().free_size()
     }
 
     fn allocation_partition(&self) -> &Partition {
@@ -922,6 +1168,56 @@ impl PartitionedHeap {
         new_partition.dynamic_size += size;
         self.allocation_index = new_partition.index;
         Value::from_ptr(heap_pointer)
+    }
+
+    /// Allocate the new location of an evacuated object.
+    pub unsafe fn allocate_evacuated<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        words: Words<usize>,
+    ) -> Value {
+        let size = words.to_bytes().as_usize();
+        debug_assert!(size <= PARTITION_SIZE);
+        let index = match EVACUATION_INDEX {
+            Some(index) if self.get_partition(index).free_size() >= size => index,
+            _ if has_low_memory_limit(true) => return self.allocate(mem, words),
+            _ => {
+                #[cfg(feature = "memory_check")]
+                if let Some(index) = EVACUATION_INDEX {
+                    self.get_partition(index).clear_free_remainder();
+                }
+                let partition = self.allocate_free_partition(mem, size);
+                EVACUATION_INDEX = Some(partition.index);
+                partition.index
+            }
+        };
+        let partition = self.mutable_partition(index);
+        let address = partition.dynamic_space_end();
+        intra_partition_memory_grow(mem, address + size);
+        partition.dynamic_size += size;
+        self.precomputed_heap_size += size;
+        Value::from_ptr(address)
+    }
+
+    /// After the evacuation, continue allocating in the partition with more free space.
+    pub unsafe fn complete_evacuation(&mut self) {
+        let Some(index) = EVACUATION_INDEX.take() else {
+            return;
+        };
+        let evacuation_partition = self.get_partition(index);
+        let allocation_partition = self.allocation_partition();
+        if evacuation_partition.free_size() > allocation_partition.free_size() {
+            #[cfg(feature = "memory_check")]
+            allocation_partition.clear_free_remainder();
+
+            let retired_size = allocation_partition.dynamic_size;
+            self.precomputed_heap_size -= evacuation_partition.dynamic_size;
+            self.precomputed_heap_size += retired_size;
+            self.allocation_index = index;
+        } else {
+            #[cfg(feature = "memory_check")]
+            evacuation_partition.clear_free_remainder();
+        }
     }
 
     // Significant performance gain by not inlining.
@@ -1054,6 +1350,41 @@ pub(crate) unsafe fn allocate_initial_memory(heap_base: Bytes<usize>) {
     use crate::memory::ic::allocate_wasm_memory;
 
     allocate_wasm_memory(heap_base);
+}
+
+#[cfg(feature = "ic")]
+fn assumed_memory_capacity() -> usize {
+    crate::memory::ic::enhanced_memory::minimum_memory_capacity().as_usize()
+}
+
+/// For RTS unit testing only.
+#[cfg(not(feature = "ic"))]
+fn assumed_memory_capacity() -> usize {
+    usize::MAX
+}
+
+#[cfg(feature = "ic")]
+fn assumed_memory_limit() -> usize {
+    unsafe { crate::memory::ic::enhanced_memory::assumed_memory_limit() }.unwrap_or(usize::MAX)
+}
+
+/// For RTS unit testing only.
+#[cfg(not(feature = "ic"))]
+fn assumed_memory_limit() -> usize {
+    usize::MAX
+}
+
+/// Below 512 MB, there is no room for additional partitions that make the GC more robust.
+#[cfg(feature = "ic")]
+pub fn has_low_memory_limit(if_unknown: bool) -> bool {
+    unsafe { crate::memory::ic::enhanced_memory::known_memory_limit() }
+        .map_or(if_unknown, |limit| limit < 8 * PARTITION_SIZE)
+}
+
+/// For RTS unit testing only.
+#[cfg(not(feature = "ic"))]
+pub fn has_low_memory_limit(_if_unknown: bool) -> bool {
+    false
 }
 
 #[cfg(feature = "ic")]
