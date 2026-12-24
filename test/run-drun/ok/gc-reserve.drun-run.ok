@@ -8,7 +8,19 @@ debug.print: upgrade at limit: ok
 debug.print: allocation after clear: ok
 debug.print: allocation after raising the limit: ok
 ingress Completed: Reply: 0x4449444c0000
+debug.print: filled most of the memory: ok
+ingress Completed: Reply: 0x4449444c0000
+debug.print: allocation after clearing the list: ok
+ingress Completed: Reply: 0x4449444c0000
+debug.print: replaced small objects on a full heap: ok
+debug.print: allocation after clearing the blocks: ok
+ingress Completed: Reply: 0x4449444c0000
+debug.print: update at the lowered limit: ok
+debug.print: allocation below the lowered limit: ok
+ingress Completed: Reply: 0x4449444c0000
 debug.print: replaced live data: ok
+ingress Completed: Reply: 0x4449444c0000
+debug.print: data after upgrades: ok
 ingress Completed: Reply: 0x4449444c0000
 debug.print: replaced a block at a low limit: ok
 ingress Completed: Reply: 0x4449444c0000

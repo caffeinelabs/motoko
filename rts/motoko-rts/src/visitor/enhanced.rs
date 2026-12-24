@@ -63,7 +63,9 @@ pub unsafe fn visit_pointer_fields<C, F, G>(
             let array_payload = array.payload_addr();
             let stop = visit_field_range(ctx, slice_start, array);
             debug_assert!(stop <= array.len());
-            for i in slice_start..stop {
+            // The mark stack visits the last field first. In the common list representation, a tuple
+            // of head and tail, this completes the head first, such that the stack stays small.
+            for i in (slice_start..stop).rev() {
                 let field_addr = array_payload.add(i);
                 if is_non_null_pointer_field(field_addr) {
                     visit_ptr_field(ctx, field_addr);

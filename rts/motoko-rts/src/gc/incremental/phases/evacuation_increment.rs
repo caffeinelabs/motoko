@@ -1,7 +1,8 @@
 use crate::{
     gc::incremental::{
         State,
-        partitioned_heap::{PartitionedHeap, PartitionedHeapIterator},
+        mark_bitmap::{BITMAP_ITERATION_END, MarkBitmap},
+        partitioned_heap::{PARTITION_SIZE, PartitionedHeap, PartitionedHeapIterator},
         time::BoundedTime,
     },
     mem_utils::memcpy_words,
@@ -18,16 +19,27 @@ pub struct EvacuationIncrement<'a, M: Memory> {
 }
 
 impl<'a, M: Memory + 'a> EvacuationIncrement<'a, M> {
-    pub unsafe fn start_phase(mem: &mut M, state: &mut State) {
+    pub unsafe fn start_phase(mem: &mut M, state: &mut State, buffer: *mut usize) {
         debug_assert!(state.iterator_state.is_none());
         let heap = &mut state.partitioned_heap;
         state.iterator_state = StableOption::Some(PartitionedHeapIterator::new(heap));
-        heap.plan_evacuations(mem);
+        if let Some(index) = heap.plan_evacuations(mem, buffer) {
+            let bitmap = heap.get_partition(index).get_bitmap() as *const MarkBitmap;
+            let mut objects = (*bitmap).iterate();
+            while objects.current_marked_offset() != BITMAP_ITERATION_END {
+                let object = index * PARTITION_SIZE + objects.current_marked_offset();
+                objects.next();
+                let size = block_size(object);
+                let new_address = heap.allocate(mem, size);
+                Self::move_object(heap, object as *mut Obj, new_address, size);
+            }
+        }
     }
 
     pub unsafe fn complete_phase(state: &mut State) {
         debug_assert!(Self::evacuation_completed(state));
         state.iterator_state = StableOption::None;
+        state.partitioned_heap.complete_evacuation();
     }
 
     pub unsafe fn evacuation_completed(state: &State) -> bool {
@@ -77,10 +89,26 @@ impl<'a, M: Memory + 'a> EvacuationIncrement<'a, M> {
 
     unsafe fn evacuate_object(&mut self, original: *mut Obj) {
         debug_assert!(is_object_tag(original.tag()));
-        debug_assert!(!original.is_forwarded());
+        if original.is_forwarded() {
+            // Already evacuated at the start of the phase.
+            return;
+        }
         let size = block_size(original as usize);
-        let new_address = self.mem.alloc_words(size);
-        self.heap.increase_evacuated_size(size);
+        let new_address = self.heap.allocate_evacuated(self.mem, size);
+        Self::move_object(self.heap, original, new_address, size);
+        // Determined by measurements in comparison to the mark and update phases.
+        const TIME_FRACTION_PER_WORD: f64 = 2.7;
+        self.time
+            .advance(1 + (size.as_usize() as f64 / TIME_FRACTION_PER_WORD) as usize);
+    }
+
+    unsafe fn move_object(
+        heap: &mut PartitionedHeap,
+        original: *mut Obj,
+        new_address: Value,
+        size: Words<usize>,
+    ) {
+        heap.increase_evacuated_size(size);
         let copy = new_address.get_ptr() as *mut Obj;
         memcpy_words(copy as usize, original as usize, size);
         (*copy).forward = new_address;
@@ -88,12 +116,8 @@ impl<'a, M: Memory + 'a> EvacuationIncrement<'a, M> {
         debug_assert!(!copy.is_forwarded());
         debug_assert!(original.is_forwarded());
         // Marking is necessary to ensure field updates in the copy.
-        let unmarked_before = self.heap.mark_object(copy);
+        let unmarked_before = heap.mark_object(copy);
         debug_assert!(unmarked_before);
-        // Determined by measurements in comparison to the mark and update phases.
-        const TIME_FRACTION_PER_WORD: f64 = 2.7;
-        self.time
-            .advance(1 + (size.as_usize() as f64 / TIME_FRACTION_PER_WORD) as usize);
 
         #[cfg(feature = "memory_check")]
         Self::clear_object_content(original);

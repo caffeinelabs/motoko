@@ -9,18 +9,18 @@
     and canisters with a limit of 4 GiB or more can use more of it (#6617).
 
     To know the limit, a canister with more than 64 MB of heap now calls
-    `canister_status` on itself whenever a GC run starts. Your messages don't wait
-    for this call, but upgrading a canister without stopping it can fail while the
-    call is outstanding, which is usually for one or two rounds. Stop the canister
-    before you upgrade or reinstall it, or retry the upgrade.
+    `canister_status` on itself whenever its heap grows by another 64 MB or a GC run
+    starts. Your messages don't wait for this call, but upgrading a canister without
+    stopping it can fail while the call is outstanding, which is usually for one or
+    two rounds. Stop the canister before you upgrade or reinstall it, or retry the
+    upgrade.
 
-    Allocation now fails before the limit instead of at the limit: with the default
-    limit of 3 GiB, from 2.1 to 2.6 GiB of heap, and with a limit of 256 MiB, at about
-    125 MB. Limits below 256 MiB leave too little room for the GC. If your canister
-    uses more, raise its `wasm_memory_limit` before the upgrade. This also recovers a
-    canister that is already stuck. If you use `lowmemory`, set
-    `wasm_memory_threshold` to more than the memory that the GC keeps free, for
-    example to 1 GiB with the default limit.
+    With a limit up to 4 GiB, an allocation now fails up to 192 MB before the limit,
+    where the canister got stuck before. While the GC moves objects, it can fail
+    earlier, until this GC run ends. Limits below 256 MiB leave too little room for
+    the GC. To recover a canister that is already stuck, raise its
+    `wasm_memory_limit`. If you use `lowmemory`, set `wasm_memory_threshold` to more
+    than the memory that the GC keeps free, for example to 512 MiB.
 
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires

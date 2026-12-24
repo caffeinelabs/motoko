@@ -23,11 +23,13 @@
 //! (being conceptually gray in the incremental tri-color mark scheme).
 //!
 //! NOTES:
-//! * The tables are blobs, as their entries must not be analyzed by the GC.
-//! * The stack tables become garbage after a GC run and can be reclaimed.
+//! * The tables reside in temporary partitions that the GC frees after marking.
+//! * Tables in the heap are blobs, as their entries must not be analyzed by the GC. They become
+//!   garbage after the GC run. The GC only uses such a table when the memory is almost full.
 
 use core::ptr::null_mut;
 
+use crate::gc::incremental::partitioned_heap::PartitionedHeap;
 use crate::memory::{Memory, alloc_blob};
 use crate::types::{Blob, TAG_BLOB_B, Value, size_of};
 
@@ -51,7 +53,20 @@ struct StackTable {
 
 impl MarkStack {
     pub unsafe fn new<M: Memory>(mem: &mut M) -> MarkStack {
-        let table = Self::new_table(mem, null_mut());
+        Self::with_table(Self::allocate_blob(mem))
+    }
+
+    /// Returns `None` if there is not enough memory for the stack.
+    pub unsafe fn new_temporary<M: Memory>(
+        mem: &mut M,
+        heap: &mut PartitionedHeap,
+    ) -> Option<MarkStack> {
+        Some(Self::with_table(Self::allocate_temporary(mem, heap)?))
+    }
+
+    unsafe fn with_table(table: *mut StackTable) -> MarkStack {
+        (*table).previous = null_mut();
+        (*table).next = null_mut();
         MarkStack {
             last: table,
             top: 0,
@@ -59,11 +74,37 @@ impl MarkStack {
     }
 
     pub unsafe fn push<M: Memory>(&mut self, mem: &mut M, value: Value) {
+        self.push_or_extend(value, || Some(Self::allocate_blob(mem)));
+    }
+
+    /// Returns false if there is not enough memory to push the value.
+    #[must_use]
+    pub unsafe fn try_push<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        heap: &mut PartitionedHeap,
+        value: Value,
+    ) -> bool {
+        self.push_or_extend(value, || Self::allocate_temporary(mem, heap))
+    }
+
+    #[inline(always)]
+    unsafe fn push_or_extend<F: FnOnce() -> Option<*mut StackTable>>(
+        &mut self,
+        value: Value,
+        allocate_table: F,
+    ) -> bool {
         debug_assert!(value != STACK_EMPTY);
         debug_assert!(self.last != null_mut());
         if self.top == STACK_TABLE_CAPACITY {
             if (*self.last).next == null_mut() {
-                self.last = Self::new_table(mem, self.last);
+                let Some(table) = allocate_table() else {
+                    return false;
+                };
+                (*table).previous = self.last;
+                (*table).next = null_mut();
+                (*self.last).next = table;
+                self.last = table;
             } else {
                 self.last = (*self.last).next;
             }
@@ -72,6 +113,7 @@ impl MarkStack {
         debug_assert!(self.top < STACK_TABLE_CAPACITY);
         (*self.last).entries[self.top] = value;
         self.top += 1;
+        true
     }
 
     /// Returns the sentinel `STACK_EMPTY` for an empty stack.
@@ -90,35 +132,32 @@ impl MarkStack {
         (*self.last).entries[self.top]
     }
 
+    /// Memory of the empty stack that can be reused after marking. Null if it is too small.
+    pub unsafe fn reuse(&mut self, length: usize) -> *mut usize {
+        debug_assert!(self.is_empty());
+        if length <= STACK_TABLE_CAPACITY {
+            &raw mut (*self.last).entries as *mut usize
+        } else {
+            null_mut()
+        }
+    }
+
     pub unsafe fn is_empty(&self) -> bool {
         debug_assert!(self.last != null_mut());
         self.top == 0 && (*self.last).previous == null_mut()
     }
 
-    unsafe fn new_table<M: Memory>(mem: &mut M, previous: *mut StackTable) -> *mut StackTable {
+    unsafe fn allocate_blob<M: Memory>(mem: &mut M) -> *mut StackTable {
         // No post allocation barrier as this RTS-internal blob will be collected by the GC.
-        let table = alloc_blob(mem, TAG_BLOB_B, size_of::<StackTable>().to_bytes()).as_blob_mut()
-            as *mut StackTable;
-        (*table).previous = previous;
-        (*table).next = null_mut();
-        if previous != null_mut() {
-            (*previous).next = table;
-        }
-        table
+        alloc_blob(mem, TAG_BLOB_B, size_of::<StackTable>().to_bytes()).as_blob_mut()
+            as *mut StackTable
     }
 
-    // Check that all the mark stack tables are unmarked, such that they can be collected as garbage.
-    #[cfg(debug_assertions)]
-    pub unsafe fn assert_unmarked(&self, heap: &mut super::partitioned_heap::PartitionedHeap) {
-        use crate::types::Obj;
-
-        let mut current = self.last;
-        while (*current).previous != null_mut() {
-            current = (*current).previous;
-        }
-        while current != null_mut() {
-            debug_assert!(!heap.is_object_marked(current as *mut Obj));
-            current = (*current).next;
-        }
+    unsafe fn allocate_temporary<M: Memory>(
+        mem: &mut M,
+        heap: &mut PartitionedHeap,
+    ) -> Option<*mut StackTable> {
+        heap.allocate_temporary(mem, size_of::<StackTable>().to_bytes().as_usize())
+            .map(|address| address as *mut StackTable)
     }
 }

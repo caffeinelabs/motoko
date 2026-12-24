@@ -1,6 +1,6 @@
 use crate::{
     gc::incremental::{
-        State,
+        Phase, State,
         array_slicing::slice_array,
         mark_stack::{MarkStack, STACK_EMPTY},
         partitioned_heap::PartitionedHeap,
@@ -14,12 +14,14 @@ use crate::{
 };
 
 #[cfg(feature = "ic")]
-use crate::persistence::{clear_weak_ref_registry, get_weak_ref_registry};
+use crate::persistence::{
+    clear_weak_ref_registry, get_or_create_weak_ref_registry, get_weak_ref_registry,
+};
 
 /// Use a long-term representation by relying on C layout.
 #[repr(C)]
 pub struct MarkState {
-    mark_stack: MarkStack,
+    pub mark_stack: MarkStack,
     complete: bool,
 }
 
@@ -29,13 +31,16 @@ pub struct MarkIncrement<'a, M: Memory> {
     heap: &'a mut PartitionedHeap,
     mark_stack: &'a mut MarkStack,
     complete: &'a mut bool,
+    /// The mark stack could not grow. The caller must abort the GC run.
+    pub out_of_memory: bool,
 }
 
 impl<'a, M: Memory + 'a> MarkIncrement<'a, M> {
     pub unsafe fn start_phase(mem: &mut M, state: &mut State, time: &mut BoundedTime) {
         state.partitioned_heap.start_collection(mem, time);
         debug_assert!(state.mark_state.is_none());
-        let mark_stack = MarkStack::new(mem);
+        let mark_stack = MarkStack::new_temporary(mem, &mut state.partitioned_heap)
+            .unwrap_or_else(|| MarkStack::new(mem));
 
         state.mark_state = StableOption::Some(MarkState {
             mark_stack,
@@ -43,23 +48,48 @@ impl<'a, M: Memory + 'a> MarkIncrement<'a, M> {
         });
     }
 
-    pub unsafe fn complete_phase(mem: &mut M, state: &mut State) {
-        debug_assert!(Self::mark_completed(mem, state));
+    pub unsafe fn complete_phase(state: &mut State) {
+        debug_assert!(Self::mark_completed(state));
         state.mark_state = StableOption::None;
         #[cfg(feature = "ic")]
         {
             // The weak reference registry must be empty at the end of the marking phase.
-            debug_assert!(get_weak_ref_registry(mem).is_empty());
+            debug_assert!(get_weak_ref_registry().is_none_or(|registry| registry.is_empty()));
             // Clear weak_ref_registry in persistent metadata for the next GC run.
             clear_weak_ref_registry();
         }
     }
 
-    pub unsafe fn mark_completed(_mem: &mut M, state: &State) -> bool {
+    /// Without enough memory for the mark stack, give up the GC run without any effect. The program
+    /// continues, and a later run can succeed, for example when the program has dropped data.
+    pub unsafe fn abort(state: &mut State) {
+        let mark_stack = &mut state.mark_state.as_mut().unwrap().mark_stack;
+        loop {
+            let value = mark_stack.pop();
+            if value == STACK_EMPTY {
+                break;
+            }
+            if value.tag() >= TAG_ARRAY_SLICE_MIN {
+                let array = value.get_ptr() as *mut Array;
+                array.restore_tag(array.get_slice_start().0);
+            }
+        }
+        #[cfg(feature = "ic")]
+        clear_weak_ref_registry();
+        state.mark_state = StableOption::None;
+        state.partitioned_heap.complete_collection();
+        state.statistics.last_allocations = state.partitioned_heap.total_allocated_size();
+        state.set_phase(Phase::Pause);
+    }
+
+    pub unsafe fn mark_completed(state: &State) -> bool {
         let mark_state = state.mark_state.as_ref().unwrap();
         debug_assert!(!mark_state.complete || mark_state.mark_stack.is_empty());
         #[cfg(feature = "ic")]
-        debug_assert!(!mark_state.complete || get_weak_ref_registry(_mem).is_empty());
+        debug_assert!(
+            !mark_state.complete
+                || get_weak_ref_registry().is_none_or(|registry| registry.is_empty())
+        );
         mark_state.complete
     }
 
@@ -76,6 +106,7 @@ impl<'a, M: Memory + 'a> MarkIncrement<'a, M> {
             heap,
             mark_stack: &mut mark_state.mark_stack,
             complete: &mut mark_state.complete,
+            out_of_memory: false,
         }
     }
 
@@ -105,7 +136,7 @@ impl<'a, M: Memory + 'a> MarkIncrement<'a, M> {
             self.mark_fields(value.as_obj());
 
             self.time.tick();
-            if self.time.is_over() {
+            if self.time.is_over() || self.out_of_memory {
                 return;
             }
         }
@@ -124,7 +155,9 @@ impl<'a, M: Memory + 'a> MarkIncrement<'a, M> {
             // A write barrier after a completed mark phase must see the object as already marked.
             debug_assert!(!*self.complete);
             debug_assert!(is_object_tag(object.tag()));
-            self.mark_stack.push(self.mem, value);
+            if !self.mark_stack.try_push(self.mem, self.heap, value) {
+                self.out_of_memory = true;
+            }
 
             #[cfg(feature = "ic")]
             {
@@ -135,7 +168,11 @@ impl<'a, M: Memory + 'a> MarkIncrement<'a, M> {
                     // no weak reference is collected twice.
                     // That is because the mark_object() primitive above
                     // ensures that we do not mark the same object twice.
-                    get_weak_ref_registry(self.mem).push(self.mem, value);
+                    let registered = get_or_create_weak_ref_registry(self.mem, self.heap)
+                        .is_some_and(|registry| registry.try_push(self.mem, self.heap, value));
+                    if !registered {
+                        self.out_of_memory = true;
+                    }
                 }
             }
         }
@@ -164,7 +201,11 @@ impl<'a, M: Memory + 'a> MarkIncrement<'a, M> {
             |gc, slice_start, array| {
                 let length = slice_array(array);
                 if (*array).header.tag >= TAG_ARRAY_SLICE_MIN {
-                    gc.mark_stack.push(gc.mem, Value::from_ptr(array as usize));
+                    let value = Value::from_ptr(array as usize);
+                    if !gc.mark_stack.try_push(gc.mem, gc.heap, value) {
+                        gc.out_of_memory = true;
+                        array.restore_tag(array.get_slice_start().0);
+                    }
                 }
                 gc.time.advance(1 + length - slice_start);
                 length
@@ -177,11 +218,11 @@ impl<'a, M: Memory + 'a> MarkIncrement<'a, M> {
         *self.complete = true;
 
         #[cfg(feature = "ic")]
-        {
+        if let Some(registry) = get_weak_ref_registry() {
             // Process all weak references collected during marking.
             // If the target object is not marked, clear the weak reference.
             loop {
-                let weak_ref_value = get_weak_ref_registry(self.mem).pop();
+                let weak_ref_value = registry.pop();
                 if weak_ref_value == STACK_EMPTY {
                     break;
                 }
@@ -195,8 +236,5 @@ impl<'a, M: Memory + 'a> MarkIncrement<'a, M> {
                 }
             }
         }
-
-        #[cfg(debug_assertions)]
-        self.mark_stack.assert_unmarked(self.heap);
     }
 }

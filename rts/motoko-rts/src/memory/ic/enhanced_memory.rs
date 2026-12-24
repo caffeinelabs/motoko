@@ -26,7 +26,7 @@ const MAXIMUM_PROBED_RESERVE: usize = GB;
 /// The capacity granularity only serves as a heuristics for GC scheduling.
 const IC_MEMORY_CAPACITY_GRANULARITY: usize = 2 * GB;
 
-fn allocated_memory() -> usize {
+pub(crate) fn allocated_memory() -> usize {
     wasm64::memory_size(0) * WASM_PAGE_SIZE.as_usize()
 }
 
