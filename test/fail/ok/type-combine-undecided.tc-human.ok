@@ -1,0 +1,46 @@
+error[M0200]: cannot decide union of type
+  M1<Nat>
+and
+  M2<Nat>
+    ┌─ type-combine-undecided.mo:5:15
+  5 │    type _Lub = M1<Nat> or M2<Nat>;
+    │                ^^^^^^^^^^^^^^^^^^ 
+error[M0200]: cannot decide intersection of type
+  M1<Nat>
+and
+  M2<Nat>
+    ┌─ type-combine-undecided.mo:10:15
+ 10 │    type _Glb = M1<Nat> and M2<Nat>;
+    │                ^^^^^^^^^^^^^^^^^^^ 
+error[M0200]: cannot decide union of type
+  B1<Nat>
+and
+  B2<Nat>
+    ┌─ type-combine-undecided.mo:15:15
+ 15 │    type _Lub = B1<Nat> or B2<Nat>;
+    │                ^^^^^^^^^^^^^^^^^^ 
+error[M0200]: cannot decide union of type
+  M1<Nat>
+and
+  M2<Nat>
+    ┌─ type-combine-undecided.mo:24:48
+ 24 │    func _if(x : M1<Nat>, y : M2<Nat>) { let _ = if true { x } else { y } };
+    │                                                 ^^^^^^^^^^^^^^^^^^^^^^^^ 
+error[M0200]: cannot decide subtyping for this call
+    ┌─ type-combine-undecided.mo:25:49
+ 25 │    func _pick(x : M1<Nat>, y : M2<Nat>) { ignore(pick(x, y)) };
+    │                                                  ^^^^^^^^^^ 
+error[M0200]: cannot decide union of type
+  M1<Nat>
+and
+  M2<Nat>
+    ┌─ type-combine-undecided.mo:33:51
+ 33 │    func _array(x : M1<Nat>, y : M2<Nat>) { let _ = [x, y] };
+    │                                                    ^^^^^^ 
+error[M0200]: cannot decide union of type
+  M1<Nat>
+and
+  M2<Nat>
+    ┌─ type-combine-undecided.mo:34:77
+ 34 │    func _switch(x : M1<Nat>, y : M2<Nat>) { let _ = switch 0 { case 0 { x }; case _ { y } } };
+    │                                                                              ^^^^^^^^^^^^ 

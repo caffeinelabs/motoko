@@ -291,7 +291,7 @@ and context_item =
   | CoDomain
 and context = context_item list
 
-exception Undecided (* raised if termination depth exceeded  *)
+exception Undecided (* raised if termination depth exceeded, also by [lub] and [glb] *)
 
 val eq : ?src_fields : Field_sources.t -> typ -> typ -> bool
 val eq_kind : ?src_fields : Field_sources.t -> kind -> kind -> bool
