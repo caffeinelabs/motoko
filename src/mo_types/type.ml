@@ -1735,7 +1735,25 @@ let bind_param ps p =
   let bound = if bound = Pre then Con (p, []) else close ps bound in
   { var = Cons.name p; sort = Type; bound }
 
-let rec combine rel lubs glbs t1 t2 =
+(* Only bounds that nest forever get this far, as in [type T<A> = {f : <B <: ?A>B -> T<B>}] *)
+let max_params = 1_000
+
+(* Like [open_binds], but reuses earlier parameters that [ts] don't mention.
+   With fresh ones, [combine] would never meet the same instance of a recursive type with a generic method again. *)
+let reopen_binds params bs ts =
+  let mentioned = lazy (cons_typs ts) in
+  let reusable (bs', ps) =
+    compare_tbs bs bs' = 0 &&
+    not (List.exists (fun p -> ConSet.mem (fst (as_con p)) (Lazy.force mentioned)) ps) in
+  match List.find_opt reusable !params with
+  | Some (_, ps) -> ps
+  | None ->
+    if List.length !params >= max_params then raise Undecided;
+    let ps = open_binds bs in
+    params := (bs, ps) :: !params;
+    ps
+
+let rec combine rel lubs glbs params t1 t2 =
   assert (rel == lubs || rel == glbs);
   if t1 == t2 then t1 else
   match M.find_opt (t1, t2) !rel with
@@ -1758,37 +1776,37 @@ let rec combine rel lubs glbs t1 t2 =
     | Prim Int, Prim Nat ->
       Prim (if rel == lubs then Int else Nat)
     | Opt t1', Opt t2' ->
-      Opt (combine rel lubs glbs t1' t2')
+      Opt (combine rel lubs glbs params t1' t2')
     | Weak t1', Weak t2' ->
-      Weak (combine rel lubs glbs t1' t2')
+      Weak (combine rel lubs glbs params t1' t2')
     | (Opt _ as t), (Prim Null as t')
     | (Prim Null as t'), (Opt _ as t) ->
       if rel == lubs then t else t'
     | Array t1', Array t2' ->
-      (try Array (combine rel lubs glbs t1' t2')
+      (try Array (combine rel lubs glbs params t1' t2')
        with Mismatch -> if rel == lubs then Any else Non)
     | Variant t1', Variant t2' ->
-      Variant (combine_tags rel lubs glbs t1' t2')
+      Variant (combine_tags rel lubs glbs params t1' t2')
     | Tup ts1, Tup ts2 when List.(length ts1 = length ts2) ->
-      Tup (List.map2 (combine rel lubs glbs) ts1 ts2)
+      Tup (List.map2 (combine rel lubs glbs params) ts1 ts2)
     | Obj (s1, fs1, tfs1), Obj (s2, fs2, tfs2) when s1 = s2 ->
-      (try Obj (s1, combine_fields rel lubs glbs fs1 fs2, combine_typ_fields rel lubs glbs tfs1 tfs2)
+      (try Obj (s1, combine_fields rel lubs glbs params fs1 fs2, combine_typ_fields rel lubs glbs tfs1 tfs2)
       with Mismatch -> assert (rel == glbs); Non)
     | Func (s1, c1, bs1, ts11, ts12), Func (s2, c2, bs2, ts21, ts22) when
         s1 = s2 && c1 = c2 && eq_binds bs1 bs2 &&
         List.(length ts11 = length ts21 && length ts12 = length ts22) ->
-      let ts = open_binds bs1 in
+      let ts = reopen_binds params bs1 [t1; t2] in
       let cs = List.map (fun t -> fst (as_con t)) ts in
       let opened = List.map (open_ ts) in
       let closed = List.map (close cs) in
       let rel' = if rel == lubs then glbs else lubs in
       Func (
         s1, c1, bs1,
-        closed (List.map2 (combine rel' lubs glbs) (opened ts11) (opened ts21)),
-        closed (List.map2 (combine rel lubs glbs) (opened ts12) (opened ts22))
+        closed (List.map2 (combine rel' lubs glbs params) (opened ts11) (opened ts21)),
+        closed (List.map2 (combine rel lubs glbs params) (opened ts12) (opened ts22))
       )
     | Async (s1, t11, t12), Async (s2, t21, t22) when s1 == s2 && eq t11 t21 ->
-      Async (s1, t11, combine rel lubs glbs t12 t22)
+      Async (s1, t11, combine rel lubs glbs params t12 t22)
     | Con _, _
     | _, Con _ ->
       if sub t1 t2 then
@@ -1814,7 +1832,7 @@ let rec combine rel lubs glbs t1 t2 =
            * is returned via the extended relation. In that case, bottom is
            * the correct result.
            *)
-          match combine rel lubs glbs (expand t1) (expand t2) with
+          match combine rel lubs glbs params (expand t1) (expand t2) with
           | t' when t' == t -> assert (rel == glbs); Non
           | t' -> t'
         in
@@ -1822,12 +1840,12 @@ let rec combine rel lubs glbs t1 t2 =
         t'
     | Named (n1, t1'), Named (n2, t2') ->
       if n1 = n2 then
-        Named (n1, combine rel lubs glbs t1' t2')
+        Named (n1, combine rel lubs glbs params t1' t2')
       else
-        combine rel lubs glbs t1' t2'
+        combine rel lubs glbs params t1' t2'
     | Named (_, t), t'
     | t, Named (_, t') ->
-      combine rel lubs glbs t t'
+      combine rel lubs glbs params t t'
     | _, _ ->
       if rel == lubs then Any else Non
 
@@ -1844,11 +1862,11 @@ and combine_typ_fields rel lubs glbs tfs1 tfs2 =
       | Lib.That f2 -> cons_if_typ (rel == glbs) f2 acc) []
   |> List.rev
 
-and combine_fields rel lubs glbs fs1 fs2 =
+and combine_fields rel lubs glbs params fs1 fs2 =
   align_fields fs1 fs2
   |> Seq.fold_left (fun acc x -> match x with
       | Lib.Both(f1, f2) ->
-        (match combine rel lubs glbs f1.typ f2.typ with
+        (match combine rel lubs glbs params f1.typ f2.typ with
         | typ ->
           add_src_field rel lubs glbs f1 f2;
           let src = {empty_src with track_region = f1.src.track_region} in
@@ -1858,11 +1876,11 @@ and combine_fields rel lubs glbs fs1 fs2 =
       | Lib.That f2 -> cons_if (rel == glbs) f2 acc) []
   |> List.rev
 
-and combine_tags rel lubs glbs fs1 fs2 =
+and combine_tags rel lubs glbs params fs1 fs2 =
   align_fields fs1 fs2
   |> Seq.fold_left (fun acc x -> match x with
     | Lib.Both(f1, f2) ->
-      let typ = combine rel lubs glbs f1.typ f2.typ in
+      let typ = combine rel lubs glbs params f1.typ f2.typ in
       add_src_field rel lubs glbs f1 f2;
       let src = {empty_src with track_region = f1.src.track_region} in
       {lab = f1.lab; typ; src} :: acc
@@ -1878,7 +1896,7 @@ let assert_sub t1 t2 =
 let lub ?src_fields t1 t2 =
   let t = with_src_field_updates src_fields (fun () ->
     let lubs = ref M.empty in
-    combine lubs lubs (ref M.empty) t1 t2) in
+    combine lubs lubs (ref M.empty) (ref []) t1 t2) in
   assert_sub t1 t;
   assert_sub t2 t;
   t
@@ -1886,7 +1904,7 @@ let lub ?src_fields t1 t2 =
 let glb ?src_fields t1 t2 =
   let t = with_src_field_updates src_fields (fun () ->
     let glbs = ref M.empty in
-    combine glbs (ref M.empty) glbs t1 t2) in
+    combine glbs (ref M.empty) glbs (ref []) t1 t2) in
   assert_sub t t1;
   assert_sub t t2;
   t

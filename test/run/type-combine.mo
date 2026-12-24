@@ -509,3 +509,40 @@ do {
   type R<T> = {a : T};
   ignore C;
 };
+
+// Recursive types with generic methods
+do {
+  type L1<T> = {a : T; b : <U>U -> L1<U>; c : Nat};
+  type L2<T> = {a : T; b : <U>U -> L2<U>; d : Nat};
+  type Lub<T> = {a : T; b : <U>U -> Lub<U>};
+  type Glb<T> = {a : T; b : <U>U -> Glb<U>; c : Nat; d : Nat};
+
+  let _ : [var Lub<Nat>] = [var] : [var L1<Nat> or L2<Nat>];
+  let _ : [var Glb<Nat>] = [var] : [var L1<Nat> and L2<Nat>];
+  func f(x : L1<Nat>, y : L2<Nat>) : [var Lub<Nat>] { let z = if true { x } else { y }; [var z] };
+  let _ : [var <T>Glb<T> -> Lub<T>] = [var] : [var <T>L1<T> -> L1<T> or <T>L2<T> -> L2<T>];
+  ignore f;
+};
+do {
+  // The inner `U` of `N1<U>` must not be confused with the outer one
+  type M1<T> = {a : T; b : <U>U -> N1<U>; c : Nat};
+  type N1<T> = {b : <U>(T, U) -> M1<U>; c : Nat};
+  type M2<T> = {a : T; b : <U>U -> N2<U>; d : Nat};
+  type N2<T> = {b : <U>(T, U) -> M2<U>; d : Nat};
+  type MLub<T> = {a : T; b : <U>U -> NLub<U>};
+  type NLub<T> = {b : <U>(T, U) -> MLub<U>};
+  type MGlb<T> = {a : T; b : <U>U -> NGlb<U>; c : Nat; d : Nat};
+  type NGlb<T> = {b : <U>(T, U) -> MGlb<U>; c : Nat; d : Nat};
+
+  let _ : [var MLub<Nat>] = [var] : [var M1<Nat> or M2<Nat>];
+  let _ : [var MGlb<Nat>] = [var] : [var M1<Nat> and M2<Nat>];
+};
+do {
+  type L1<T> = {a : T; b : <U <: L1<Nat>, V>(L1<U>, V) -> <W>W -> L1<(U, V, W)>; c : Nat};
+  type L2<T> = {a : T; b : <U <: L1<Nat>, V>(L2<U>, V) -> <W>W -> L2<(U, V, W)>; d : Nat};
+  type Lub<T> = {a : T; b : <U <: L1<Nat>, V>(Glb<U>, V) -> <W>W -> Lub<(U, V, W)>};
+  type Glb<T> = {a : T; b : <U <: L1<Nat>, V>(Lub<U>, V) -> <W>W -> Glb<(U, V, W)>; c : Nat; d : Nat};
+
+  let _ : [var Lub<Nat>] = [var] : [var L1<Nat> or L2<Nat>];
+  let _ : [var Glb<Nat>] = [var] : [var L1<Nat> and L2<Nat>];
+};

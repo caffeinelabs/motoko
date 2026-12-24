@@ -11,6 +11,10 @@
     (dfinity/ic#11168), so a plain `#upgrade a` fails there. Stable variables still
     migrate. Documentation only; `moc` is unchanged (#6564).
 
+  * bugfix: `moc` no longer hangs when it joins two different recursive types
+    with a generic method, such as `type L1<T> = {f : <U>U -> L1<U>; a : T}`, in
+    an `if`, `switch`, array, `==`, `or`, or `and` (#NNNN).
+
   * bugfix: The least upper or greatest lower bound of two recursive types that
     mention a type parameter, as in `L1<T> or L2<T>` or in an `if` that picks one
     of two generic functions, now follows the type arguments. Before, native

@@ -1095,9 +1095,14 @@ and check_typ' env typ : T.typ =
     T.Obj (sort.it, List.sort T.compare_field fs, List.sort T.compare_field tfs)
   | AndT (typ1, typ2) ->
     let t1, t2 = try_both (check_typ env) typ1 typ2 in
-    let t = try T.glb ~src_fields:env.srcs t1 t2 with T.PreEncountered ->
+    let t = try T.glb ~src_fields:env.srcs t1 t2 with
+    | T.PreEncountered ->
       error env typ2.at "M0168"
         "cannot compute intersection of types containing recursive or forward references to other type definitions"
+    | T.Undecided ->
+      error env typ.at "M0200" "cannot decide intersection of type%a\nand%a"
+        display_typ t1
+        display_typ t2
     in
     if not env.pre && sub env typ.at t T.Non && not (sub env typ1.at t1 T.Non || sub env typ2.at t2 T.Non) then
       warn env typ.at "M0166"
@@ -1108,9 +1113,14 @@ and check_typ' env typ : T.typ =
     t
   | OrT (typ1, typ2) ->
     let t1, t2 = try_both (check_typ env) typ1 typ2 in
-    let t = try T.lub ~src_fields:env.srcs t1 t2 with T.PreEncountered ->
+    let t = try T.lub ~src_fields:env.srcs t1 t2 with
+    | T.PreEncountered ->
       error env typ2.at "M0168"
         "cannot compute union of types containing recursive or forward references to other type definitions"
+    | T.Undecided ->
+      error env typ.at "M0200" "cannot decide union of type%a\nand%a"
+        display_typ t1
+        display_typ t2
     in
     if not env.pre && sub env typ.at T.Any t && not (sub env typ1.at T.Any t1 || sub env typ2.at T.Any t2) then
       warn env typ.at "M0167"
