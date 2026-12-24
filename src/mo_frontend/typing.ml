@@ -428,14 +428,6 @@ let error_in modes env at code ?(notes=[]) ?(spans=[]) ?(edits=[]) fmt =
 
 let plural cs = if T.ConSet.cardinal cs = 1 then "" else "s"
 
-let warn_lossy_bind_type env at bind t1 t2 =
-  if not T.(sub ~src_fields:env.srcs t1 t2 || sub ~src_fields:env.srcs t2 t1) then
-    warn env at "M0190" "pattern variable %s has larger type%a\nbecause its types in the pattern alternatives are unrelated smaller types:\ntype in left pattern is%a\ntype in right pattern is%a"
-      bind
-      display_typ_expand (T.lub ~src_fields:env.srcs t1 t2)
-      display_typ_expand t1
-      display_typ_expand t2
-
 let expect_option_type ~op env exp t =
   try
     T.as_opt_sub t
@@ -586,6 +578,26 @@ let eq env at t1 t2 =
 let eq_kind env at k1 k2 =
   try T.eq_kind ~src_fields:env.srcs k1 k2 with T.Undecided ->
     error env at "M0200" "cannot decide type constructor equality"
+
+let lub env at t1 t2 =
+  try T.lub ~src_fields:env.srcs t1 t2 with T.Undecided ->
+    error env at "M0200" "cannot decide union of type%a\nand%a"
+      display_typ t1
+      display_typ t2
+
+let glb env at t1 t2 =
+  try T.glb ~src_fields:env.srcs t1 t2 with T.Undecided ->
+    error env at "M0200" "cannot decide intersection of type%a\nand%a"
+      display_typ t1
+      display_typ t2
+
+let warn_lossy_bind_type env at bind t1 t2 =
+  if not (sub env at t1 t2 || sub env at t2 t1) then
+    warn env at "M0190" "pattern variable %s has larger type%a\nbecause its types in the pattern alternatives are unrelated smaller types:\ntype in left pattern is%a\ntype in right pattern is%a"
+      bind
+      display_typ_expand (lub env at t1 t2)
+      display_typ_expand t1
+      display_typ_expand t2
 
 (* Coverage *)
 
@@ -1095,14 +1107,9 @@ and check_typ' env typ : T.typ =
     T.Obj (sort.it, List.sort T.compare_field fs, List.sort T.compare_field tfs)
   | AndT (typ1, typ2) ->
     let t1, t2 = try_both (check_typ env) typ1 typ2 in
-    let t = try T.glb ~src_fields:env.srcs t1 t2 with
-    | T.PreEncountered ->
+    let t = try glb env typ.at t1 t2 with T.PreEncountered ->
       error env typ2.at "M0168"
         "cannot compute intersection of types containing recursive or forward references to other type definitions"
-    | T.Undecided ->
-      error env typ.at "M0200" "cannot decide intersection of type%a\nand%a"
-        display_typ t1
-        display_typ t2
     in
     if not env.pre && sub env typ.at t T.Non && not (sub env typ1.at t1 T.Non || sub env typ2.at t2 T.Non) then
       warn env typ.at "M0166"
@@ -1113,14 +1120,9 @@ and check_typ' env typ : T.typ =
     t
   | OrT (typ1, typ2) ->
     let t1, t2 = try_both (check_typ env) typ1 typ2 in
-    let t = try T.lub ~src_fields:env.srcs t1 t2 with
-    | T.PreEncountered ->
+    let t = try lub env typ.at t1 t2 with T.PreEncountered ->
       error env typ2.at "M0168"
         "cannot compute union of types containing recursive or forward references to other type definitions"
-    | T.Undecided ->
-      error env typ.at "M0200" "cannot decide union of type%a\nand%a"
-        display_typ t1
-        display_typ t2
     in
     if not env.pre && sub env typ.at T.Any t && not (sub env typ1.at T.Any t1 || sub env typ2.at T.Any t2) then
       warn env typ.at "M0167"
@@ -2604,7 +2606,7 @@ and infer_exp'' env exp : T.typ =
     t
   | BinE (ot, exp1, op, exp2) ->
     let t1, t2 = infer_bin_exp env exp1 exp2 in
-    let t = Operator.type_binop op (T.lub ~src_fields:env.srcs (T.promote t1) (T.promote t2)) in
+    let t = Operator.type_binop op (lub env exp.at (T.promote t1) (T.promote t2)) in
     if not env.pre then begin
       assert (!ot = Type.Pre);
       if not (Operator.has_binop op t) then
@@ -2619,7 +2621,7 @@ and infer_exp'' env exp : T.typ =
     if not env.pre then begin
       assert (!ot = Type.Pre);
       let t1, t2 = infer_bin_exp env exp1 exp2 in
-      let t = Operator.type_relop op (T.lub ~src_fields:env.srcs (T.promote t1) (T.promote t2)) in
+      let t = Operator.type_relop op (lub env exp.at (T.promote t1) (T.promote t2)) in
       if not (Operator.has_relop op t) then
         error_bin_op env exp.at t1 t2;
       (* operands that already have the single-valued type were declared so on purpose,
@@ -2769,7 +2771,7 @@ and infer_exp'' env exp : T.typ =
     T.unit
   | ArrayE (mut, exps) ->
     let ts = List.map (infer_exp env) exps in
-    let t1 = List.fold_left (T.lub ~src_fields:env.srcs) T.Non ts in
+    let t1 = List.fold_left (lub env exp.at) T.Non ts in
     if not env.pre && inconsistent t1 ts then
       warn env exp.at "M0074"
         "this array has type%a\nbecause elements have inconsistent types"
@@ -2876,7 +2878,7 @@ and infer_exp'' env exp : T.typ =
     let t1 = infer_exp env e1 in
     let t_inner1 = expect_option_type ~op:"??" env e1 t1 in
     let t2 = infer_exp env e2 in
-    let t = T.lub ~src_fields:env.srcs t_inner1 t2 in
+    let t = lub env exp.at t_inner1 t2 in
     if not env.pre && inconsistent t [t_inner1; t2] then
       error_inconsistent_type env exp.at e1.at t_inner1 e2.at t2;
     t
@@ -2884,7 +2886,7 @@ and infer_exp'' env exp : T.typ =
     if not env.pre then check_exp_strong env T.bool exp1;
     let t2 = infer_exp env exp2 in
     let t3 = infer_exp env exp3 in
-    let t = T.lub ~src_fields:env.srcs t2 t3 in
+    let t = lub env exp.at t2 t3 in
     if not env.pre && inconsistent t [t2; t3] then
       warn env exp.at "M0081"
         "this if has type%a\nbecause branches have inconsistent types,\ntrue produces%a\nfalse produces%a"
@@ -2907,7 +2909,7 @@ and infer_exp'' env exp : T.typ =
         coverage_cases "try handler" env cases T.catch exp.at;
       Option.iter (check_exp_strong { env with async = C.NullCap; rets = NoRet; labs = T.Env.empty } T.unit) exp2_opt
     end;
-    T.lub ~src_fields:env.srcs t1 t2
+    lub env exp.at t1 t2
   | WhileE (exp1, exp2, flags) ->
     if not env.pre then begin
       check_exp_strong env T.bool exp1;
@@ -3169,8 +3171,8 @@ and infer_check_bases_fields env (check_fields : T.field list) exp_at exp_bases 
       | None -> Hashtbl.add typ_field_map tf.T.lab (tf.T.typ, exp.at))
   ) stripped_bases exp_bases;
 
-  let t_base = T.(fold_left (glb ~src_fields:env.srcs) (Obj (Object, [], [])) stripped_bases) in
-  T.(glb ~src_fields:env.srcs t_base (Obj (Object, sort T.compare_field fts, [])))
+  let t_base = List.fold_left (glb env exp_at) T.(Obj (Object, [], [])) stripped_bases in
+  glb env exp_at t_base T.(Obj (Object, sort T.compare_field fts, []))
 
 and check_exp_strong env t exp =
   check_exp {env with weak = false} t exp
@@ -4026,7 +4028,10 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
         (String.concat ", " (List.map T.string_of_typ ts));
   *)
     ts, T.open_ ts t_arg, T.open_ ts t_ret
-  with Bi_match.Bimatch { message; hint; reason } ->
+  with
+  | T.Undecided ->
+    error env at "M0200" "cannot decide the type arguments of this call"
+  | Bi_match.Bimatch { message; hint; reason } ->
     let message = Lazy.force message in
     reason |> Option.iter (fun Bi_match.{ actual; expected; at } ->
       error env at "M0096"
@@ -4097,7 +4102,7 @@ and infer_case env t_pat t case =
   let initial_usage = enter_scope env in
   let t' = recover_with T.Non (infer_exp (adjoin_vals env ve)) exp in
   leave_scope env ve initial_usage;
-  let t'' = T.lub ~src_fields:env.srcs t t' in
+  let t'' = lub env case.at t t' in
   if not env.pre && inconsistent t'' [t; t'] then
     warn env case.at "M0101"
       "the switch has type%a\nbecause branches have inconsistent types,\nthis case produces type%a\nthe previous produce type%a"
@@ -4196,7 +4201,7 @@ and infer_pat' name_types env pat : T.typ * Scope.val_env =
             "and-pattern legs have incompatible types,\nleft accepts%a\nright accepts%a"
             display_typ_expand t1
             display_typ_expand t2;
-        T.glb ~src_fields:env.srcs t1 t2, ve1, ve2
+        glb env pat.at t1 t2, ve1, ve2
       | true, false ->
         let t1, ve1 = infer_pat false env pat1 in
         let ve2 = check_pat env t1 pat2 in
@@ -4360,7 +4365,7 @@ and check_pat_aux' env t t_orig pat val_kind : Scope.val_env =
       let (t2, _, _) = find k ve2 in
       warn_lossy_bind_type env pat.at k t1 t2)
     ) ve1;
-    let merge_entries (t1, at1, kind1) (t2, at2, kind2) = (T.lub ~src_fields:env.srcs t1 t2, at1, kind1) in
+    let merge_entries (t1, at1, kind1) (t2, at2, kind2) = (lub env pat.at t1 t2, at1, kind1) in
     T.Env.merge (fun _ -> Lib.Option.map2 merge_entries) ve1 ve2
   | AndP (pat1, pat2) ->
     (* Both legs must match the scrutinee; bindings from both are

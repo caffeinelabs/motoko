@@ -1735,7 +1735,7 @@ let bind_param ps p =
   let bound = if bound = Pre then Con (p, []) else close ps bound in
   { var = Cons.name p; sort = Type; bound }
 
-(* Only bounds that nest forever get this far, as in [type T<A> = {f : <B <: ?A>B -> T<B>}] *)
+(* Stops types that need ever more parameters, as in [type T<A> = {f : <B <: ?A>B -> T<B>}] *)
 let max_params = 1_000
 
 (* Like [open_binds], but reuses earlier parameters that [ts] don't mention.
