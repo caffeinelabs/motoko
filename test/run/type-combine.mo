@@ -521,7 +521,7 @@ do {
   let _ : [var Glb<Nat>] = [var] : [var L1<Nat> and L2<Nat>];
   func f(x : L1<Nat>, y : L2<Nat>) : [var Lub<Nat>] { let z = if true { x } else { y }; [var z] };
   let _ : [var <T>Glb<T> -> Lub<T>] = [var] : [var <T>L1<T> -> L1<T> or <T>L2<T> -> L2<T>];
-  ignore f;
+  ignore(f);
 };
 do {
   // The inner `U` of `N1<U>` must not be confused with the outer one

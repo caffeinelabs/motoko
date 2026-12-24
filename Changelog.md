@@ -13,7 +13,8 @@
 
   * bugfix: `moc` no longer hangs when it joins two different recursive types
     with a generic method, such as `type L1<T> = {f : <U>U -> L1<U>; a : T}`, in
-    an `if`, `switch`, array, `==`, `or`, or `and` (#6621).
+    an `if`, `switch`, array, `==`, `or`, or `and`. Joins that `moc` can't decide
+    are now an M0200 error instead of a hang or an internal error (#6621).
 
   * bugfix: The least upper or greatest lower bound of two recursive types that
     mention a type parameter, as in `L1<T> or L2<T>` or in an `if` that picks one

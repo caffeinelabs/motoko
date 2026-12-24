@@ -14,4 +14,12 @@ type-combine-undecided.mo:24.48-24.72: type error [M0200], cannot decide union o
   M1<Nat>
 and
   M2<Nat>
-type-combine-undecided.mo:25.49-25.59: type error [M0200], cannot decide the type arguments of this call
+type-combine-undecided.mo:25.49-25.59: type error [M0200], cannot decide subtyping for this call
+type-combine-undecided.mo:33.51-33.57: type error [M0200], cannot decide union of type
+  M1<Nat>
+and
+  M2<Nat>
+type-combine-undecided.mo:34.77-34.89: type error [M0200], cannot decide union of type
+  M1<Nat>
+and
+  M2<Nat>

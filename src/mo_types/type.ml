@@ -1889,9 +1889,9 @@ and combine_tags rel lubs glbs params fs1 fs2 =
   |> List.rev
 
 (* Typing relies on the results being bounds, and [moc.js] doesn't check the IR.
-   Approximated and undecidable types are left to the caller. *)
+   Approximated types are left to the caller. *)
 let assert_sub t1 t2 =
-  assert (try sub t1 t2 with PreEncountered | Undecided -> true)
+  assert (try sub t1 t2 with PreEncountered -> true)
 
 let lub ?src_fields t1 t2 =
   let t = with_src_field_updates src_fields (fun () ->

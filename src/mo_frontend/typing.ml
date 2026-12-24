@@ -4030,7 +4030,7 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
     ts, T.open_ ts t_arg, T.open_ ts t_ret
   with
   | T.Undecided ->
-    error env at "M0200" "cannot decide the type arguments of this call"
+    error env at "M0200" "cannot decide subtyping for this call"
   | Bi_match.Bimatch { message; hint; reason } ->
     let message = Lazy.force message in
     reason |> Option.iter (fun Bi_match.{ actual; expected; at } ->
