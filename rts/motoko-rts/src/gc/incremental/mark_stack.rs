@@ -28,8 +28,9 @@
 
 use core::ptr::null_mut;
 
+use super::partitioned_heap::PartitionedHeap;
 use crate::memory::{Memory, alloc_blob};
-use crate::types::{Blob, TAG_BLOB_B, Value, size_of};
+use crate::types::{Blob, Bytes, TAG_BLOB_B, Value};
 
 #[repr(C)]
 pub struct MarkStack {
@@ -56,6 +57,20 @@ impl MarkStack {
             last: table,
             top: 0,
         }
+    }
+
+    /// Check whether an arbitrary value refers to a mark stack in the heap.
+    pub unsafe fn is_valid(heap: &PartitionedHeap, value: Value) -> bool {
+        if !value.is_non_null_ptr() || !heap.is_occupied(value.get_ptr(), size_of::<Self>()) {
+            return false;
+        }
+        let stack = value.get_ptr() as *const Self;
+        let table = (*stack).last;
+        (*stack).top <= STACK_TABLE_CAPACITY
+            && heap.is_occupied(table as usize, size_of::<StackTable>())
+            && (*table).header.header.tag == TAG_BLOB_B
+            && (*table).header.header.forward == Value::from_ptr(table as usize)
+            && (*table).header.len == Bytes(size_of::<StackTable>())
     }
 
     pub unsafe fn push<M: Memory>(&mut self, mem: &mut M, value: Value) {
@@ -97,7 +112,7 @@ impl MarkStack {
 
     unsafe fn new_table<M: Memory>(mem: &mut M, previous: *mut StackTable) -> *mut StackTable {
         // No post allocation barrier as this RTS-internal blob will be collected by the GC.
-        let table = alloc_blob(mem, TAG_BLOB_B, size_of::<StackTable>().to_bytes()).as_blob_mut()
+        let table = alloc_blob(mem, TAG_BLOB_B, Bytes(size_of::<StackTable>())).as_blob_mut()
             as *mut StackTable;
         (*table).previous = previous;
         (*table).next = null_mut();

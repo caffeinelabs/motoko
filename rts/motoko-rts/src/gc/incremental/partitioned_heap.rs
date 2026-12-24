@@ -56,6 +56,7 @@ use core::{
 };
 
 use crate::{
+    constants::WORD_SIZE,
     gc::incremental::mark_bitmap::BITMAP_ITERATION_END,
     memory::{Memory, alloc_blob},
     rts_trap_with,
@@ -204,7 +205,6 @@ impl Partition {
 
     #[cfg(feature = "memory_check")]
     unsafe fn clear_free_remainder(&self) {
-        use crate::constants::WORD_SIZE;
         debug_assert!(self.dynamic_space_end() <= self.end_address());
         let remaining_space = self.end_address() - self.dynamic_space_end();
         // This code assumes that the free space has been allocated (with Wasm memory grow).
@@ -582,6 +582,21 @@ impl PartitionedHeap {
             let offset = index % PARTITIONS_PER_TABLE;
             &(*table).partitions[offset]
         }
+    }
+
+    /// Determine whether `size` bytes at `address` are word-aligned and lie in the occupied dynamic
+    /// space of a partition. Accepts arbitrary arguments. Returns false for large objects.
+    pub fn is_occupied(&self, address: usize, size: usize) -> bool {
+        let index = address / PARTITION_SIZE;
+        if address % WORD_SIZE != 0 || index >= self.number_of_partitions {
+            return false;
+        }
+        let partition = self.get_partition(index);
+        partition.has_dynamic_space()
+            && !partition.has_large_content()
+            && address >= partition.dynamic_space_start()
+            && address < partition.dynamic_space_end()
+            && size <= partition.dynamic_space_end() - address
     }
 
     fn mutable_partition(&mut self, index: usize) -> &mut Partition {

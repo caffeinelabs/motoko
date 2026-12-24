@@ -4,6 +4,14 @@
 
 * motoko (`moc`)
 
+  * bugfix: An upgrade now resets runtime metadata that holds leftover bytes of
+    the classical heap: the applied enhanced migrations, the blob deduplication
+    table and the weak reference registry. Canisters that moved from classical
+    to enhanced orthogonal persistence with an older `moc` could get stuck or
+    corrupt their heap after an upgrade once the garbage collector ran, or trap
+    on the upgrade with `cannot upgrade from an actor using enhanced migration
+    to an actor not using enhanced migration` (#NNNN).
+
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires
     `(system C)(#upgrade_with_persistence { wasm_memory_persistence = #replace; canister = a })`:

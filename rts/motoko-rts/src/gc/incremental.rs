@@ -48,9 +48,9 @@ unsafe fn initialize_incremental_gc<M: Memory>(mem: &mut M) {
 }
 
 #[cfg(feature = "ic")]
-unsafe fn initialize<M: Memory>(_mem: &mut M) {
+unsafe fn initialize<M: Memory>(mem: &mut M) {
     use crate::persistence::initialize_memory;
-    initialize_memory::<M>();
+    initialize_memory(mem);
 }
 
 #[ic_mem_fn(ic_only)]

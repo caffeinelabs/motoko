@@ -400,7 +400,7 @@ fn reset_progress() {
 
 pub struct PartitionedTestHeap {
     memory: TestMemory,
-    inner: PartitionedHeap,
+    pub inner: PartitionedHeap,
 }
 
 impl PartitionedTestHeap {

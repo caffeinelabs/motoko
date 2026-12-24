@@ -10,7 +10,12 @@ use crate::gc::incremental::mark_stack::MarkStack;
 use crate::{
     barriers::write_with_barrier,
     constants::{KB, MB},
-    gc::incremental::{State, partitioned_heap::allocate_initial_memory},
+    gc::incremental::{
+        Phase, State, get_partitioned_heap,
+        partitioned_heap::allocate_initial_memory,
+        roots::validation::{copy_migration_list, find_malformed_migration, is_dedup_table},
+    },
+    mem_utils::memzero_bytes,
     memory::{Memory, alloc_blob},
     persistence::compatibility::memory_compatible,
     region::{
@@ -108,6 +113,9 @@ impl PersistentMetadata {
 
     unsafe fn initialize<M: Memory>(self: *mut Self) {
         use crate::gc::incremental::IncrementalGC;
+        // The memory can contain leftover data, e.g. on an upgrade from classical persistence.
+        // Fields that are added in the future must be zero if they have never been written.
+        memzero_bytes(METADATA_ADDRESS, Bytes(METADATA_RESERVE));
         (*self).fingerprint = FINGERPRINT;
         (*self).version = VERSION;
         (*self).stable_actor = DEFAULT_VALUE;
@@ -121,34 +129,37 @@ impl PersistentMetadata {
         // Initialize the migration functions list as the null pointer.
         (*self).migration_functions = NULL_POINTER;
     }
+
+    /// Reset the slots that an older RTS did not know unless they hold a well-formed reference.
+    /// Such a slot is zero, or it contains leftover data if the older RTS adopted a used memory.
+    unsafe fn validate_late_slots<M: Memory>(self: *mut Self, mem: &mut M) {
+        let heap = get_partitioned_heap();
+        // The weak reference registry only exists during the mark phase.
+        if (*self).incremental_gc_state.phase() != Phase::Mark
+            || !MarkStack::is_valid(heap, (*self).weak_ref_registry)
+        {
+            (*self).weak_ref_registry = NULL_POINTER;
+        }
+        if !is_dedup_table(heap, (*self).dedup_table) {
+            (*self).dedup_table = NULL_POINTER;
+        }
+        let migrations = (*self).migration_functions;
+        if let Some(length) = find_malformed_migration(heap, migrations) {
+            // No write barrier, since it could follow the malformed value.
+            (*self).migration_functions = copy_migration_list(mem, migrations, length);
+        }
+    }
 }
 
 /// Initialize fresh persistent memory after the canister installation or reuse
 /// the persistent memory on a canister upgrade if enhanced orthogonal persistence
 /// is active. For graph-copy-based destabilization, the memory is reinitialized.
-pub unsafe fn initialize_memory<M: Memory>() {
+pub unsafe fn initialize_memory<M: Memory>(mem: &mut M) {
     allocate_initial_memory(Bytes(HEAP_START));
     let metadata = PersistentMetadata::get();
     if use_enhanced_orthogonal_persistence() && metadata.is_initialized() {
         metadata.check_version();
-        // Explicit migration from a version of the RTS without weak reference support.
-        if (*metadata).weak_ref_registry.get_raw() == 0 {
-            // This is the first upgrade from a version of the RTS without weak reference
-            // support. We need to initialize the weak reference registry to NULL_POINTER.
-            (*metadata).weak_ref_registry = NULL_POINTER;
-        }
-        // Explicit migration from a version of the RTS without dedup table support.
-        if (*metadata).dedup_table.get_raw() == 0 {
-            // This is the first upgrade from a version of the RTS without dedup table support.
-            // We need to initialize the dedup table to NULL_POINTER.
-            (*metadata).dedup_table = NULL_POINTER;
-        }
-        // Explicit migration from a version of the RTS without migration functions support.
-        if (*metadata).migration_functions.get_raw() == 0 {
-            // This is the first upgrade from a version of the RTS without migration functions support.
-            // We need to initialize the migration functions array to NULL_POINTER.
-            (*metadata).migration_functions = NULL_POINTER;
-        }
+        metadata.validate_late_slots(mem);
     } else {
         metadata.initialize::<M>();
     }

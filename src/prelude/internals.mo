@@ -791,7 +791,7 @@ func @dedup(b : Blob) : Blob {
   func Array_tabulateVar<T>(len : Nat, gen : Nat -> T) : [var T] {
     (prim "Array.tabulateVar" : <T>(Nat, Nat -> T) -> [var T]) <T>(len, gen);
   };
-  let HASH_ARRAY_SIZE = 16_384;
+  let HASH_ARRAY_SIZE = 16_384; // Keep in sync with `DEDUP_TABLE_LENGTH` in the RTS.
   // Debug print. Will be removed.
   func debugPrint(x : Text) { (prim "print" : Text -> ()) x };
   // Simple hash function.

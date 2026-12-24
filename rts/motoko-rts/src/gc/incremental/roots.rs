@@ -1,4 +1,5 @@
 pub mod enhanced;
+pub mod validation;
 
 use crate::types::Value;
 

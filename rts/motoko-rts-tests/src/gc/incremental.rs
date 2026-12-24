@@ -6,6 +6,7 @@ pub mod roots;
 pub mod sort;
 pub mod text_iter;
 pub mod time;
+pub mod validation;
 
 pub fn test() {
     println!("Testing incremental GC ...");
@@ -18,5 +19,6 @@ pub fn test() {
         roots::test();
         text_iter::test();
         time::test();
+        validation::test();
     }
 }
