@@ -31,10 +31,10 @@ func chain<A, E>(value : Result<A, E>) : Chain<A, E> {
   {
     value;
     andThen = func<B>(f : A -> Result<B, E>) : Chain<B, E> {
-      switch value { case (#ok(a)) { chain(f(a)) }; case (#err(e)) { chain(#err(e)) } }
+      switch value { case #ok(a) { chain(f(a)) }; case #err(e) { chain(#err(e)) } }
     };
     mapErr = func<F>(f : E -> F) : Chain<A, F> {
-      switch value { case (#ok(a)) { chain(#ok(a)) }; case (#err(e)) { chain(#err(f(e))) } }
+      switch value { case #ok(a) { chain(#ok(a)) }; case #err(e) { chain(#err(f(e))) } }
     };
     zip = func<B, F>(other : Chain<B, F>) : <G>(E -> G, F -> G) -> Chain<A, G> {
       func<G>(f : E -> G, g : F -> G) : Chain<A, G> {
@@ -49,7 +49,7 @@ func chain<A, E>(value : Result<A, E>) : Chain<A, E> {
 };
 assert (
   chain<Nat, Text>(#ok(1))
-    .andThen<Text>(func(n) { if (n > 0) { #err("positive") } else { #ok("zero") } })
+    .andThen<Text>(func(n) { if n > 0 { #err("positive") } else { #ok("zero") } })
     .mapErr<Nat>(func(t) { t.size() }).value
 ) == #err(8);
 
@@ -82,7 +82,7 @@ do {
   func covariant(x : I<Nat>) : S<Int> { x };
   ignore (equal, sub, covariant);
 
-  func infer<T>(x : S<T>, f : T -> S<Nat>) : S<Nat> { switch (x.next()) { case null { infer(x, f) }; case (?t) { f(t) } } };
+  func infer<T>(x : S<T>, f : T -> S<Nat>) : S<Nat> { switch x.next() { case null { infer(x, f) }; case ?t { f(t) } } };
   func keep<T>(x : T, _ : T) : T { x };
   func use(x : I<Text>, y : K<Nat>) : S<Nat> { infer(x, func _ { keep(y, y) }) };
   ignore(use)
