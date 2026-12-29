@@ -5,6 +5,8 @@
 # identical, it reports that no changes happened.
 #
 # Else it compares the performance statistics from the `tests.perf` derivation.
+#
+# It also compares what both mocs spend on compiling (test/compile-perf.py).
 
 { ref, from, to }:
 let
@@ -71,6 +73,15 @@ let
 
   basePerf = baseFlake.checks.${system}.perf;
   prPerf = prFlake.checks.${system}.perf;
+
+  # The base's `core`, which both mocs can compile
+  compile-perf = pkgs.runCommand "compile-perf"
+    {
+      nativeBuildInputs = [ pkgs.python3 pkgs.valgrind ];
+      MOTOKO_CORE = baseFlake.packages.${system}.core-src;
+    } ''
+    python3 ${./test/compile-perf.py} ${baseMoc}/bin/moc ${prMoc}/bin/moc > $out
+  '';
 in
 pkgs.runCommand "perf-delta"
 {
@@ -84,4 +95,6 @@ pkgs.runCommand "perf-delta"
   diff-stats \
     ${basePerf}/stats.csv \
     ${prPerf}/stats.csv >> $out;
+  printf '\nCost of compiling, base → this PR:\n\n' >> $out
+  cat ${compile-perf} >> $out
 ''

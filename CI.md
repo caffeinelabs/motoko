@@ -165,7 +165,9 @@ merge point, via an continuously updated comment on the PR.
  * Steps in the Github Action calculates the correct merge base using
    `git-merge-base` (_not_ the latest version of the target branch) and passes
    the correct git revisions to the `./perf-delta.nix` nix derivation.
- * Building that derivations compares metrics and generates a report.
+ * Building that derivations compares metrics and generates a report. It covers
+   the emitted code and what `moc` spends on compiling
+   ([`test/compile-perf.py`](test/compile-perf.py)).
  * A Github Action updates the comment upon every new push to the PR.
 
 **Implementation (internal):**

@@ -175,6 +175,22 @@ The format is a simple CSV format, as consumed by
 
 Every PR reports a summary of changes to these numbers to the PR.
 
+Compile-time performance
+------------------------
+
+`compile-perf.py` measures what `moc` itself spends: instructions, allocated
+memory, and peak heap, for a few generated programs that grow in the ways large
+applications do. CI compares each PR with its merge base and adds the table to
+the performance comment. To compare two builds yourself (about a minute, needs
+`valgrind` on Linux):
+
+    git worktree add ../base $(git merge-base origin/master HEAD)
+    make -C ../base/src moc
+    test/compile-perf.py ../base/src/moc src/moc
+
+To find what got more expensive, run one program with `--only`, and profile
+`moc` with `perf record` or `valgrind --tool=callgrind`.
+
 Candid test suite
 -----------------
 

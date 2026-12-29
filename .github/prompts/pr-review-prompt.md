@@ -65,6 +65,11 @@ This is the Motoko compiler repository:
    - Check each added or modified `.mo` line against those forms, and list every violation with its file and line in the Consistency row's Details, marked ⚠️.
    - Lines the PR doesn't touch, and tests about legacy syntax itself, are exempt.
    - A violation is neither a P# nor an S# finding and does not change the decision on its own.
+11. Performance:
+   - `AGENTS.md` ("Performance is a priority") lists the rules for compile time and compiler memory. For every changed function in `src/` that runs during a compile, find out how often it runs (per compile, per declaration, per expression, per type node) and what one call costs, and check it against those rules. For `src/codegen/**` and `rts/**`, also check what the emitted code and the GC cost at run time.
+   - A cost that newly grows with the size of the scope, the program, or a type at each node, lost sharing, or work for output nobody asked for is a P2, even when all tests pass. Name the input that makes it slow.
+   - A constant-factor slowdown on a path most programs take is a P2, unless the PR body gives the measured cost and why it is needed; then it is an S2.
+   - Don't report costs that run once per compile or only on error paths, and don't ask for optimizations of code the PR doesn't change.
 
 ## Motoko-specific defect signals
 
@@ -205,6 +210,7 @@ Exception: if this PR adds a new call site, code path, or input source that make
 | Code Quality    | ✅/⚠️/❌   | Reuse, DRY, YAGNI compliance         |
 | Consistency     | ✅/⚠️/❌   | Alignment with compiler/OCaml patterns; moc 2 syntax violations (rule 10) |
 | Correctness     | ✅/⚠️/❌   | Logic, typing, codegen, edge cases — name what you traced |
+| Performance     | ✅/⚠️/❌   | Rule 11: how often the changed code runs and what it costs; "no compile-path changes" if none |
 | Tests           | ✅/⚠️/❌   | `.ok` parity AND content; name covering tests or state the gap |
 | Changelog       | ✅/⚠️/❌   | User-visible changes recorded        |
 
