@@ -99,6 +99,43 @@ vendored under `test/*-stub`.
   deprecation/migration path; see `design/` for persistence and stability
   invariants.
 
+## Performance is a priority
+
+People compile programs of 200,000 lines with `moc`, in containers with little
+memory. Only correctness ranks above what a change costs in compile time,
+compiler memory, and the canister's own instructions. If a fix slows down
+existing large programs, find another design.
+
+**Measure every change** to `src/` that runs during a compile, before you call
+it done: compare `moc` built from the merge base with yours, using
+[`test/compile-perf.py`](test/README.md#compile-time-performance). Fix a
+regression it flags. Only a small one that correctness needs can stay, with the
+table and the reason in the PR description. The programs are generated, so if
+none of them exercises the code you change, extend one.
+
+The speedups in #6600, #6602, #6605, and #6606 came from undoing breaks of these
+rules:
+
+- **Work grows with the node at hand,** not with everything in scope. Per
+  expression, declaration, or function, don't walk or copy the environment, all
+  imports, or all fields of a type, and don't rescan the source.
+- **Keep sharing.** Types and IR are graphs whose nodes are shared thousands of
+  times. A pass returns the node it got when nothing in it changed (`same_exp'`
+  and `keep` in `src/ir_def/ir.ml`), and translates each distinct type once
+  (`Type.Tbl`). A plain `map` over a type turns one node into thousands.
+- **Compute once.** Free variables, field positions, and renumbered indices are
+  cached or found in one traversal, not again at each level or use.
+- **Pay for output only when it is asked for.** Build messages, type names, and
+  suggestions when they are reported, and source maps and DWARF only for `--map`
+  and `-g`.
+- **No structural `=`, `compare`, or `Hashtbl.hash` on types, IR, or environments**
+  in code that runs per node. Compare with `==` first.
+- **`assert` runs in released compilers.** Keep its condition cheap next to the
+  code it guards, and check expensive invariants in tests.
+
+A PR that only improves performance leaves `moc`'s output unchanged: compare
+`.wasm`, `.did`, `.most`, and messages over the test corpus.
+
 ## Building and testing
 
 Environment via Nix: `nix develop`, then `make -C src moc` to build. Test with
