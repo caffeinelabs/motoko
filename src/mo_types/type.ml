@@ -929,6 +929,29 @@ let cons_kind k = cons_kind' true k ConSet.empty
 let cons_typs ts = List.fold_left (fun acc t -> cons t |> ConSet.union acc) ConSet.empty ts
 let cons_con t = cons_con' true t ConSet.empty
 
+(* Do types [ts] mention one of the parameters [ps], possibly through the bound of another one?
+   Definitions are closed, so there is no need to search them, which would be slow. *)
+let mentions ps ts =
+  let seen = ref ConSet.empty in
+  let rec go = function
+    | Var _ | Prim _ | Any | Non | Pre -> false
+    | Con (c, ts) -> List.exists go ts || go_con c
+    | Opt t | Mut t | Array t | Weak t | Named (_, t) -> go t
+    | Async (_, t1, t2) -> go t1 || go t2
+    | Tup ts -> List.exists go ts
+    | Func (_, _, tbs, ts1, ts2) ->
+      List.exists (fun tb -> go tb.bound) tbs || List.exists go ts1 || List.exists go ts2
+    | Obj (_, fs, _) | Variant fs -> List.exists (fun f -> go f.typ) fs
+  and go_con c =
+    match Cons.kind c with
+    | Def _ -> false
+    | Abs _ when ConSet.mem c !seen -> false
+    | Abs (_, bound) ->
+      seen := ConSet.add c !seen;
+      List.exists (fun p -> Cons.eq c (fst (as_con p))) ps || go bound
+  in
+  List.exists go ts
+
 
 (* Checking for concrete types *)
 
@@ -1197,6 +1220,21 @@ exception PreEncountered
 
 exception Undecided
 
+(* Stops types that need ever more parameters, as in [type T<A> = {f : <B <: ?A>B -> T<B>}] *)
+let max_params = 1_000
+
+(* Like [open_binds], but reuses earlier parameters that [ts] don't mention.
+   With fresh ones, a recursive type with a generic method could unfold to new instances forever. *)
+let reopen_binds params bs ts =
+  let reusable (bs', ps) = compare_tbs bs bs' = 0 && not (mentions ps ts) in
+  match List.find_opt reusable !params with
+  | Some (_, ps) -> ps
+  | None ->
+    if List.length !params >= max_params then raise Undecided;
+    let ps = open_binds bs in
+    params := (bs, ps) :: !params;
+    ps
+
 module SS = Set.Make (OrdPair)
 
 type compatibility = Compatible | Incompatible of explanation
@@ -1239,6 +1277,7 @@ module RelArg :
     val is_stable_sub : arg -> bool
     val exceeds_max_depth : arg -> bool
     val context : arg -> context
+    val params : arg -> (bind list * typ list) list ref
     val false_with : arg -> explanation -> bool
     val explanation : arg -> explanation option
 end
@@ -1249,9 +1288,10 @@ struct
       is_stable_sub : bool;
       depth : int;
       context : context;
+      params : (bind list * typ list) list ref;
       error : explanation option ref;
     }
-  let sub context = { context; depth = 0; is_stable_sub = false; error = ref None }
+  let sub context = { context; params = ref []; depth = 0; is_stable_sub = false; error = ref None }
   let stable_sub context =  { (sub context) with is_stable_sub = true }
   let inc_depth arg =
     { arg with depth = arg.depth + 1 }
@@ -1260,6 +1300,7 @@ struct
   let is_stable_sub arg = arg.is_stable_sub
   let exceeds_max_depth arg = arg.depth > max_depth
   let context arg = arg.context
+  let params arg = arg.params
   let false_with arg e = (arg.error := Some e; false)
   let explanation arg = !(arg.error)
 end
@@ -1407,7 +1448,7 @@ let rec rel_typ d rel eq t1 t2 =
   | Func (s1, c1, tbs1, t11, t12), Func (s2, c2, tbs2, t21, t22) ->
     (s1 = s2 || incompatible_func_sorts d s1 s2) &&
     (c1 = c2 || incompatible_func_controls d c1 c2) &&
-    (match rel_binds (RelArg.push Bounds d) eq eq tbs1 tbs2 with
+    (match rel_binds (RelArg.push Bounds d) eq eq tbs1 tbs2 [t1; t2] with
      | Some ts ->
         rel_list "function parameters" (RelArg.push Domain d) rel_typ rel eq (List.map (open_ ts) t21) (List.map (open_ ts) t11) &&
         rel_list "return types" (RelArg.push CoDomain d) rel_typ rel eq (List.map (open_ ts) t12) (List.map (open_ ts) t22)
@@ -1458,8 +1499,8 @@ and rel_tags t1 t2 d rel eq tfs1 tfs2 =
       | Lib.That tf2 ->
         if rel != eq then true else missing_tag d Expected tf2.lab t1)
 
-and rel_binds d rel eq tbs1 tbs2 =
-  let ts = open_binds tbs2 in
+and rel_binds d rel eq tbs1 tbs2 mentioned =
+  let ts = reopen_binds (RelArg.params d) tbs2 mentioned in
   if rel_list "type parameters" d (rel_bind ts) rel eq tbs2 tbs1
   then Some ts
   else None
@@ -1474,7 +1515,7 @@ and eq_kind' eq k1 k2 : bool =
   match k1, k2 with
   | Def (tbs1, t1), Def (tbs2, t2)
   | Abs (tbs1, t1), Abs (tbs2, t2) ->
-    (match rel_binds (RelArg.sub []) eq eq tbs1 tbs2 with
+    (match rel_binds (RelArg.sub []) eq eq tbs1 tbs2 [t1; t2] with
     | Some ts -> eq_typ (RelArg.sub []) eq eq (open_ ts t1) (open_ ts t2)
     | None -> false
     )
@@ -1488,14 +1529,14 @@ and eq_con' d eq c1 c2 =
     Cons.eq c1 c2
   | Def (tbs1, t1), Abs (tbs2, t2)
   | Abs (tbs2, t2), Def (tbs1, t1) ->
-    (match rel_binds d eq eq tbs1 tbs2 with
+    (match rel_binds d eq eq tbs1 tbs2 [t1; t2] with
     | Some ts -> eq_typ d eq eq (open_ ts t1) (Con (c2, ts))
     | None -> false
     )
 
 let eq_binds ?src_fields tbs1 tbs2 =
   with_src_field_updates_predicate src_fields (fun () ->
-    let eq = ref SS.empty in rel_binds (RelArg.sub []) eq eq tbs1 tbs2 <> None)
+    let eq = ref SS.empty in rel_binds (RelArg.sub []) eq eq tbs1 tbs2 [] <> None)
 
 let eq ?src_fields t1 t2 : bool =
   with_src_field_updates_predicate src_fields (fun () ->
@@ -1734,24 +1775,6 @@ let bind_param ps p =
   (* While [p] is approximated, it may also be a type definition: bounded by itself, it stays a valid argument *)
   let bound = if bound = Pre then Con (p, []) else close ps bound in
   { var = Cons.name p; sort = Type; bound }
-
-(* Stops types that need ever more parameters, as in [type T<A> = {f : <B <: ?A>B -> T<B>}] *)
-let max_params = 1_000
-
-(* Like [open_binds], but reuses earlier parameters that [ts] don't mention.
-   With fresh ones, [combine] would never meet the same instance of a recursive type with a generic method again. *)
-let reopen_binds params bs ts =
-  let mentioned = lazy (cons_typs ts) in
-  let reusable (bs', ps) =
-    compare_tbs bs bs' = 0 &&
-    not (List.exists (fun p -> ConSet.mem (fst (as_con p)) (Lazy.force mentioned)) ps) in
-  match List.find_opt reusable !params with
-  | Some (_, ps) -> ps
-  | None ->
-    if List.length !params >= max_params then raise Undecided;
-    let ps = open_binds bs in
-    params := (bs, ps) :: !params;
-    ps
 
 let rec combine rel lubs glbs params t1 t2 =
   assert (rel == lubs || rel == glbs);

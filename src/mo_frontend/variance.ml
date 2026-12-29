@@ -43,6 +43,7 @@ module PS = Set.Make
 
 let update ?(start = Covariant) env t =
   let map = ref env in
+  let params = ref [] in
   let seen = ref PS.empty in
   let rec go p t =
     if PS.mem (p,t) !seen then ()
@@ -65,7 +66,7 @@ let update ?(start = Covariant) env t =
       | Tup ts -> List.iter (go p) ts
       | Obj (_, fs, _) | Variant fs -> List.iter (fun f -> go p f.typ) fs
       | Func (s, c, tbs, ts1, ts2) ->
-        let ts = open_binds tbs in
+        let ts = reopen_binds params tbs [t] in
         List.iter (fun tb ->
           go Invariant (open_ ts tb.bound)) tbs; (* bounds are invariant *)
         List.iter (go (flip p)) (List.map (open_ ts) ts1);

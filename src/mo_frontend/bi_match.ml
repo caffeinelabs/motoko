@@ -232,6 +232,7 @@ let update binop c t ce =
 
 let bi_match_typs ctx =
   let flexible c = ConSet.mem c ctx.var_set in
+  let params = ref [] in
 
   let rec bi_match_list_result p rel eq inst any xs1 xs2 ats =
     match xs1, xs2, ats with
@@ -342,7 +343,7 @@ let bi_match_typs ctx =
       bi_match_list bi_match_typ rel eq inst any ts1 ts2
     | Func (s1, c1, tbs1, t11, t12), Func (s2, c2, tbs2, t21, t22) ->
       if s1 = s2 && c1 = c2 then
-      (match bi_match_binds rel eq inst any tbs1 tbs2 with
+      (match bi_match_binds rel eq inst any tbs1 tbs2 [t1; t2] with
        | Some (inst, ts) ->
          let any' = List.fold_right
            (fun t -> ConSet.add (fst (as_con t))) ts any
@@ -403,8 +404,8 @@ let bi_match_typs ctx =
         | Lib.This _ -> None
         | Lib.That _ -> if rel != eq then Some inst else None) (Some inst);
 
-  and bi_match_binds rel eq inst any tbs1 tbs2 =
-    let ts = open_binds tbs2 in
+  and bi_match_binds rel eq inst any tbs1 tbs2 mentioned =
+    let ts = reopen_binds params tbs2 mentioned in
     match bi_match_list (bi_match_bind ts) rel eq inst any tbs2 tbs1 with
     | Some inst -> Some (inst,ts)
     | None -> None

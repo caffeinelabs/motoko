@@ -1,11 +1,112 @@
+error[M0096]: expression of type
+  Box<Nat> = {get : () -> Nat; map : <R>(Nat -> R) -> Box<R>}
+cannot produce expected type
+  {get : () -> Text; map : <R>(Text -> R) -> Box<R>}
+because the type 
+  Nat
+ is not compatible with type 
+  Text
+ in results (used by `get`)
+    ┌─ polyrec.mo:3:44
+  3 │  func _instance(x : Box<Nat>) : Box<Text> { x };
+    │                                             ^ 
+error[M0096]: expression of type
+  Box<Int> = {get : () -> Int; map : <R>(Int -> R) -> Box<R>}
+cannot produce expected type
+  {get : () -> Nat; map : <R>(Nat -> R) -> Box<R>}
+because the type 
+  Int
+ is not compatible with type 
+  Nat
+ in results (used by `get`)
+    ┌─ polyrec.mo:4:48
+  4 │  func _contravariant(x : Box<Int>) : Box<Nat> { x };
+    │                                                 ^ 
+error[M0096]: expression of type
+  Box<T> = {get : () -> T; map : <R>(T -> R) -> Box<R>}
+cannot produce expected type
+  {get : () -> U; map : <R>(U -> R) -> Box<R>}
+because type variable 
+  T
+ was promoted to its bound 
+  Any
+ and the type 
+  Any
+ is not compatible with type 
+  U
+ in results (used by `get`)
+    ┌─ polyrec.mo:5:46
+  5 │  func _parameter<T, U>(x : Box<T>) : Box<U> { x };
+    │                                               ^ 
+error[M0096]: expression of type
+  Box<T> = {get : () -> T; map : <R>(T -> R) -> Box<R>}
+cannot produce expected type
+  {get : () -> T; map : <R>(T -> R) -> Const<T>}
+because type variable 
+  R
+ was promoted to its bound 
+  Any
+ and the type 
+  Any
+ is not compatible with type 
+  T
+ in results (used by `get` in `Const` in results of `map`)
+    ┌─ polyrec.mo:10:43
+ 10 │    func _outer<T>(x : Box<T>) : Const<T> { x };
+    │                                            ^ 
+error[M0096]: expression of type
+  First<T> = {get : () -> T; two : <A>A -> <B>B -> First<A>}
+cannot produce expected type
+  {get : () -> T; two : <A>A -> <B>B -> Second<B>}
+because type variable 
+  A
+ was promoted to its bound 
+  Any
+ and the type 
+  Any
+ is not compatible with type 
+  B
+ in results (used by `get` in `Second` in results of results of `two`)
+    ┌─ polyrec.mo:14:47
+ 14 │    func _nested<T>(x : First<T>) : Second<T> { x };
+    │                                                ^ 
+error[M0096]: expression of type
+  Below<Nat> = {two : <U>() -> <V <: U>() -> {get : <U_1>() -> V}}
+cannot produce expected type
+  {two : <U>() -> <V <: U>() -> {get : <U_1>() -> U_1}}
+because type variable 
+  V
+ was promoted to its bound 
+  U
+ and type variable 
+  U
+ was promoted to its bound 
+  Any
+ and the type 
+  Any
+ is not compatible with type 
+  U
+ in results (used by `get` in results of results of `two`)
+    ┌─ polyrec.mo:19:46
+ 19 │    func _bound(x : Below<Nat>) : Bound<Nat> { x };
+    │                                               ^ 
+error[M0096]: expression of type
+  Box<Nat> = {get : () -> Nat; map : <R>(Nat -> R) -> Box<R>}
+cannot produce expected type
+  {get : () -> Nat; map : <R>(Nat -> R) -> Late1<R>}
+because type variable 
+  R
+ was promoted to its bound 
+  Any
+ and the type 
+  Any
+ is not compatible with type 
+  R
+ in results (used by `get` in `Const` in results of `map` in `Late1` in results of `map`)
+    ┌─ polyrec.mo:24:42
+ 24 │    func _late(x : Box<Nat>) : Late<Nat> { x };
+    │                                           ^ 
 error[M0200]: cannot decide type constructor equality
-    ┌─ polyrec.mo:4:10
-  3 │    
-  4 │      public class Iter<T>({next = n : () -> ?T}) = this {
-    │ ╭───────────^
-  5 │ │  
-    · │  
- 10 │ │      };
- 11 │ │    }
-    │ ╰────^ 
- 12 │    
+    ┌─ polyrec.mo:29:3
+ 29 │    type Nest<T> = {a : T; b : <U <: ?T>U -> Nest<U>};
+    │    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 
