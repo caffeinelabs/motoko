@@ -13,7 +13,7 @@
 
   * feat: A recursive type or class can have a generic method that returns it at
     another type, such as `map : <R>(T -> R) -> Box<R>` in `Box<T>`. Before, most
-    of these definitions were an M0200 error (#NNNN).
+    of these definitions were an M0200 error (#6631).
 
   * bugfix: `moc` no longer hangs when it joins two different recursive types
     with a generic method, such as `type L1<T> = {f : <U>U -> L1<U>; a : T}`, in
