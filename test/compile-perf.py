@@ -26,6 +26,7 @@ from pathlib import Path
 # on unrelated changes.
 METRICS = [("Instructions", "B", 2, 1), ("Allocated", " MiB", 0, 1), ("Peak heap", " MiB", 0, 25)]
 
+# The warnings make `moc` search for suggestions, which used to be slow.
 FLAGS = ["-c", "-no-check-ir", "--stable-types", "--idl", "-W=M0223,M0236,M0237"]
 
 
@@ -39,7 +40,7 @@ def core():
     return hello()
 
 
-def app(entities=100):
+def app(entities=60):
     """A typical backend: per entity a types module, a library, and a mixin."""
     files, imports, body = {}, ['import Map "mo:core/Map";'], []
     for i in range(entities):
@@ -72,9 +73,9 @@ module {{
     #ok({{ input with title }})
   }};
   public func create(items : Items, owner : Principal, input : Types.Input) : Types.Result<Types.Item> {{
-    switch (validate(input)) {{
-      case (#err(e)) {{ #err(e) }};
-      case (#ok(valid)) {{
+    switch validate(input) {{
+      case #err(e) {{ #err(e) }};
+      case #ok(valid) {{
         let id = Map.size(items);
         let item : Types.Item = {{ valid with id; owner; status = #draft; createdAt = Time.now(); updatedAt = null }};
         Map.add(items, Nat.compare, id, item);
@@ -89,10 +90,10 @@ module {{
   }};
   public func total(items : Items) : Nat {{
     var sum = 0;
-    for (item in items.values()) {{
-      switch (item.status) {{
-        case (#closed({{ at; reason }})) {{ if at > 0 and reason != "" {{ sum += item.amount{i} }} }};
-        case (#open({{ since }})) {{ if since > 0 {{ sum += 1 }} }};
+    for item in items.values() {{
+      switch item.status {{
+        case #closed({{ at; reason }}) {{ if at > 0 and reason != "" {{ sum += item.amount{i} }} }};
+        case #open({{ since }}) {{ if since > 0 {{ sum += 1 }} }};
         case _ {{}}
       }}
     }};
@@ -103,6 +104,9 @@ module {{
     let status = #closed({{ at = Time.now(); reason }});
     items.add(id, {{ item with status; updatedAt = ?Time.now() }});
     #ok(())
+  }};
+  public func describe(old : Types.Item, new : Types.Item) : Text {{
+    if old == new {{ "unchanged" }} else {{ debug_show new.status # " was " # debug_show old }}
   }};
   public func titles(items : Items) : [Text] {{
     Array.map<Types.Item, Text>(Iter.toArray(Map.values(items)), func(item) {{ Text.concat(Nat.toText(item.id), item.title) }})
@@ -122,10 +126,24 @@ mixin(items : Lib.Items) {{
   public query func titles{i}() : async [Text] {{ Lib.titles(items) }};
   public shared ({{ caller }}) func close{i}(id : Nat, reason : Text) : async Types.Result<Nat> {{
     if Principal.isAnonymous(caller) {{ return #err(#forbidden) }};
-    switch (Lib.close(items, id, reason)) {{
-      case (#ok) {{ #ok(Lib.total(items)) }};
-      case (#err(e)) {{ #err(e) }}
+    switch Lib.close(items, id, reason) {{
+      case #ok {{ #ok(Lib.total(items)) }};
+      case #err(e) {{ #err(e) }}
     }}
+  }};
+  public shared ({{ caller }}) func import{i}(inputs : [Types.Input], source : actor {{ check : Text -> async Bool }}) : async [Text] {{
+    var report : [Text] = [];
+    for input in inputs.values() {{
+      try {{
+        if await source.check(input.title) {{
+          switch Lib.create(items, caller, input) {{
+            case #ok(item) {{ report := [Lib.describe(item, {{ item with title = "" }})] }};
+            case #err(e) {{ report := [debug_show e] }}
+          }}
+        }}
+      }} catch _ {{ report := ["unreachable"] }}
+    }};
+    report
   }};
 }}"""
         imports += [f'import Lib{i} "lib{i}";', f'import Api{i} "api{i}";', f'import Types{i} "types{i}";']
@@ -164,7 +182,7 @@ def types(count=60):
         fields = " ".join(f"f{j} : {['Nat', 'Text', '?Int', '[Bool]'][j % 4]};" for j in range(20))
         prev = f"T{i - 1}<X>" if i % 6 else "X"
         decls.append(f"""
-  type T{i}<X> = {{ {fields} self : ?T{i}<X>; prev : ?{prev}; only{i} : X; #0 }};""".replace(" #0", ""))
+  type T{i}<X> = {{ {fields} self : ?T{i}<X>; prev : ?{prev}; only{i} : X; }};""")
         decls.append(f"""
   type V{i}<X> = {{ #leaf : X; #node : (V{i}<X>, V{i}<X>); #rec : T{i}<X>; #only{i} }};""")
         k = (i * 7 + 3) % count
@@ -211,8 +229,8 @@ def measure(moc, source):
         else:
             counter = ["valgrind", "--tool=cachegrind", "--cache-sim=no", f"--cachegrind-out-file={out}/cg"]
             pattern = r"I\s+refs:\s+([\d,]+)"
-        # `make -C src moc` doesn't embed the runtime, as the nix build does.
-        rts = Path(__file__).resolve().parent.parent / "rts"
+        # `make -C src moc` doesn't embed the runtime, as the nix build does: use its checkout's.
+        rts = Path(moc).parent.parent / "rts"
         env = {"MOC_RELEASE_RTS": f"{rts}/mo-rts.wasm", "MOC_DEBUG_RTS": f"{rts}/mo-rts-debug.wasm",
                **os.environ, "OCAMLRUNPARAM": "v=0x400"}
         run = subprocess.run(counter + args, cwd=source, env=env, capture_output=True, text=True)
@@ -239,6 +257,9 @@ def main():
     if "MOTOKO_CORE" not in os.environ:
         parser.error("MOTOKO_CORE is not set; run this in `nix develop`")
     mocs = [os.path.abspath(moc) for moc in args.mocs]
+    for moc in mocs:
+        if not os.access(moc, os.X_OK):
+            parser.error(f"{moc} is not an executable")
     names = args.only or list(PROGRAMS)
 
     with tempfile.TemporaryDirectory() as root:
@@ -256,7 +277,8 @@ def main():
     for name in names:
         runs = [results[name, moc] for moc in mocs]
         if None in runs:
-            print(f"| `{name}` |" + " doesn't compile |" * len(METRICS))
+            broken = [side for side, run in zip(("base", "head"), runs) if run is None]
+            print(f"| `{name}` | ⚠️ {' and '.join(broken)} can't compile it" + " |" * len(METRICS))
             continue
         cells = []
         for (_, unit, digits, limit), *values in zip(METRICS, *runs):

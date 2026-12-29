@@ -68,7 +68,7 @@ This is the Motoko compiler repository:
 11. Performance:
    - `AGENTS.md` ("Performance is a priority") lists the rules for compile time and compiler memory. For every changed function in `src/` that runs during a compile, find out how often it runs (per compile, per declaration, per expression, per type node) and what one call costs, and check it against those rules. For `src/codegen/**` and `rts/**`, also check what the emitted code and the GC cost at run time.
    - A cost that newly grows with the size of the scope, the program, or a type at each node, lost sharing, or work for output nobody asked for is a P2, even when all tests pass. Name the input that makes it slow.
-   - A constant-factor slowdown on a path most programs take is a P2, unless the PR body gives the measured cost and why it is needed; then it is an S2.
+   - You can't measure a constant-factor slowdown. If you suspect one on a path most programs take, name the function in the Performance row's Details, marked ⚠️, and ask for the `test/compile-perf.py` table if the PR body doesn't have it. It is neither a P# nor an S# finding.
    - Don't report costs that run once per compile or only on error paths, and don't ask for optimizations of code the PR doesn't change.
 
 ## Motoko-specific defect signals

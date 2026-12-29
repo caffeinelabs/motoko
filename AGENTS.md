@@ -103,15 +103,15 @@ vendored under `test/*-stub`.
 
 People compile programs of 200,000 lines with `moc`, in containers with little
 memory. Only correctness ranks above what a change costs in compile time,
-compiler memory, and the canister's own instructions. A fix that slows down
-existing large programs is not acceptable: find another design.
+compiler memory, and the canister's own instructions. If a fix slows down
+existing large programs, find another design.
 
 **Measure every change** to `src/` that runs during a compile, before you call
 it done: compare `moc` built from the merge base with yours, using
 [`test/compile-perf.py`](test/README.md#compile-time-performance). Fix a
-regression it flags. If it can't be avoided, put the table and the reason in the
-PR description. CI posts the same table on the PR. The programs are generated, so
-if none of them exercises the code you change, add one that does.
+regression it flags. Only a small one that correctness needs can stay, with the
+table and the reason in the PR description. The programs are generated, so if
+none of them exercises the code you change, extend one.
 
 The speedups in #6600, #6602, #6605, and #6606 came from undoing breaks of these
 rules:
@@ -131,7 +131,7 @@ rules:
 - **No structural `=`, `compare`, or `Hashtbl.hash` on types, IR, or environments**
   in code that runs per node. Compare with `==` first.
 - **`assert` runs in released compilers.** Keep its condition cheap next to the
-  code it guards. Check expensive invariants in tests or in `check_ir`.
+  code it guards, and check expensive invariants in tests.
 
 A PR that only improves performance leaves `moc`'s output unchanged: compare
 `.wasm`, `.did`, `.most`, and messages over the test corpus.

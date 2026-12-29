@@ -180,12 +180,13 @@ Compile-time performance
 
 `compile-perf.py` measures what `moc` itself spends: instructions, allocated
 memory, and peak heap, for a few generated programs that grow in the ways large
-applications do. CI compares each PR with its merge base and adds the table to
-the performance comment. To compare two builds yourself (about a minute, needs
+applications do. CI adds the table to the performance comment on PRs from this
+repository. To compare two builds yourself (one to three minutes, needs
 `valgrind` on Linux):
 
     git worktree add ../base $(git merge-base origin/master HEAD)
-    make -C ../base/src moc
+    make -C ../base/rts && make -C ../base/src moc
+    make -C rts && make -C src moc
     test/compile-perf.py ../base/src/moc src/moc
 
 To find what got more expensive, run one program with `--only`, and profile
