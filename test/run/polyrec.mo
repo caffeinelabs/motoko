@@ -4,7 +4,7 @@ class Id<A>(x : A) {
   public func get() : A { x };
   public func map<B>(f : A -> B) : Id<B> { Id(f(x)) };
 };
-assert Id(41).map(func(n : Nat) : Nat { n + 1 }).map<Text>(func(n) { debug_show n }).get() == "42";
+assert Id(41).map(func(n : Nat) : Nat { n + 1 }).map<Text>(func(n) { debug_show(n) }).get() == "42";
 
 class Iter<T>(n : () -> ?T) = this {
   public let next = n;
@@ -14,7 +14,7 @@ class Iter<T>(n : () -> ?T) = this {
 };
 do {
   var n = 0;
-  let iter = Iter<Nat>(func() { n += 1; ?n }).map<Text>(func(n) { debug_show n });
+  let iter = Iter<Nat>(func() { n += 1; ?n }).map<Text>(func(n) { debug_show(n) });
   assert iter.next() == ?"1";
   assert iter.next() == ?"2";
 };
@@ -85,5 +85,5 @@ do {
   func infer<T>(x : S<T>, f : T -> S<Nat>) : S<Nat> { switch (x.next()) { case null { infer(x, f) }; case (?t) { f(t) } } };
   func keep<T>(x : T, _ : T) : T { x };
   func use(x : I<Text>, y : K<Nat>) : S<Nat> { infer(x, func _ { keep(y, y) }) };
-  ignore use
+  ignore(use)
 };

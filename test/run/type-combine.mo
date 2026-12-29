@@ -570,5 +570,5 @@ do {
 
   let _ : [var MLub<Nat>] = [var] : [var M1<Nat> or M2<Nat>];
   func f(x : M1<Nat>, y : M2<Nat>) : [var MLub<Nat>] { let z = [x, y]; [var z[0]] };
-  ignore f
+  ignore(f)
 };
