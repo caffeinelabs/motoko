@@ -26,7 +26,8 @@ from pathlib import Path
 # on unrelated changes.
 METRICS = [("Instructions", "B", 2, 1), ("Allocated", " MiB", 0, 1), ("Peak heap", " MiB", 0, 25)]
 
-# The warnings make `moc` search for suggestions, which used to be slow.
+# The warnings make `moc` search for suggestions, which used to be slow. Without
+# `-no-check-ir`, the default IR check would hide smaller changes.
 FLAGS = ["-c", "-no-check-ir", "--stable-types", "--idl", "-W=M0223,M0236,M0237"]
 
 
@@ -53,7 +54,7 @@ module {{
   }};
   public type Input = {{ title : Text; notes : [Text]; amount{i} : Nat }};
   public type Error = {{ #notFound : Nat; #invalid : Text; #forbidden }};
-  public type Result<T> = {{ #ok : T; #err : Error }};
+  public type Result<T> = {{ #ok : T; #err : Error }}
 }}"""
         files[f"lib{i}.mo"] = f"""
 import Array "mo:core/Array";
@@ -110,7 +111,7 @@ module {{
   }};
   public func titles(items : Items) : [Text] {{
     Array.map<Types.Item, Text>(Iter.toArray(Map.values(items)), func(item) {{ Text.concat(Nat.toText(item.id), item.title) }})
-  }};
+  }}
 }}"""
         files[f"api{i}.mo"] = f"""
 import Principal "mo:core/Principal";
@@ -144,11 +145,11 @@ mixin(items : Lib.Items) {{
       }} catch _ {{ report := ["unreachable"] }}
     }};
     report
-  }};
+  }}
 }}"""
         imports += [f'import Lib{i} "lib{i}";', f'import Api{i} "api{i}";', f'import Types{i} "types{i}";']
         body += [f"  let items{i} : Lib{i}.Items = Map.empty<Nat, Types{i}.Item>();", f"  include Api{i}(items{i});"]
-    files["main.mo"] = "\n".join(imports + ["actor {"] + body + ["}"])
+    files["main.mo"] = "\n".join(imports + ["actor {"] + body).removesuffix(";") + "\n}"
     return files
 
 
@@ -190,7 +191,7 @@ def types(count=60):
   public func join{i}(b : Bool, x : T{i}<Nat>, y : T{k}<Nat>) : (T{i}<Nat> or T{k}<Nat>) {{ if b {{ x }} else {{ y }} }};
   public func meet{i}(x : T{i}<Nat> and T{k}<Int>) : (T{i}<Int>, T{k}<Int>) {{ (x, x) }};
   public func widen{i}(v : V{i}<Nat>) : (V{i}<Int> or V{k}<Int>) {{ v }};""")
-    return {"lib.mo": "module {" + "".join(decls + funcs) + "\n}",
+    return {"lib.mo": "module {" + "".join(decls + funcs).removesuffix(";") + "\n}",
             "main.mo": 'import _ "lib";\nactor {}'}
 
 
@@ -207,7 +208,7 @@ module {{
 }}"""
         fields += [f"  var count{i} : Nat;", f"  let label{i} : Text;", f"  let rows{i} : [{{ id : Nat; tags : [Text]; at{i} : ?Int }}];",
                    f"  public query func get{i}() : async (Nat, Text, Nat) {{ (count{i}, label{i}, rows{i}.size()) }};"]
-    files["main.mo"] = "actor {\n" + "\n".join(fields) + "\n}"
+    files["main.mo"] = "actor {\n" + "\n".join(fields).removesuffix(";") + "\n}"
     return files
 
 
@@ -232,7 +233,7 @@ def measure(moc, source):
         # `make -C src moc` doesn't embed the runtime, as the nix build does: use its checkout's.
         rts = Path(moc).parent.parent / "rts"
         env = {"MOC_RELEASE_RTS": f"{rts}/mo-rts.wasm", "MOC_DEBUG_RTS": f"{rts}/mo-rts-debug.wasm",
-               **os.environ, "OCAMLRUNPARAM": "v=0x400"}
+               **os.environ, "OCAMLRUNPARAM": "v=0x400"}  # print GC statistics at exit
         run = subprocess.run(counter + args, cwd=source, env=env, capture_output=True, text=True)
     if run.returncode != 0:
         errors = [line for line in run.stderr.splitlines() if "error" in line] or [run.stderr[-2000:]]
