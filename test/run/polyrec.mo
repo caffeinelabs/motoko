@@ -58,12 +58,15 @@ do {
   // Bounds that mention the parameters themselves
   type Self<T> = {a : T; b : <U <: {x : U}, V <: [U]>(T, U) -> Self<V>};
   type Self1<T> = {a : T; b : <U <: {x : U}, V <: [U]>(T, U) -> Self1<V>};
+  // Each bound mentions the previous parameter, without end
+  type Nest<T> = {a : T; b : <U <: ?T>U -> Nest<U>};
   type Desc<T> = {#int : Int -> T; #pair : <B, C>(Desc<B>, Desc<C>, (B, C) -> T) -> T};
   type Desc1<T> = {#int : Int -> T; #pair : <B, C>(Desc1<B>, Desc<C>, (B, C) -> T) -> T};
   func grow(x : Grow<Nat>) : Grow<Int> { x };
   func self(x : Self<Nat>) : Self1<Nat> { x };
+  func nest(x : Nest<Nat>) : [Nest<Nat>] { [x, x] };
   func desc(x : Desc<Nat>) : Desc1<Nat> { x };
-  ignore (grow, self, desc);
+  ignore (grow, self, nest, desc);
 };
 
 // Structurally equal and smaller types, for any argument

@@ -9,6 +9,31 @@ error[M0200]: cannot decide intersection of type
   B1<Nat>
 and
   B2<Nat>
-    ┌─ type-combine-undecided.mo:10:15
- 10 │    type _Glb = B1<Nat> and B2<Nat>;
+    ┌─ type-combine-undecided.mo:8:15
+  8 │    type _Glb = B1<Nat> and B2<Nat>;
     │                ^^^^^^^^^^^^^^^^^^^ 
+error[M0200]: cannot decide union of type
+  B1<Nat>
+and
+  B2<Nat>
+    ┌─ type-combine-undecided.mo:11:46
+ 11 │  func _if(x : B1<Nat>, y : B2<Nat>) { let _ = if true { x } else { y } };
+    │                                               ^^^^^^^^^^^^^^^^^^^^^^^^ 
+error[M0200]: cannot decide union of type
+  B1<Nat>
+and
+  B2<Nat>
+    ┌─ type-combine-undecided.mo:12:75
+ 12 │  func _switch(x : B1<Nat>, y : B2<Nat>) { let _ = switch 0 { case 0 { x }; case _ { y } } };
+    │                                                                            ^^^^^^^^^^^^ 
+error[M0200]: cannot decide union of type
+  B1<Nat>
+and
+  B2<Nat>
+    ┌─ type-combine-undecided.mo:13:49
+ 13 │  func _array(x : B1<Nat>, y : B2<Nat>) { let _ = [x, y] };
+    │                                                  ^^^^^^ 
+error[M0200]: cannot decide subtyping for this call
+    ┌─ type-combine-undecided.mo:14:47
+ 14 │  func _call(x : B1<Nat>, y : B2<Nat>) { ignore(pick(x, y)) };
+    │                                                ^^^^^^^^^^ 

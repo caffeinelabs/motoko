@@ -24,7 +24,16 @@ do {
   func _late(x : Box<Nat>) : Late<Nat> { x };
 };
 
+// The type of a message must be shared, however it unfolds
+do {
+  type Parser<T> = {left : <R>(Parser<R>) -> Parser<T>; parse : Text -> ?T};
+  shared func _send(_ : Parser<Nat>) : async () {};
+  func _call(x : Parser<Nat>) : async () { await _send(x) };
+};
+
 do {
   // Each bound mentions the previous parameter, so there is no end to the instances
   type Nest<T> = {a : T; b : <U <: ?T>U -> Nest<U>};
+  type Nest1<T> = {a : T; b : <U <: ?T>U -> Nest1<U>};
+  func _undecided(x : Nest<Nat>) : Nest1<Nat> { x };
 };

@@ -953,6 +953,25 @@ let mentions ps ts =
   List.exists go ts
 
 
+exception Undecided
+
+(* Bounds that mention earlier parameters can nest forever, as in [type T<A> = {f : <B <: ?A>B -> T<B>}] *)
+let max_nesting = 100
+
+(* Like [open_binds], but reuses earlier parameters that [ts] don't mention.
+   With fresh ones, a recursive type with a generic method could unfold to new instances forever. *)
+let reopen_binds params bs ts =
+  let reusable (bs', ps) = compare_tbs bs bs' = 0 && not (mentions ps ts) in
+  match List.find_opt reusable !params with
+  | Some (_, ps) -> ps
+  | None ->
+    let bounds = List.map (fun tb -> tb.bound) bs in
+    let nesting = List.filter (fun (_, ps) -> mentions ps bounds) !params in
+    if List.length nesting >= max_nesting then raise Undecided;
+    let ps = open_binds bs in
+    params := (bs, ps) :: !params;
+    ps
+
 (* Checking for concrete types *)
 
 module S = Set.Make (Ord)
@@ -963,6 +982,7 @@ allows polymorphic types, see #250. It is not what we desire for Motoko.
 *)
 
 let concrete t =
+  let params = ref [] in
   let seen = ref S.empty in
   let rec go t =
     S.mem t !seen ||
@@ -983,13 +1003,15 @@ let concrete t =
         (* assumes type defs are closed, so we can transmit actors with typ fields *)
         List.for_all (fun f -> go f.typ) fs
       | Func (s, c, tbs, ts1, ts2) ->
-        let ts = open_binds tbs in
+        let ts = reopen_binds params tbs [t] in
         List.for_all go (List.map (open_ ts) ts1) &&
         List.for_all go (List.map (open_ ts) ts2)
       | Named (_, t) -> go t
       | Weak t -> go t
     end
-  in go t
+  in
+  (* Only types with local functions can be undecided, and they can't be sent *)
+  try go t with Undecided -> false
 
 (* Mapping constructors to type paths *)
 
@@ -1218,23 +1240,6 @@ let add_src_field_update rel eq tf1 tf2 =
 
 exception PreEncountered
 
-exception Undecided
-
-(* Stops types that need ever more parameters, as in [type T<A> = {f : <B <: ?A>B -> T<B>}] *)
-let max_params = 1_000
-
-(* Like [open_binds], but reuses earlier parameters that [ts] don't mention.
-   With fresh ones, a recursive type with a generic method could unfold to new instances forever. *)
-let reopen_binds params bs ts =
-  let reusable (bs', ps) = compare_tbs bs bs' = 0 && not (mentions ps ts) in
-  match List.find_opt reusable !params with
-  | Some (_, ps) -> ps
-  | None ->
-    if List.length !params >= max_params then raise Undecided;
-    let ps = open_binds bs in
-    params := (bs, ps) :: !params;
-    ps
-
 module SS = Set.Make (OrdPair)
 
 type compatibility = Compatible | Incompatible of explanation
@@ -1393,6 +1398,8 @@ let rec rel_typ d rel eq t1 t2 =
   | t1, Named (n, t2') ->
     let d' = RelArg.push (NamedType n) d in
     rel_typ d' rel eq t1 t2'
+  | Con (con1, ts1), Con (con2, ts2) when Cons.eq con1 con2 && compare_typs ts1 ts2 = 0 ->
+    rel_list "type arguments" d eq_typ rel eq ts1 ts2 (* always holds, but links source fields *)
   | Con (con1, ts1), Con (con2, ts2) ->
     (match Cons.kind con1, Cons.kind con2 with
     | Def (tbs, t), _ -> (* TBR this may fail to terminate *)
@@ -1860,7 +1867,9 @@ let rec combine rel lubs glbs params t1 t2 =
           | t' -> t'
         in
         set_kind c (Def (List.map (bind_param ps) ps, close ps t'));
-        t'
+        (match t' with
+         | Obj _ | Variant _ when ps <> [] -> t (* unfolding every instance of a recursive type gets too large *)
+         | _ -> t')
     | Named (n1, t1'), Named (n2, t2') ->
       if n1 = n2 then
         Named (n1, combine rel lubs glbs params t1' t2')

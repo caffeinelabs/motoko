@@ -2,7 +2,20 @@ type-combine-undecided.mo:5.15-5.33: type error [M0200], cannot decide union of 
   B1<Nat>
 and
   B2<Nat>
-type-combine-undecided.mo:10.15-10.34: type error [M0200], cannot decide intersection of type
+type-combine-undecided.mo:8.15-8.34: type error [M0200], cannot decide intersection of type
   B1<Nat>
 and
   B2<Nat>
+type-combine-undecided.mo:11.46-11.70: type error [M0200], cannot decide union of type
+  B1<Nat>
+and
+  B2<Nat>
+type-combine-undecided.mo:12.75-12.87: type error [M0200], cannot decide union of type
+  B1<Nat>
+and
+  B2<Nat>
+type-combine-undecided.mo:13.49-13.55: type error [M0200], cannot decide union of type
+  B1<Nat>
+and
+  B2<Nat>
+type-combine-undecided.mo:14.47-14.57: type error [M0200], cannot decide subtyping for this call

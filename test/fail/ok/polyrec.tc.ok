@@ -85,4 +85,15 @@ because type variable
  is not compatible with type 
   R
  in results (used by `get` in `Const` in results of `map` in `Late1` in results of `map`)
-polyrec.mo:29.3-29.52: type error [M0200], cannot decide type constructor equality
+polyrec.mo:30.20-30.37: type error [M0031], shared function has non-shared parameter type
+  Parser<Nat> = {left : <R>Parser<R> -> Parser<Nat>; parse : Text -> ?Nat}
+type
+  Parser<Nat> = {left : <R>Parser<R> -> Parser<Nat>; parse : Text -> ?Nat}
+is or contains non-shared type
+  <R>Parser<R> -> Parser<Nat>
+polyrec.mo:31.50-31.55: type error [M0099], shared function argument contains abstract type
+  Parser<Nat> = {left : <R>Parser<R> -> Parser<Nat>; parse : Text -> ?Nat}
+polyrec.mo:38.49-38.50: type error [M0200], cannot decide subtyping between type
+  Nest<Nat> = {a : Nat; b : <U <: ?Nat>U -> Nest<U>}
+and
+  {a : Nat; b : <U <: ?Nat>U -> Nest1<U>}
