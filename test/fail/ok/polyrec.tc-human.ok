@@ -127,13 +127,14 @@ and
     ┌─ polyrec.mo:38:49
  38 │    func _undecided(x : Nest<Nat>) : Nest1<Nat> { x };
     │                                                  ^ 
-error[M0200]: cannot decide whether function `first` accepts a receiver of type
-  {a : Nat; b : <U <: ?Nat>U -> Nest<U>}
+error[M0072]: field first does not exist in type:
+  Nest<Nat> = {a : Nat; b : <U <: ?Nat>U -> Nest<U>}
     ┌─ polyrec.mo:44:38
  44 │    func _dot(x : Nest<Nat>) : Nat { x.first() };
     │                                       ^^^^^ 
-error[M0200]: cannot decide which implicit argument `show` matches type
+error[M0230]: Cannot determine implicit argument `show` of type
   Nest<Nat> -> Text
     ┌─ polyrec.mo:46:42
- 46 │    func _implicit(x : Nest<Nat>) : Text { show(x) };
+ 46 │    func _implicit(x : Nest<Nat>) : Text { text(x) };
     │                                           ^^^^^^^ 
+    = note: If you're trying to omit an implicit argument named `show` you need to have a matching declaration named `show` in scope.

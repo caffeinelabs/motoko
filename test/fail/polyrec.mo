@@ -42,6 +42,6 @@ do {
     public func show(_ : Nest1<Nat>) : Text { "" }
   };
   func _dot(x : Nest<Nat>) : Nat { x.first() };
-  func show<T>(x : T, show : (implicit : T -> Text)) : Text { show(x) };
-  func _implicit(x : Nest<Nat>) : Text { show(x) };
+  func text<T>(x : T, show : (implicit : T -> Text)) : Text { show(x) };
+  func _implicit(x : Nest<Nat>) : Text { text(x) };
 };

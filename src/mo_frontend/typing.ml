@@ -2001,6 +2001,10 @@ module SynthesizeWrapper = struct
     func_ ~name ["$v"] (call combiner_path matched)
 end
 
+(* For a search among candidates, where an undecided one doesn't match *)
+let sub_candidate t1 t2 = try T.sub t1 t2 with T.Undecided -> false
+let eq_candidate t1 t2 = try T.eq t1 t2 with T.Undecided -> false
+
 (** Checks [args -> rets  <:  req_args -> req_rets] via subtyping or
     bidirectional matching when [tbs] are present. Returns [Some inst] or [None].
 
@@ -2011,8 +2015,8 @@ let sub_or_bimatch_func tbs args rets req_args req_rets =
   assert (List.length args = List.length req_args);
   assert (List.length rets = List.length req_rets);
   if tbs = [] then
-    if List.for_all2 (fun a b -> T.sub a b) req_args args
-    && List.for_all2 (fun a b -> T.sub a b) rets req_rets
+    if List.for_all2 sub_candidate req_args args
+    && List.for_all2 sub_candidate rets req_rets
     then Some [] else None
   else
     let arg_subs = List.map2 (fun ra ea -> (ra, ea, no_region)) req_args args in
@@ -2022,7 +2026,9 @@ let sub_or_bimatch_func tbs args rets req_args req_rets =
       let (inst, c) = Bi_match.bi_match_subs None tbs ret_opt (arg_subs @ ret_subs) ~must_solve:[] in
       ignore (Bi_match.finalize inst c []);
       Some inst
-    with Bi_match.Bimatch { message; _ } ->
+    with
+    | T.Undecided -> None
+    | Bi_match.Bimatch { message; _ } ->
       (* Printing the types can fail, which must not pass for a failed match *)
       ignore (Lazy.force message); None
 
@@ -2041,11 +2047,10 @@ module ImplicitHoles = struct
   let find_matching_entry rec_bindings {hole_name; hole_typ} =
     !rec_bindings |> List.find_opt (fun entry ->
       entry.hole.hole_name = hole_name &&
-      (try T.eq entry.hole.hole_typ hole_typ
-       with T.Undecided -> false))
+      eq_candidate entry.hole.hole_typ hole_typ)
 
   (* Candidates for implicits match the required type either directly ... *)
-  let is_matching_typ hole candidate_typ = T.sub candidate_typ hole.hole_typ
+  let is_matching_typ hole candidate_typ = sub_candidate candidate_typ hole.hole_typ
 
   (* ... or by filling the implicit holes in the candidate type with recursively resolved implicits *)
   type func_with_holes = {
@@ -2116,7 +2121,7 @@ module ImplicitHoles = struct
 
   let is_matching_structural_combiner {kind; ret; _} typ =
     match as_structural_combiner_typ typ with
-    | Some (k, elem_typ, comb_ret) when k = structural_kind_tag kind && T.sub comb_ret ret ->
+    | Some (k, elem_typ, comb_ret) when k = structural_kind_tag kind && sub_candidate comb_ret ret ->
       Some elem_typ
     | _ -> None
 
@@ -2129,8 +2134,8 @@ module ImplicitHoles = struct
        | _ -> None)
     | T.Func (T.Local, T.Returns, [], [d1; d2], [ret]) ->
       (match T.normalize d1, T.normalize d2 with
-       | T.Obj (T.Object, fs, _), T.Obj (T.Object, _, _) when T.eq d1 d2 -> Some { kind = `Record fs; arity = `Binary; ret }
-       | T.Tup e1, T.Tup _ when List.length e1 >= 2 && T.eq d1 d2 -> Some { kind = `Tuple e1; arity = `Binary; ret }
+       | T.Obj (T.Object, fs, _), T.Obj (T.Object, _, _) when eq_candidate d1 d2 -> Some { kind = `Record fs; arity = `Binary; ret }
+       | T.Tup e1, T.Tup _ when List.length e1 >= 2 && eq_candidate d1 d2 -> Some { kind = `Tuple e1; arity = `Binary; ret }
        | _ -> None)
     | _ -> None
 
@@ -2155,11 +2160,11 @@ module ImplicitHoles = struct
 
   (* All candidates are subtypes of the required type. The "greatest" of these types is the "closest" to the required type.
   If we can uniquely identify a single candidate that is the supertype of all other candidates we pick it. *)
-  let disambiguate_holes = disambiguate_resolutions (fun (c1 : hole_candidate) c2 -> T.sub c1.typ c2.typ)
+  let disambiguate_holes = disambiguate_resolutions (fun (c1 : hole_candidate) c2 -> sub_candidate c1.typ c2.typ)
   let disambiguate_func_with_holes = disambiguate_resolutions (fun ((x : func_with_holes), (_ : hole_candidate)) (y, _) ->
-    T.sub x.func_without_holes y.func_without_holes)
+    sub_candidate x.func_without_holes y.func_without_holes)
   let disambiguate_structural_elems = disambiguate_resolutions (fun ((_, c1) : T.typ * hole_candidate) (_, c2) ->
-    T.sub c1.typ c2.typ)
+    sub_candidate c1.typ c2.typ)
 
   (** Searches for hole resolutions for a given [hole_name] and [typ].
       Returns [Ok(candidate)] when a single resolution is
@@ -2291,10 +2296,7 @@ end
 let resolve_hole env at hole_name hole_typ =
   let open ImplicitHoles in
   let rec_bindings = ref [] in
-  (try resolve_hole ~depth:0 ~rec_bindings env at {hole_name; hole_typ} with T.Undecided ->
-    error env at "M0200" "cannot decide which implicit argument `%s` matches type%a"
-      hole_name
-      display_typ_expand hole_typ)
+  resolve_hole ~depth:0 ~rec_bindings env at {hole_name; hole_typ}
   (* [func_exp = None] only exists when the derivation failed (when the result is Error).
      So the assert below is safe as long as the no-backtracking invariant holds *)
   |> Result.map (fun candidate ->
@@ -2340,9 +2342,8 @@ let permissive_sub scope t1 (tbs, t2) =
     (* Call finalize to verify the instantiation (sanity checks), optional step. *)
     ignore (Bi_match.finalize inst c []);
     Some inst
-  with
-  | T.Undecided as e -> raise e
-  | _ -> None
+  with _ ->
+    None
 
 type 'a context_dot_error =
   | DotSuggestions of (env -> string list)
@@ -2362,11 +2363,7 @@ let contextual_dot env name receiver_ty : (ctx_dot_candidate, 'a context_dot_err
   let open Lib.Option.Syntax in
   let scope = scope_of_env env in
   let candidate { Search.module_ref; container; desc; typ } =
-    let* (arg_ty, func_ty, inst) =
-      try CtxDot.is_matching_func scope typ receiver_ty with T.Undecided ->
-        error env name.at "M0200" "cannot decide whether function `%s` accepts a receiver of type%a"
-          name.it
-          display_typ_expand receiver_ty in
+    let* (arg_ty, func_ty, inst) = CtxDot.is_matching_func scope typ receiver_ty in
     let path = match container with
       | None -> VarE (name.it @~ name.at) @? name.at
       | Some container -> dot_module_exp container name @? name.at in
@@ -2374,7 +2371,7 @@ let contextual_dot env name receiver_ty : (ctx_dot_candidate, 'a context_dot_err
   (* All candidate functions accept supertypes of the required type as their first arguments.
      The "smallest" of these types is the closest to the required type. *)
   let tier sites =
-    Search.found (disambiguate_resolutions (fun c1 c2 -> sub env name.at c2.arg_ty c1.arg_ty) (List.filter_map candidate sites)) in
+    Search.found (disambiguate_resolutions (fun c1 c2 -> sub_candidate c2.arg_ty c1.arg_ty) (List.filter_map candidate sites)) in
   match Search.resolve env name.it tier with
   | Some (`Single c, _) -> Ok c
   | Some (`Many cs, false) -> Error (DotAmbiguous (fun env ->
@@ -2397,7 +2394,7 @@ let contextual_dot_suggestions libs receiver_ty =
   let find_candidate (module_path, fs) =
     List.to_seq fs |>
     Seq.filter_map (fun fld ->
-      (try CtxDot.is_matching_func None fld.T.typ receiver_ty with T.Undecided -> None) |>
+      CtxDot.is_matching_func None fld.T.typ receiver_ty |>
       Option.map (fun (_, func_ty, _inst) ->
         { module_url = Suggest.module_name_as_url module_path; func_name = fld.T.lab; func_ty }))
   in

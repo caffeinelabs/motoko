@@ -97,7 +97,8 @@ polyrec.mo:38.49-38.50: type error [M0200], cannot decide subtyping between type
   Nest<Nat> = {a : Nat; b : <U <: ?Nat>U -> Nest<U>}
 and
   {a : Nat; b : <U <: ?Nat>U -> Nest1<U>}
-polyrec.mo:44.38-44.43: type error [M0200], cannot decide whether function `first` accepts a receiver of type
-  {a : Nat; b : <U <: ?Nat>U -> Nest<U>}
-polyrec.mo:46.42-46.49: type error [M0200], cannot decide which implicit argument `show` matches type
+polyrec.mo:44.38-44.43: type error [M0072], field first does not exist in type:
+  Nest<Nat> = {a : Nat; b : <U <: ?Nat>U -> Nest<U>}
+polyrec.mo:46.42-46.49: type error [M0230], Cannot determine implicit argument `show` of type
   Nest<Nat> -> Text
+note: If you're trying to omit an implicit argument named `show` you need to have a matching declaration named `show` in scope.

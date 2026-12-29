@@ -66,7 +66,9 @@ do {
   func self(x : Self<Nat>) : Self1<Nat> { x };
   func nest(x : Nest<Nat>) : [Nest<Nat>] { [x, x] };
   func desc(x : Desc<Nat>) : Desc1<Nat> { x };
-  ignore (grow, self, nest, desc);
+  module M { public func first<T>(self : Nest<T>) : T { self.a } };
+  func first(x : Nest<Nat>) : Nat { M.first<Nat>(x) };
+  ignore (grow, self, nest, desc, first);
 };
 
 // Structurally equal and smaller types, for any argument
