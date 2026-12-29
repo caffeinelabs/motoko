@@ -21,14 +21,14 @@ do {
   // They differ only after two calls
   type Late<T> = {get : () -> T; map : <R>(T -> R) -> Late1<R>};
   type Late1<T> = {get : () -> T; map : <R>(T -> R) -> Const<T>};
-  func _late(x : Box<Nat>) : Late<Nat> { x };
+  func _late(x : Box<Nat>) : Late<Nat> { x }
 };
 
 // The type of a message must be shared, however it unfolds
 do {
   type Parser<T> = {left : <R>(Parser<R>) -> Parser<T>; parse : Text -> ?T};
   shared func _send(_ : Parser<Nat>) : async () {};
-  func _call(x : Parser<Nat>) : async () { await _send(x) };
+  func _call(x : Parser<Nat>) : async () { await _send(x) }
 };
 
 do {
@@ -43,5 +43,5 @@ do {
   };
   func _dot(x : Nest<Nat>) : Nat { x.first() };
   func text<T>(x : T, show : (implicit : T -> Text)) : Text { show(x) };
-  func _implicit(x : Nest<Nat>) : Text { text(x) };
+  func _implicit(x : Nest<Nat>) : Text { text(x) }
 };

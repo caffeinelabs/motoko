@@ -2,7 +2,7 @@
 
 class Id<A>(x : A) {
   public func get() : A { x };
-  public func map<B>(f : A -> B) : Id<B> { Id(f(x)) };
+  public func map<B>(f : A -> B) : Id<B> { Id(f(x)) }
 };
 assert Id(41).map(func(n : Nat) : Nat { n + 1 }).map<Text>(func(n) { debug_show(n) }).get() == "42";
 
@@ -10,13 +10,13 @@ class Iter<T>(n : () -> ?T) = this {
   public let next = n;
   public func map<R>(f : T -> R) : Iter<R> {
     Iter<R>(func() { do ? { f(this.next()!) } })
-  };
+  }
 };
 do {
   var n = 0;
   let iter = Iter<Nat>(func() { n += 1; ?n }).map<Text>(func(n) { debug_show(n) });
   assert iter.next() == ?"1";
-  assert iter.next() == ?"2";
+  assert iter.next() == ?"2"
 };
 
 // Several methods, bounds, nested generics, and instances that grow with each unfolding
@@ -25,7 +25,7 @@ type Chain<A, E> = {
   value : Result<A, E>;
   andThen : <B>(A -> Result<B, E>) -> Chain<B, E>;
   mapErr : <F>(E -> F) -> Chain<A, F>;
-  zip : <B, F>(Chain<B, F>) -> <G>(E -> G, F -> G) -> Chain<A, G>;
+  zip : <B, F>(Chain<B, F>) -> <G>(E -> G, F -> G) -> Chain<A, G>
 };
 func chain<A, E>(value : Result<A, E>) : Chain<A, E> {
   {
@@ -44,7 +44,7 @@ func chain<A, E>(value : Result<A, E>) : Chain<A, E> {
           case (#ok(a), _) { chain(#ok(a)) }
         }
       }
-    };
+    }
   }
 };
 assert (
@@ -68,7 +68,7 @@ do {
   func desc(x : Desc<Nat>) : Desc1<Nat> { x };
   module M { public func first<T>(self : Nest<T>) : T { self.a } };
   func first(x : Nest<Nat>) : Nat { M.first<Nat>(x) };
-  ignore (grow, self, nest, desc, first);
+  ignore (grow, self, nest, desc, first)
 };
 
 // Structurally equal and smaller types, for any argument

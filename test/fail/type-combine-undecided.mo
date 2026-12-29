@@ -5,7 +5,7 @@ do {
   type _Lub = B1<Nat> or B2<Nat>;
 };
 do {
-  type _Glb = B1<Nat> and B2<Nat>;
+  type _Glb = B1<Nat> and B2<Nat>
 };
 func pick<T>(x : T, _ : T) : T { x };
 func _if(x : B1<Nat>, y : B2<Nat>) { let _ = if true { x } else { y } };

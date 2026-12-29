@@ -10,7 +10,7 @@ error[M0200]: cannot decide intersection of type
 and
   B2<Nat>
     ┌─ type-combine-undecided.mo:8:15
-  8 │    type _Glb = B1<Nat> and B2<Nat>;
+  8 │    type _Glb = B1<Nat> and B2<Nat>
     │                ^^^^^^^^^^^^^^^^^^^ 
 error[M0200]: cannot decide union of type
   B1<Nat>

@@ -104,7 +104,7 @@ because type variable
   R
  in results (used by `get` in `Const` in results of `map` in `Late1` in results of `map`)
     ┌─ polyrec.mo:24:42
- 24 │    func _late(x : Box<Nat>) : Late<Nat> { x };
+ 24 │    func _late(x : Box<Nat>) : Late<Nat> { x }
     │                                           ^ 
 error[M0031]: shared function has non-shared parameter type
   Parser<Nat> = {left : <R>Parser<R> -> Parser<Nat>; parse : Text -> ?Nat}
@@ -118,7 +118,7 @@ is or contains non-shared type
 error[M0099]: shared function argument contains abstract type
   Parser<Nat> = {left : <R>Parser<R> -> Parser<Nat>; parse : Text -> ?Nat}
     ┌─ polyrec.mo:31:50
- 31 │    func _call(x : Parser<Nat>) : async () { await _send(x) };
+ 31 │    func _call(x : Parser<Nat>) : async () { await _send(x) }
     │                                                   ^^^^^ 
 error[M0200]: cannot decide subtyping between type
   Nest<Nat> = {a : Nat; b : <U <: ?Nat>U -> Nest<U>}
@@ -135,6 +135,6 @@ error[M0072]: field first does not exist in type:
 error[M0230]: Cannot determine implicit argument `show` of type
   Nest<Nat> -> Text
     ┌─ polyrec.mo:46:42
- 46 │    func _implicit(x : Nest<Nat>) : Text { text(x) };
+ 46 │    func _implicit(x : Nest<Nat>) : Text { text(x) }
     │                                           ^^^^^^^ 
     = note: If you're trying to omit an implicit argument named `show` you need to have a matching declaration named `show` in scope.
