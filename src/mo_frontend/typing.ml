@@ -2291,7 +2291,10 @@ end
 let resolve_hole env at hole_name hole_typ =
   let open ImplicitHoles in
   let rec_bindings = ref [] in
-  resolve_hole ~depth:0 ~rec_bindings env at {hole_name; hole_typ}
+  (try resolve_hole ~depth:0 ~rec_bindings env at {hole_name; hole_typ} with T.Undecided ->
+    error env at "M0200" "cannot decide which implicit argument `%s` matches type%a"
+      hole_name
+      display_typ_expand hole_typ)
   (* [func_exp = None] only exists when the derivation failed (when the result is Error).
      So the assert below is safe as long as the no-backtracking invariant holds *)
   |> Result.map (fun candidate ->
@@ -2337,8 +2340,9 @@ let permissive_sub scope t1 (tbs, t2) =
     (* Call finalize to verify the instantiation (sanity checks), optional step. *)
     ignore (Bi_match.finalize inst c []);
     Some inst
-  with _ ->
-    None
+  with
+  | T.Undecided as e -> raise e
+  | _ -> None
 
 type 'a context_dot_error =
   | DotSuggestions of (env -> string list)
@@ -2358,7 +2362,11 @@ let contextual_dot env name receiver_ty : (ctx_dot_candidate, 'a context_dot_err
   let open Lib.Option.Syntax in
   let scope = scope_of_env env in
   let candidate { Search.module_ref; container; desc; typ } =
-    let* (arg_ty, func_ty, inst) = CtxDot.is_matching_func scope typ receiver_ty in
+    let* (arg_ty, func_ty, inst) =
+      try CtxDot.is_matching_func scope typ receiver_ty with T.Undecided ->
+        error env name.at "M0200" "cannot decide whether function `%s` accepts a receiver of type%a"
+          name.it
+          display_typ_expand receiver_ty in
     let path = match container with
       | None -> VarE (name.it @~ name.at) @? name.at
       | Some container -> dot_module_exp container name @? name.at in
@@ -2366,7 +2374,7 @@ let contextual_dot env name receiver_ty : (ctx_dot_candidate, 'a context_dot_err
   (* All candidate functions accept supertypes of the required type as their first arguments.
      The "smallest" of these types is the closest to the required type. *)
   let tier sites =
-    Search.found (disambiguate_resolutions (fun c1 c2 -> T.sub c2.arg_ty c1.arg_ty) (List.filter_map candidate sites)) in
+    Search.found (disambiguate_resolutions (fun c1 c2 -> sub env name.at c2.arg_ty c1.arg_ty) (List.filter_map candidate sites)) in
   match Search.resolve env name.it tier with
   | Some (`Single c, _) -> Ok c
   | Some (`Many cs, false) -> Error (DotAmbiguous (fun env ->
@@ -2389,7 +2397,7 @@ let contextual_dot_suggestions libs receiver_ty =
   let find_candidate (module_path, fs) =
     List.to_seq fs |>
     Seq.filter_map (fun fld ->
-      CtxDot.is_matching_func None fld.T.typ receiver_ty |>
+      (try CtxDot.is_matching_func None fld.T.typ receiver_ty with T.Undecided -> None) |>
       Option.map (fun (_, func_ty, _inst) ->
         { module_url = Suggest.module_name_as_url module_path; func_name = fld.T.lab; func_ty }))
   in

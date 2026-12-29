@@ -36,4 +36,12 @@ do {
   type Nest<T> = {a : T; b : <U <: ?T>U -> Nest<U>};
   type Nest1<T> = {a : T; b : <U <: ?T>U -> Nest1<U>};
   func _undecided(x : Nest<Nat>) : Nest1<Nat> { x };
+
+  module M {
+    public func first<T>(self : Nest<T>) : T { self.a };
+    public func show(_ : Nest1<Nat>) : Text { "" }
+  };
+  func _dot(x : Nest<Nat>) : Nat { x.first() };
+  func show<T>(x : T, show : (implicit : T -> Text)) : Text { show(x) };
+  func _implicit(x : Nest<Nat>) : Text { show(x) };
 };

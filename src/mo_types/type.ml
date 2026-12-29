@@ -1868,7 +1868,8 @@ let rec combine rel lubs glbs params t1 t2 =
         in
         set_kind c (Def (List.map (bind_param ps) ps, close ps t'));
         (match t' with
-         | Obj _ | Variant _ when ps <> [] -> t (* unfolding every instance of a recursive type gets too large *)
+         | Obj _ | Variant _ when List.exists (fun (_, ps) -> mentions ps [t]) !params ->
+           t (* inside a generic method, unfolding every instance of a recursive type gets too large *)
          | _ -> t')
     | Named (n1, t1'), Named (n2, t2') ->
       if n1 = n2 then
