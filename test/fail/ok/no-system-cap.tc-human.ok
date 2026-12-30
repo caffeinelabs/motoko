@@ -18,3 +18,21 @@ error[M0197]: `system` capability required, but not available
     ┌─ no-system-cap.mo:12:6
  12 │       cyclesAdd<system>(1_000_000);
     │       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 
+error[M0197]: `system` capability required, but not available
+ (need an enclosing async expression or function body or explicit `system` type parameter)
+    ┌─ no-system-cap.mo:18:5
+ 18 │      generic(1)
+    │      ^^^^^^^^^^ 
+warning[M0195]: this function call implicitly requires `system` capability and may perform undesired actions (please review the call and provide a type instantiation `<system, ...>` to suppress this warning)
+    ┌─ no-system-cap.mo:18:5
+ 18 │      generic(1)
+    │      ^^^^^^^^^^ 
+error[M0197]: `system` capability required, but not available
+ (need an enclosing async expression or function body or explicit `system` type parameter)
+    ┌─ no-system-cap.mo:22:5
+ 22 │      generic(1)
+    │      ^^^^^^^^^^ 
+warning[M0195]: this function call implicitly requires `system` capability and may perform undesired actions (please review the call and provide a type instantiation `<system, ...>` to suppress this warning)
+    ┌─ no-system-cap.mo:22:5
+ 22 │      generic(1)
+    │      ^^^^^^^^^^ 

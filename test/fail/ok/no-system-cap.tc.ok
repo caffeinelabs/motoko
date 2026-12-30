@@ -6,3 +6,9 @@ no-system-cap.mo:11.13-11.71: type error [M0197], `system` capability required, 
  (need an enclosing async expression or function body or explicit `system` type parameter)
 no-system-cap.mo:12.6-12.34: type error [M0197], `system` capability required, but not available
  (need an enclosing async expression or function body or explicit `system` type parameter)
+no-system-cap.mo:18.5-18.15: type error [M0197], `system` capability required, but not available
+ (need an enclosing async expression or function body or explicit `system` type parameter)
+no-system-cap.mo:18.5-18.15: warning [M0195], this function call implicitly requires `system` capability and may perform undesired actions (please review the call and provide a type instantiation `<system, ...>` to suppress this warning)
+no-system-cap.mo:22.5-22.15: type error [M0197], `system` capability required, but not available
+ (need an enclosing async expression or function body or explicit `system` type parameter)
+no-system-cap.mo:22.5-22.15: warning [M0195], this function call implicitly requires `system` capability and may perform undesired actions (please review the call and provide a type instantiation `<system, ...>` to suppress this warning)

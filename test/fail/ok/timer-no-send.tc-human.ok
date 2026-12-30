@@ -30,3 +30,23 @@ error[M0037]: misplaced async expression; try enclosing in an async function
     ┌─ timer-no-send.mo:17:12
  17 │      ignore async 42 // not allowed
     │             ^^^^^^^^ 
+error[M0047]: send capability required, but not available
+ (need an enclosing async expression or function body)
+    ┌─ timer-no-send.mo:24:12
+ 24 │      ignore send(1); // not allowed
+    │             ^^^^^^^ 
+error[M0047]: send capability required, but not available
+ (need an enclosing async expression or function body)
+    ┌─ timer-no-send.mo:27:16
+ 27 │          ignore send(1) // not allowed
+    │                 ^^^^^^^ 
+error[M0047]: send capability required, but not available
+ (need an enclosing async expression or function body)
+    ┌─ timer-no-send.mo:31:16
+ 31 │          ignore sendStar(1) // not allowed
+    │                 ^^^^^^^^^^^ 
+error[M0047]: send capability required, but not available
+ (need an enclosing async expression or function body)
+    ┌─ timer-no-send.mo:35:16
+ 35 │          ignore send(1) // not allowed
+    │                 ^^^^^^^ 

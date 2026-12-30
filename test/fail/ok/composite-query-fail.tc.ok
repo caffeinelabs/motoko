@@ -23,3 +23,15 @@ composite-query-fail.mo:72.14-72.17: type error [M0188], send capability require
   (cannot call a local `async` function from a `query` function, since such functions may call `shared` functions)
 composite-query-fail.mo:76.14-76.17: type error [M0188], send capability required, but not available
   (cannot call a local `async*` function from a `query` function, since such functions may call `shared` functions)
+composite-query-fail.mo:87.13-87.19: type error [M0187], send capability required, but not available
+  (cannot call a local `async` function from a `composite query` function, since such functions may call any `shared` function; only calls to `query` and `composite query` functions are allowed)
+composite-query-fail.mo:91.13-91.19: type error [M0187], send capability required, but not available
+  (cannot call a local `async*` function from a `composite query` function, since such functions may call any `shared` function; only calls to `query` and `composite query` functions are allowed)
+composite-query-fail.mo:95.6-95.14: type error [M0197], `system` capability required, but not available
+ (need an enclosing async expression or function body or explicit `system` type parameter)
+composite-query-fail.mo:95.6-95.14: warning [M0195], this function call implicitly requires `system` capability and may perform undesired actions (please review the call and provide a type instantiation `<system, ...>` to suppress this warning)
+composite-query-fail.mo:99.13-99.26: type error [M0187], send capability required, but not available
+  (cannot call a local `async` function from a `composite query` function, since such functions may call any `shared` function; only calls to `query` and `composite query` functions are allowed)
+composite-query-fail.mo:103.13-103.19: type error [M0188], send capability required, but not available
+  (cannot call a local `async` function from a `query` function, since such functions may call `shared` functions)
+composite-query-fail.mo:109.6-109.14: warning [M0195], this function call implicitly requires `system` capability and may perform undesired actions (please review the call and provide a type instantiation `<system, ...>` to suppress this warning)

@@ -16,3 +16,22 @@ func _gawd<system>() {
 
     ignore async 42 // not allowed
 };
+
+actor {
+    func send<T>(_ : T) : async () {};
+    func sendStar<T>(_ : T) : async* () {};
+
+    ignore send(1); // not allowed
+
+    system func preupgrade() {
+        ignore send(1) // not allowed
+    };
+
+    system func postupgrade() {
+        ignore sendStar(1) // not allowed
+    };
+
+    func _transferred<system>() {
+        ignore send(1) // not allowed
+    }
+}

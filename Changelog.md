@@ -11,6 +11,13 @@
     (dfinity/ic#11168), so a plain `#upgrade a` fails there. Stable variables still
     migrate. Documentation only; `moc` is unchanged (#6564).
 
+  * bugfix: A call to a generic function follows the same `system` and send
+    capability rules whether its type arguments are inferred or written out.
+    `moc` now rejects an inferred call to a generic `async` or `async*` function
+    in `preupgrade`, `postupgrade`, an actor body, or a `<system>` function
+    (M0047), and to a generic `async`, `async*`, or `<system>` function in a
+    `composite query` (M0187, M0197) (#6637).
+
   * bugfix: Positions after a text or character literal that spans lines are
     no longer too far left on the literal's last line (#6608).
 
