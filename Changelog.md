@@ -11,6 +11,10 @@
     (dfinity/ic#11168), so a plain `#upgrade a` fails there. Stable variables still
     migrate. Documentation only; `moc` is unchanged (#6564).
 
+  * feat: A recursive type or class can have a generic method that returns it at
+    another type, such as `map : <R>(T -> R) -> Box<R>` in `Box<T>`. Before, most
+    of these definitions were an M0200 error (#6631).
+
   * bugfix: `moc` no longer hangs when it joins two different recursive types
     with a generic method, such as `type L1<T> = {f : <U>U -> L1<U>; a : T}`, in
     an `if`, `switch`, array, `==`, `or`, or `and`. Most joins that `moc` can't

@@ -1,1 +1,104 @@
-polyrec.mo:4.10-11.4: type error [M0200], cannot decide type constructor equality
+polyrec.mo:3.44-3.45: type error [M0096], expression of type
+  Box<Nat> = {get : () -> Nat; map : <R>(Nat -> R) -> Box<R>}
+cannot produce expected type
+  {get : () -> Text; map : <R>(Text -> R) -> Box<R>}
+because the type 
+  Nat
+ is not compatible with type 
+  Text
+ in results (used by `get`)
+polyrec.mo:4.48-4.49: type error [M0096], expression of type
+  Box<Int> = {get : () -> Int; map : <R>(Int -> R) -> Box<R>}
+cannot produce expected type
+  {get : () -> Nat; map : <R>(Nat -> R) -> Box<R>}
+because the type 
+  Int
+ is not compatible with type 
+  Nat
+ in results (used by `get`)
+polyrec.mo:5.46-5.47: type error [M0096], expression of type
+  Box<T> = {get : () -> T; map : <R>(T -> R) -> Box<R>}
+cannot produce expected type
+  {get : () -> U; map : <R>(U -> R) -> Box<R>}
+because type variable 
+  T
+ was promoted to its bound 
+  Any
+ and the type 
+  Any
+ is not compatible with type 
+  U
+ in results (used by `get`)
+polyrec.mo:10.43-10.44: type error [M0096], expression of type
+  Box<T> = {get : () -> T; map : <R>(T -> R) -> Box<R>}
+cannot produce expected type
+  {get : () -> T; map : <R>(T -> R) -> Const<T>}
+because type variable 
+  R
+ was promoted to its bound 
+  Any
+ and the type 
+  Any
+ is not compatible with type 
+  T
+ in results (used by `get` in `Const` in results of `map`)
+polyrec.mo:14.47-14.48: type error [M0096], expression of type
+  First<T> = {get : () -> T; two : <A>A -> <B>B -> First<A>}
+cannot produce expected type
+  {get : () -> T; two : <A>A -> <B>B -> Second<B>}
+because type variable 
+  A
+ was promoted to its bound 
+  Any
+ and the type 
+  Any
+ is not compatible with type 
+  B
+ in results (used by `get` in `Second` in results of results of `two`)
+polyrec.mo:19.46-19.47: type error [M0096], expression of type
+  Below<Nat> = {two : <U>() -> <V <: U>() -> {get : <U_1>() -> V}}
+cannot produce expected type
+  {two : <U>() -> <V <: U>() -> {get : <U_1>() -> U_1}}
+because type variable 
+  V
+ was promoted to its bound 
+  U
+ and type variable 
+  U
+ was promoted to its bound 
+  Any
+ and the type 
+  Any
+ is not compatible with type 
+  U
+ in results (used by `get` in results of results of `two`)
+polyrec.mo:24.42-24.43: type error [M0096], expression of type
+  Box<Nat> = {get : () -> Nat; map : <R>(Nat -> R) -> Box<R>}
+cannot produce expected type
+  {get : () -> Nat; map : <R>(Nat -> R) -> Late1<R>}
+because type variable 
+  R
+ was promoted to its bound 
+  Any
+ and the type 
+  Any
+ is not compatible with type 
+  R
+ in results (used by `get` in `Const` in results of `map` in `Late1` in results of `map`)
+polyrec.mo:30.20-30.37: type error [M0031], shared function has non-shared parameter type
+  Parser<Nat> = {left : <R>Parser<R> -> Parser<Nat>; parse : Text -> ?Nat}
+type
+  Parser<Nat> = {left : <R>Parser<R> -> Parser<Nat>; parse : Text -> ?Nat}
+is or contains non-shared type
+  <R>Parser<R> -> Parser<Nat>
+polyrec.mo:31.50-31.55: type error [M0099], shared function argument contains abstract type
+  Parser<Nat> = {left : <R>Parser<R> -> Parser<Nat>; parse : Text -> ?Nat}
+polyrec.mo:38.49-38.50: type error [M0200], cannot decide subtyping between type
+  Nest<Nat> = {a : Nat; b : <U <: ?Nat>U -> Nest<U>}
+and
+  {a : Nat; b : <U <: ?Nat>U -> Nest1<U>}
+polyrec.mo:44.38-44.43: type error [M0072], field first does not exist in type:
+  Nest<Nat> = {a : Nat; b : <U <: ?Nat>U -> Nest<U>}
+polyrec.mo:46.42-46.49: type error [M0230], Cannot determine implicit argument `show` of type
+  Nest<Nat> -> Text
+note: If you're trying to omit an implicit argument named `show` you need to have a matching declaration named `show` in scope.

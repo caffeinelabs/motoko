@@ -34,7 +34,6 @@ known_untested_codes = {
     "M0079", # retired: async function bodies are implicitly `async`, explicit ones are M0277
     "M0084", # when would the return type be inferred?
     "M0094", # hard to trigger (check_exp only applies with no type variables, but shared functions have type variables)
-    "M0099", # hard to trigger (syntactic checks hit first)
     "M0100", # hard to trigger (syntactic checks hit first)
     "M0108", # mode-specific
     "M0135", # retired: actor classes with non-async return types are rejected with M0193

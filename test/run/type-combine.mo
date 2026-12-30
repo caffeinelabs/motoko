@@ -546,3 +546,29 @@ do {
   let _ : [var Lub<Nat>] = [var] : [var L1<Nat> or L2<Nat>];
   let _ : [var Glb<Nat>] = [var] : [var L1<Nat> and L2<Nat>];
 };
+do {
+  type L1<T> = {b : <U>(T -> U) -> L1<U>; c : Nat};
+  type L2<T> = {b : <U>(T -> U) -> L2<U>; d : Nat};
+  type Lub<T> = {b : <U>(T -> U) -> Lub<U>};
+  type Glb<T> = {b : <U>(T -> U) -> Glb<U>; c : Nat; d : Nat};
+
+  let _ : [var Lub<Nat>] = [var] : [var L1<Nat> or L2<Nat>];
+  let _ : [var Glb<Nat>] = [var] : [var L1<Nat> and L2<Nat>];
+  func f<T>(x : L1<T>, y : L2<T>) : [var Lub<T>] { let z = switch 0 { case 0 { x }; case _ { y } }; [var z] };
+  func pick<T>(x : T, _ : T) : T { x };
+  func g(x : L1<Nat>, y : L2<Int>) : Lub<Int> { pick(x, y) };
+  ignore (f, g)
+};
+do {
+  // `T` occurs at alternating levels
+  type M1<T> = {b : <U>(Any, U) -> (Any, N1<U>)};
+  type N1<T> = {b : <U>(Any, U) -> (T, M1<U>)};
+  type M2<T> = {b : <U>(T, U) -> (Any, N2<U>)};
+  type N2<T> = {b : <U>(Any, U) -> (Any, M2<U>)};
+  type MLub<T> = {b : <U>(T, U) -> (Any, NLub<U>)};
+  type NLub<T> = {b : <U>(Any, U) -> (Any, MLub<U>)};
+
+  let _ : [var MLub<Nat>] = [var] : [var M1<Nat> or M2<Nat>];
+  func f(x : M1<Nat>, y : M2<Nat>) : [var MLub<Nat>] { let z = [x, y]; [var z[0]] };
+  ignore(f)
+};
