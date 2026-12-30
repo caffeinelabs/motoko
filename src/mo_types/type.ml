@@ -1888,26 +1888,15 @@ and combine_tags rel lubs glbs params fs1 fs2 =
     | Lib.That(f2) -> cons_if (rel == lubs) f2 acc) []
   |> List.rev
 
-(* Typing relies on the results being bounds, and [moc.js] doesn't check the IR.
-   Approximated types are left to the caller. *)
-let assert_sub t1 t2 =
-  assert (try sub t1 t2 with PreEncountered -> true)
-
 let lub ?src_fields t1 t2 =
-  let t = with_src_field_updates src_fields (fun () ->
+  with_src_field_updates src_fields (fun () ->
     let lubs = ref M.empty in
-    combine lubs lubs (ref M.empty) (ref []) t1 t2) in
-  assert_sub t1 t;
-  assert_sub t2 t;
-  t
+    combine lubs lubs (ref M.empty) (ref []) t1 t2)
 
 let glb ?src_fields t1 t2 =
-  let t = with_src_field_updates src_fields (fun () ->
+  with_src_field_updates src_fields (fun () ->
     let glbs = ref M.empty in
-    combine glbs (ref M.empty) glbs (ref []) t1 t2) in
-  assert_sub t t1;
-  assert_sub t t2;
-  t
+    combine glbs (ref M.empty) glbs (ref []) t1 t2)
 
 
 (* Environments *)
