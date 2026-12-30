@@ -3736,6 +3736,12 @@ and infer_call env exp1 inst (parenthesized, ref_exp2) at t_expect_opt =
     then Some (check_inst_bounds env sort tbs typs t_ret at)
     else None
   in
+  (* The scope is never inferred: it comes from [infer_inst], which checks that the callee may be called here *)
+  let scope_opt = match tbs, explicit_ts with
+    | T.{ sort = Scope; _ } :: _, Some ts -> Some (List.hd ts)
+    | T.{ sort = Scope; _ } :: _, None -> Some (List.hd (fst (infer_inst env sort tbs [] t_ret at)))
+    | _ -> None
+  in
   (* Prep for the "Redundant implicit argument check". MUST run before the actual type inference non-pre phase *)
   (* Note: Do not let the 'redundant type instantiation' suggestion clash with the other warnings! *)
   let m0237_prep =
@@ -3753,7 +3759,7 @@ and infer_call env exp1 inst (parenthesized, ref_exp2) at t_expect_opt =
         (* Drop the fragile expected type under enclosing removal; keep [extra_subtype_problems] (the receiver constraint survives). *)
         let t_expect_opt = if env.enclosing_removal then None else t_expect_opt in
         with_backtracking env (fun env' ->
-          let ts', _, _ = infer_call_instantiation env' sort t1 ctx_dot tbs t_arg t_ret exp2_with_holes at t_expect_opt extra_subtype_problems in
+          let ts', _, _ = infer_call_instantiation env' scope_opt t1 ctx_dot tbs t_arg t_ret exp2_with_holes at t_expect_opt extra_subtype_problems in
           ts', m0237_validate_candidates env ts' implicits)
   in
   let m0237_fires = match m0237_prep with
@@ -3796,7 +3802,7 @@ and infer_call env exp1 inst (parenthesized, ref_exp2) at t_expect_opt =
         let probe_expect = if env.enclosing_removal then None else t_expect_opt in
         is_redundant_inst := typs <> [] && Flags.is_warning_enabled "M0223" &&
           eq_ts_opt ts (with_backtracking env (fun env' ->
-            let ts', _, _ = infer_call_instantiation env' sort t1 ctx_dot tbs t_arg t_ret exp2 at probe_expect extra_subtype_problems in ts'));
+            let ts', _, _ = infer_call_instantiation env' scope_opt t1 ctx_dot tbs t_arg t_ret exp2 at probe_expect extra_subtype_problems in ts'));
         (* Dropping this instantiation makes the args' expected type fragile, so flag inner probes.
            A same-call M0237 keeps the instantiation instead, leaving the context stable. *)
         let env = { env with enclosing_removal = env.enclosing_removal || (!is_redundant_inst && not m0237_fires) } in
@@ -3806,7 +3812,7 @@ and infer_call env exp1 inst (parenthesized, ref_exp2) at t_expect_opt =
     end
     | None -> (* implicit, infer *)
       let env = { env with enclosing_removal = env.enclosing_removal || m0237_fires } in
-      infer_call_instantiation env sort t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt extra_subtype_problems
+      infer_call_instantiation env scope_opt t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt extra_subtype_problems
   in
   inst.note <- ts;
   if not env.pre then begin
@@ -3860,7 +3866,7 @@ and wrong_call_args env tbs ctx_dot at t_args implicits_arity syntax_args =
     display_expected_arg_types expected_types
     display_given_arg_types given_types
 
-and infer_call_instantiation env sort t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt extra_subtype_problems =
+and infer_call_instantiation env scope_opt t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt extra_subtype_problems =
 
   (*
   Partial Argument Inference:
@@ -3940,8 +3946,6 @@ and infer_call_instantiation env sort t1 ctx_dot tbs t_arg t_ret exp2 at t_expec
     (* i.e. exists minimal ts .
             t2 <: open_ ts t_arg /\
             t_expect_opt == Some t -> open ts_ t_ret <: t *)
-    (* Without type arguments, [infer_inst] returns just the scope, after checking that the callee may be called here *)
-    let scope_opt = List.nth_opt (fst (infer_inst env sort tbs [] t_ret at)) 0 in
     let (ts, remaining) = Bi_match.bi_match_subs scope_opt tbs ret_typ_opt subs ~must_solve in
 
     (* A partial solution for a better error message in case of an error *)
