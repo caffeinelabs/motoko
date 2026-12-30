@@ -360,7 +360,8 @@ module Tbl = Hashtbl.Make (struct
   (* The hash reads at most [hash_size] nodes of a type, depth first, and of
      a label only its length and its first and last characters. It takes a
      constructor by the hash of its name and stamp, as [equal] compares
-     constructors by identity, not by their definitions. *)
+     constructors by identity, not by their definitions. A field's position
+     tells apart record types that start with the same fields. *)
   let hash_size = 12
   let budget = ref 0
   let mix h x = (h lxor x) * 0x100000001b3
@@ -393,7 +394,9 @@ module Tbl = Hashtbl.Make (struct
     | _ -> h
   and hash_fields h = function
     | f :: fs when !budget > 0 ->
-      hash_fields (hash_typ (mix_lab h f.lab) f.typ) fs
+      let {left; _} = f.src.track_region in
+      let h = mix (mix (mix_lab h f.lab) left.line) left.column in
+      hash_fields (hash_typ h f.typ) fs
     | _ -> h
   let hash t =
     budget := hash_size;
