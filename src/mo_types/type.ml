@@ -360,8 +360,10 @@ module Tbl = Hashtbl.Make (struct
   (* The hash reads at most [hash_size] nodes of a type, depth first, and of
      a label only its length and its first and last characters. It takes a
      constructor by the hash of its name and stamp, as [equal] compares
-     constructors by identity, not by their definitions. *)
-  let hash_size = 12
+     constructors by identity, not by their definitions.
+     Similar record types share their first fields, and collide if
+     [hash_size] doesn't reach past them. *)
+  let hash_size = 64
   let budget = ref 0
   let mix h x = (h lxor x) * 0x100000001b3
   let mix_lab h l =
