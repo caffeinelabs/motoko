@@ -696,6 +696,15 @@ let rec normalize = function
   | Named (_, t) -> normalize t
   | t -> t
 
+(* Like [normalize], for a [t] under the binders [tbs]: names their variables first, or binders inside an alias capture them *)
+let rec normalize_open tbs = function
+  | Con (_, _::_) as t ->
+    let ts = open_binds tbs in
+    let cs = List.map (function Con (c, _) -> c | _ -> assert false) ts in
+    close cs (normalize (open_ ts t))
+  | Named (_, t) -> normalize_open tbs t
+  | t -> normalize t
+
 let rec promote = function
   | Con (con, ts) ->
     let Def (tbs, t) | Abs (tbs, t) = Cons.kind con

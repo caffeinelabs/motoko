@@ -227,6 +227,7 @@ module S : Set.S with type elt = typ
 (* Normalization and Classification *)
 
 val normalize : typ -> typ
+val normalize_open : bind list -> typ -> typ
 val promote : typ -> typ
 
 val opaque : typ -> bool

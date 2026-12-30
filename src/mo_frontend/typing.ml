@@ -3873,17 +3873,9 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
   *)
   let infer_subargs_for_bimatch_or_defer env exp target_type =
     let subs, deferred, to_fix, must_solve = ref [], ref [], ref [], ref [] in
-    (* [T.normalize] needs closed type arguments, or binders inside an alias capture them *)
-    let rec normalize = function
-      | T.Named (_, t) -> normalize t
-      | T.Con (_, _ :: _) as t ->
-        let ts = T.open_binds tbs in
-        T.close (List.map (fun t -> fst (T.as_con t)) ts) (T.normalize (T.open_ ts t))
-      | t -> T.normalize t
-    in
     let rec decompose exp target_type =
       let normalized_target = match exp.it with
-        | TupE _ | FuncE _ -> normalize target_type
+        | TupE _ | FuncE _ -> T.normalize_open tbs target_type
         | _ -> target_type
       in
       match exp.it, normalized_target with
