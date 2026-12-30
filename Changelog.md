@@ -4,11 +4,18 @@
 
 * motoko (`moc`)
 
-  * bugfix: `moc` now rejects a parameter pattern that repeats a field name
-    (M0018) or uses field names with colliding hashes (M0019), such as
-    `func f({ x = (a : Nat); x = (b : Text) })`. Before, `moc --check` accepted
-    it and compiling it failed with an internal error, or produced a broken
-    program with `-no-check-ir` (#6636).
+  * bugfix: `moc` no longer builds object and variant types that repeat a name
+    or contain two names with the same hash, such as `foo` and `nxnnbkddcv`.
+    Compiling such a program failed with an internal error, or produced a broken
+    program with `-no-check-ir` (#6636). Now:
+
+    * A parameter pattern such as `func f({ x = (a : Nat); x = (b : Text) })`,
+      and a record extension such as `{ a with nxnnbkddcv = 1 }` where `a` has a
+      field `foo`, is a type error (M0018, M0019).
+
+    * The union of two variant types with such tags is `Any`, and the
+      intersection of two object types with such fields is `None`, as for other
+      types that don't fit together.
 
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires

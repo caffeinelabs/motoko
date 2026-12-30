@@ -1,0 +1,34 @@
+hash-collision-combine.mo:8.15-8.26: type error [M0166], this intersection results in type
+  None
+because operand types are inconsistent,
+left operand is
+  Foo = {foo : Nat}
+right operand is
+  Nxn = {nxnnbkddcv : Text}
+hash-collision-combine.mo:9.17-9.33: type error [M0167], this union results in type
+  Any
+because operand types are inconsistent,
+left operand is
+  FooTag = {#foo : Nat}
+right operand is
+  NxnTag = {#nxnnbkddcv : Text}
+hash-collision-combine.mo:16.19-16.22: type error [M0019], field names foo and nxnnbkddcv in object have colliding hashes
+hash-collision-combine.mo:17.9-17.38: type error [M0019], field names foo and nxnnbkddcv in object have colliding hashes
+hash-collision-combine.mo:18.9-18.38: type error [M0019], field names foo and nxnnbkddcv in object have colliding hashes
+hash-collision-combine.mo:20.14-20.48: type error [M0081], this if has type
+  Any
+because branches have inconsistent types,
+true produces
+  FooTag = {#foo : Nat}
+false produces
+  NxnTag = {#nxnnbkddcv : Text}
+hash-collision-combine.mo:21.44-21.61: type error [M0101], the switch has type
+  Any
+because branches have inconsistent types,
+this case produces type
+  FooTag = {#foo : Nat}
+the previous produce type
+  NxnTag = {#nxnnbkddcv : Text}
+hash-collision-combine.mo:22.9-22.25: type error [M0074], this array has type
+  [Any]
+because elements have inconsistent types

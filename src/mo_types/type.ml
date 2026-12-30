@@ -1718,6 +1718,24 @@ module M = Map.Make (OrdPair)
 
 exception Mismatch
 
+module Hashes = Map.Make (Int32)
+
+(* Distinct names with the same hash can't be fields or tags of one type.
+   If neither input has such a pair, only names missing from the other side can form one. *)
+let find_colliding fs1 fs2 =
+  let left, right =
+    align_fields fs1 fs2
+    |> Seq.fold_left (fun (left, right) -> function
+        | Lib.Both _ -> left, right
+        | Lib.This f1 -> f1 :: left, right
+        | Lib.That f2 -> left, f2 :: right) ([], [])
+  in
+  let small, large = if List.compare_lengths left right <= 0 then left, right else right, left in
+  if small = [] then None else
+  let hashes = List.fold_left (fun m f -> Hashes.add (Hash.hash f.lab) f m) Hashes.empty small in
+  List.find_map (fun f ->
+    Option.map (fun f' -> f', f) (Hashes.find_opt (Hash.hash f.lab) hashes)) large
+
 let rec combine rel lubs glbs t1 t2 =
   assert (rel == lubs || rel == glbs);
   if t1 == t2 then t1 else
@@ -1751,10 +1769,12 @@ let rec combine rel lubs glbs t1 t2 =
       (try Array (combine rel lubs glbs t1' t2')
        with Mismatch -> if rel == lubs then Any else Non)
     | Variant t1', Variant t2' ->
+      if rel == lubs && Option.is_some (find_colliding t1' t2') then Any else
       Variant (combine_tags rel lubs glbs t1' t2')
     | Tup ts1, Tup ts2 when List.(length ts1 = length ts2) ->
       Tup (List.map2 (combine rel lubs glbs) ts1 ts2)
     | Obj (s1, fs1, tfs1), Obj (s2, fs2, tfs2) when s1 = s2 ->
+      if rel == glbs && Option.is_some (find_colliding fs1 fs2) then Non else
       (try Obj (s1, combine_fields rel lubs glbs fs1 fs2, combine_typ_fields rel lubs glbs tfs1 tfs2)
       with Mismatch -> assert (rel == glbs); Non)
     | Func (s1, c1, bs1, ts11, ts12), Func (s2, c2, bs2, ts21, ts22) when
