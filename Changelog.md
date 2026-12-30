@@ -7,14 +7,14 @@
   * bugfix: A class field or other un-annotated declaration whose initializer
     uses contextual dot to call a function defined later could be given the
     type of another function with the same name. Such declarations are now
-    rejected (M0284) and need an annotation (#NNNN).
+    rejected (M0284) and need an annotation (#6640).
 
   * bugfix: Calling a record's function field no longer crashes `moc` when the
     field's type is defined after the enclosing class and a function with the
-    same name is in scope for contextual dot (#NNNN).
+    same name is in scope for contextual dot (#6640).
 
   * bugfix: Contextual dot inside a module no longer reports a function of a
-    nested module as ambiguous with itself (M0224) (#NNNN).
+    nested module as ambiguous with itself (M0224) (#6640).
 
   * bugfix: An un-annotated `let` or `var` whose initializer passes a function
     with an early `return` to a generic function could be given too narrow a
