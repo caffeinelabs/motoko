@@ -16,7 +16,7 @@
     or `async*` function from `preupgrade`, `postupgrade`, or an actor body
     (M0047), or a generic `async`, `async*`, or `<system>` function from a
     `composite query` (M0187, M0197) is now an error. `moc` already reported it
-    when the type arguments were written out (#NNNN).
+    when the type arguments were written out (#6637).
 
   * bugfix: Positions after a text or character literal that spans lines are
     no longer too far left on the literal's last line (#6608).
