@@ -13,11 +13,12 @@ b := a;
 class C(p : Pair.Pair) {
   public let c = p.swap(); // reject
   public var d = p.swap(); // reject
-  public let e : Nat = p.swap() // accept
+  public let (e, _) = (p.swap(), 1); // reject
+  public let f : Nat = p.swap() // accept
 };
 
 object O {
-  public let f = p.swap(); // reject
+  public let g = p.swap(); // reject
   // Annotating the nested object is not enough
   public object N : { h : Nat } {
     public let h = p.swap() // reject
@@ -26,7 +27,7 @@ object O {
 
 // `sum` is not known to be a function before `F` is defined
 class D(v : { x : Nat; y : Nat; sum : F }) {
-  public let g = v.sum() // reject
+  public let i = v.sum() // reject
 };
 
 func swap(self : Pair.Pair) : Nat = self.0;

@@ -5244,48 +5244,44 @@ and check_init env pat_opt exp at =
 and fits_prepass_typ env at t t_bound =
   t_bound = T.Pre || (try sub env at t t_bound with T.PreEncountered -> false)
 
-and error_prepass_typ env at what annot t =
-  local_error env at "M0284"
-    ~spans:[primary env at "help: add a type annotation: `%s : %s`" annot (T.string_of_typ (T.as_immut t))]
-    "cannot infer the type of %s" what
-
-and check_prepass_typ env binder t t_bound =
+and error_prepass_typ env binder t =
   let at, what, annot = match binder with
     | `Let {it = VarP id; at; _} -> at, Printf.sprintf "`%s`" id.it, id.it
     | `Let pat -> pat.at, "this pattern", "<pattern>"
     | `Var (id : id) -> id.at, Printf.sprintf "`%s`" id.it, "var " ^ id.it
   in
-  if not (fits_prepass_typ env at t t_bound) then
-    error_prepass_typ env at what annot t
+  local_error env at "M0284"
+    ~spans:[primary env at "help: add a type annotation: `%s : %s`" annot (T.string_of_typ (T.as_immut t))]
+    "cannot infer the type of %s" what
 
-(* Like [check_prepass_typ] for an object or class body, blaming the public fields
-   that differ, inside nested objects too: an annotation on an object doesn't
-   change the type inferred for it *)
+and check_prepass_typ env at binder t t_bound =
+  if not (fits_prepass_typ env at t t_bound) then error_prepass_typ env binder t
+
+(* Like [check_prepass_typ] for an object or class body, blaming the public
+   declarations that differ, inside nested objects too: an annotation on an
+   object doesn't change the type inferred for it *)
 and check_prepass_obj env at name dec_fields t t_bound =
   if not (fits_prepass_typ env at t t_bound) then
     let _, fs = T.as_obj (T.promote t) in
     let _, fs_bound = T.as_obj (T.promote t_bound) in
-    let _, pub_val = pub_fields dec_fields in
-    let nested_fields lab = dec_fields |> List.find_map (fun df ->
-      match df.it.dec.it with
-      | LetD ({it = VarP id; _}, {it = ObjBlockE (_, _, _, dec_fields'); _}, _) when id.it = lab -> Some dec_fields'
-      | _ -> None)
+    let mismatch (lab, _) =
+      match T.find_val_field_opt lab fs, T.find_val_field_opt lab fs_bound with
+      | Some T.{typ; _}, Some T.{typ = typ_bound; _} when not (fits_prepass_typ env at typ typ_bound) ->
+        Some (typ, typ_bound)
+      | _ -> None
     in
-    let mismatches = fs |> List.filter_map (fun T.{lab; typ; _} ->
-      match T.Env.find_opt lab pub_val, T.find_val_field_opt lab fs_bound with
-      | Some src, Some T.{typ = typ_bound; _} when not (fits_prepass_typ env src.id_region typ typ_bound) ->
-        Some (src.id_region, lab, typ, typ_bound)
-      | _ -> None)
+    let blame df =
+      let _, vals = pub_field df T.Env.(empty, empty) in
+      match df.it.dec.it, List.find_map mismatch (T.Env.bindings vals) with
+      | LetD ({it = VarP id; _}, {it = ObjBlockE (_, _, _, dec_fields'); _}, _), Some (typ, typ_bound) ->
+        check_prepass_obj env id.at id.it dec_fields' typ typ_bound; true
+      | LetD ({it = VarP _; _} as pat, _, _), Some (typ, _) -> error_prepass_typ env (`Let pat) typ; true
+      | LetD (pat, _, _), Some _ -> error_prepass_typ env (`Let pat) df.it.dec.note.note_typ; true
+      | VarD (id, _), Some (typ, _) -> error_prepass_typ env (`Var id) typ; true
+      | _ -> false
     in
-    if mismatches = [] then
+    if List.filter blame dec_fields = [] then
       local_error env at "M0284" "cannot infer the type of `%s`" name
-    else
-      mismatches |> List.iter (fun (at, lab, typ, typ_bound) ->
-        match nested_fields lab with
-        | Some dec_fields' -> check_prepass_obj env at lab dec_fields' typ typ_bound
-        | None ->
-          let annot = if T.is_mut typ then "var " ^ lab else lab in
-          error_prepass_typ env at (Printf.sprintf "`%s`" lab) annot typ)
 
 and enter_module env id obj_sort =
   if obj_sort.it = T.Module
@@ -5338,7 +5334,7 @@ and infer_dec env dec : T.typ =
       (* Both passes read these types off the annotations; comparing them is not free *)
       | _, (FuncE _ | AnnotE _) -> ()
       | VarP id, ObjBlockE (_, _, _, dec_fields) -> check_prepass_obj env id.at id.it dec_fields t pat.note
-      | _ -> check_prepass_typ env (`Let pat) t pat.note
+      | _ -> check_prepass_typ env pat.at (`Let pat) t pat.note
     end;
     if !Flags.typechecker_combine_srcs then
       combine_pat_srcs env t pat;
@@ -5350,7 +5346,7 @@ and infer_dec env dec : T.typ =
       let t = infer_exp env exp in
       check_init env None exp dec.at;
       (match T.Env.find_opt id.it env.vals with
-       | Some (T.Mut t_bound, _, _, _) -> check_prepass_typ env (`Var id) t t_bound
+       | Some (T.Mut t_bound, _, _, _) -> check_prepass_typ env id.at (`Var id) t t_bound
        | _ -> ());
       if !Flags.typechecker_combine_srcs then
         combine_id_srcs env t id;

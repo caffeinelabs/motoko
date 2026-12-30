@@ -14,15 +14,19 @@ error[M0284]: cannot infer the type of `d`
     ┌─ contextual-dot-forward.mo:15:14
  15 │    public var d = p.swap(); // reject
     │               ^ help: add a type annotation: `var d : Nat`
-error[M0284]: cannot infer the type of `h`
-    ┌─ contextual-dot-forward.mo:23:16
- 23 │      public let h = p.swap() // reject
-    │                 ^ help: add a type annotation: `h : Nat`
-error[M0284]: cannot infer the type of `f`
-    ┌─ contextual-dot-forward.mo:20:14
- 20 │    public let f = p.swap(); // reject
-    │               ^ help: add a type annotation: `f : Nat`
+error[M0284]: cannot infer the type of this pattern
+    ┌─ contextual-dot-forward.mo:16:14
+ 16 │    public let (e, _) = (p.swap(), 1); // reject
+    │               ^^^^^^ help: add a type annotation: `<pattern> : (Nat, Nat)`
 error[M0284]: cannot infer the type of `g`
-    ┌─ contextual-dot-forward.mo:29:14
- 29 │    public let g = v.sum() // reject
-    │               ^ help: add a type annotation: `g : Text`
+    ┌─ contextual-dot-forward.mo:21:14
+ 21 │    public let g = p.swap(); // reject
+    │               ^ help: add a type annotation: `g : Nat`
+error[M0284]: cannot infer the type of `h`
+    ┌─ contextual-dot-forward.mo:24:16
+ 24 │      public let h = p.swap() // reject
+    │                 ^ help: add a type annotation: `h : Nat`
+error[M0284]: cannot infer the type of `i`
+    ┌─ contextual-dot-forward.mo:30:14
+ 30 │    public let i = v.sum() // reject
+    │               ^ help: add a type annotation: `i : Text`
