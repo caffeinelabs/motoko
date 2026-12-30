@@ -3874,15 +3874,15 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
   let infer_subargs_for_bimatch_or_defer env exp target_type =
     let subs, deferred, to_fix, must_solve = ref [], ref [], ref [], ref [] in
     let rec decompose exp target_type =
-      match exp.it, T.normalize target_type with
-      | TupE exps, T.Tup ts when List.length exps = List.length ts ->
+      match exp.it, lazy (T.normalize_open tbs target_type) with
+      | TupE exps, lazy (T.Tup ts) when List.length exps = List.length ts ->
         let ts' = List.map2 decompose exps ts in
         let target_type' = T.Tup ts' in
         (* exp.note needs to be fixed later after the substitution *)
         to_fix := (exp, target_type') :: !to_fix;
         target_type'
       (* Future work: more cases to decompose, e.g. T.Opt, T.Obj, T.Variant... *)
-      | FuncE (_, shared_pat, typ_binds, pat, typ_opt, _, _), normalized_target
+      | FuncE (_, shared_pat, typ_binds, pat, typ_opt, _, _), lazy normalized_target
         when not (is_explicit_pat pat)
           || typ_binds = [] && async_body_from_expected shared_pat.it typ_opt normalized_target ->
         (* Cannot infer unannotated func, nor one that only the target makes async, defer it *)

@@ -533,8 +533,8 @@ let rec shift i n t =
     Func (s, c, List.map (shift_bind i' n) tbs, List.map (shift i' n) ts1, List.map (shift i' n) ts2)
   | Opt t -> Opt (shift i n t)
   | Async (s, t1, t2) -> Async (s, shift i n t1, shift i n t2)
-  | Obj (s, fs, tfs) -> Obj (s, List.map (shift_field n i) fs, tfs)
-  | Variant fs -> Variant (List.map (shift_field n i) fs)
+  | Obj (s, fs, tfs) -> Obj (s, List.map (shift_field i n) fs, tfs)
+  | Variant fs -> Variant (List.map (shift_field i n) fs)
   | Mut t -> Mut (shift i n t)
   | Any -> Any
   | Non -> Non
@@ -666,6 +666,7 @@ and open_kind i ts k =
     Abs (List.map (open_bind i' ts) tbs, open' i' ts t)
 *)
 
+(* [ts] must be closed: they aren't shifted under the binders in [t] *)
 let open_ ts t =
   if ts = [] then t else
   open' 0 ts t
@@ -694,6 +695,15 @@ let rec normalize = function
   | Mut t -> Mut (normalize t)
   | Named (_, t) -> normalize t
   | t -> t
+
+(* Like [normalize], for a [t] under the binders [tbs]: names their variables first, or binders inside an alias capture them *)
+let rec normalize_open tbs = function
+  | Con (_, _::_) as t ->
+    let ts = open_binds tbs in
+    let cs = List.map (function Con (c, _) -> c | _ -> assert false) ts in
+    close cs (normalize (open_ ts t))
+  | Named (_, t) -> normalize_open tbs t
+  | t -> normalize t
 
 let rec promote = function
   | Con (con, ts) ->

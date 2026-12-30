@@ -1,0 +1,7 @@
+error[M0096]: expression of type
+  <X>(x : X) -> X
+cannot produce expected type
+  <X>Nat -> X
+    ┌─ infer-alias-generic-func.mo:4:17
+  4 │  ignore cast((5, func<X>(x : X) : X { x }));
+    │                  ^^^^^^^^^^^^^^^^^^^^^^^^ 
