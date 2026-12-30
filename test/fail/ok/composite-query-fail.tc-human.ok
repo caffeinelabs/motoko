@@ -65,3 +65,36 @@ error[M0188]: send capability required, but not available
     ┌─ composite-query-fail.mo:76:14
  76 │        ignore s(); // reject local async* call
     │               ^^^ 
+error[M0187]: send capability required, but not available
+  (cannot call a local `async` function from a `composite query` function, since such functions may call any `shared` function; only calls to `query` and `composite query` functions are allowed)
+    ┌─ composite-query-fail.mo:87:13
+ 87 │       ignore M.a(1) // reject local async call
+    │              ^^^^^^ 
+error[M0187]: send capability required, but not available
+  (cannot call a local `async*` function from a `composite query` function, since such functions may call any `shared` function; only calls to `query` and `composite query` functions are allowed)
+    ┌─ composite-query-fail.mo:91:13
+ 91 │       ignore M.s(1) // reject local async* call
+    │              ^^^^^^ 
+error[M0197]: `system` capability required, but not available
+ (need an enclosing async expression or function body or explicit `system` type parameter)
+    ┌─ composite-query-fail.mo:95:6
+ 95 │       M.sys(1) // reject call that needs `system`
+    │       ^^^^^^^^ 
+warning[M0195]: this function call implicitly requires `system` capability and may perform undesired actions (please review the call and provide a type instantiation `<system, ...>` to suppress this warning)
+    ┌─ composite-query-fail.mo:95:6
+ 95 │       M.sys(1) // reject call that needs `system`
+    │       ^^^^^^^^ 
+error[M0187]: send capability required, but not available
+  (cannot call a local `async` function from a `composite query` function, since such functions may call any `shared` function; only calls to `query` and `composite query` functions are allowed)
+    ┌─ composite-query-fail.mo:99:13
+ 99 │       ignore (1 : Nat).a() // reject contextual dot call
+    │              ^^^^^^^^^^^^^ 
+error[M0188]: send capability required, but not available
+  (cannot call a local `async` function from a `query` function, since such functions may call `shared` functions)
+    ┌─ composite-query-fail.mo:103:13
+103 │       ignore M.a(1) // reject local async call
+    │              ^^^^^^ 
+warning[M0195]: this function call implicitly requires `system` capability and may perform undesired actions (please review the call and provide a type instantiation `<system, ...>` to suppress this warning)
+    ┌─ composite-query-fail.mo:109:6
+109 │       M.sys(1); // allow
+    │       ^^^^^^^^ 

@@ -6,3 +6,11 @@ timer-no-send.mo:12.15-12.23: warning [M0196], `system` capability is not requir
 timer-no-send.mo:14.14-14.27: warning [M0196], `system` capability is not required by this function
 timer-no-send.mo:15.14-15.22: warning [M0196], `system` capability is not required by this function
 timer-no-send.mo:17.12-17.20: type error [M0037], misplaced async expression; try enclosing in an async function
+timer-no-send.mo:24.12-24.19: type error [M0047], send capability required, but not available
+ (need an enclosing async expression or function body)
+timer-no-send.mo:27.16-27.23: type error [M0047], send capability required, but not available
+ (need an enclosing async expression or function body)
+timer-no-send.mo:31.16-31.27: type error [M0047], send capability required, but not available
+ (need an enclosing async expression or function body)
+timer-no-send.mo:35.16-35.23: type error [M0047], send capability required, but not available
+ (need an enclosing async expression or function body)
