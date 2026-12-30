@@ -214,10 +214,9 @@ const MAX_PENDING: usize = 1024;
 /// when the stack is full, `thin_out` drops some nodes, and `advance` finds them again from the
 /// next node above them.
 ///
-/// Finding `g` dropped nodes again takes about `g` steps. But they are only dropped when the path
-/// from there to the current leaf has at least `8 * g` more nodes, which are all finished first.
-/// Each node counts for at most log(depth) such gaps, so reading a text takes
-/// O(nodes * log(depth)) steps.
+/// Searching a gap of `g` levels again takes `g` steps. But `thin_out` only leaves a gap when the
+/// path below it has at least `8 * g` more nodes, which are all finished first. The gaps above a
+/// node cost it O(log(depth)) steps in total, so reading a text takes O(nodes * log(depth)) steps.
 struct Leaves {
     /// Unread part of the current leaf
     ptr: *const u8,
