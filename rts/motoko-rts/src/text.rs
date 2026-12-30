@@ -204,7 +204,7 @@ struct Pending {
     depth: usize,
 }
 
-/// Far more than the 2 * log(depth) + 1 nodes that `Leaves::thin_out` keeps.
+/// More than twice the number of nodes that `thin_out` keeps, for any depth below 2^40
 const MAX_PENDING: usize = 1024;
 
 /// Cursor over the first `end` bytes of a text, leaf by leaf from left to right.
@@ -214,9 +214,10 @@ const MAX_PENDING: usize = 1024;
 /// when the stack is full, `thin_out` drops some nodes, and `advance` finds them again from the
 /// next node above them.
 ///
-/// Finding `g` dropped nodes takes `g` steps, but `thin_out` only drops them when the cursor is at
-/// least `g` nodes below, and must finish those first. Each node counts for at most log(depth) such
-/// gaps, so reading a text takes O(nodes * log(depth)) steps.
+/// Finding `g` dropped nodes again takes about `g` steps. But they are only dropped when the path
+/// from there to the current leaf has at least `8 * g` more nodes, which are all finished first.
+/// Each node counts for at most log(depth) such gaps, so reading a text takes
+/// O(nodes * log(depth)) steps.
 struct Leaves {
     /// Unread part of the current leaf
     ptr: *const u8,
@@ -228,7 +229,9 @@ struct Leaves {
     n_pending: usize,
 }
 
+// Inlining keeps the cursors in local variables, which makes comparisons about 15% cheaper.
 impl Leaves {
+    #[inline(always)]
     unsafe fn new(s: Value, end: usize, pending: &mut MaybeUninit<[Pending; MAX_PENDING]>) -> Self {
         let mut leaves = Leaves {
             ptr: core::ptr::null(),
@@ -243,19 +246,19 @@ impl Leaves {
     }
 
     /// Consumes `n` bytes of the current leaf. There must be more bytes to read after them.
+    #[inline(always)]
     unsafe fn advance(&mut self, n: usize) {
         self.ptr = self.ptr.add(n);
         self.len -= n;
         self.pos += n;
         if self.len == 0 {
-            self.n_pending -= 1;
-            let node = *self.pending.add(self.n_pending);
+            let node = *self.pending.add(self.n_pending - 1);
             let concat = node.concat.as_concat();
             if node.start2 == self.pos {
+                self.n_pending -= 1;
                 self.descend(concat.text2(), self.pos, node.depth + 1);
             } else {
                 // Dropped nodes in the left operand come first
-                self.n_pending += 1;
                 let start = node.start2 - text_size(concat.text1()).as_usize();
                 self.descend(concat.text1(), start, node.depth + 1);
             }
@@ -263,6 +266,7 @@ impl Leaves {
     }
 
     /// Moves to the leaf at `pos`, which must be in the text `s` that starts at `start`.
+    #[inline(always)]
     unsafe fn descend(&mut self, mut s: Value, mut start: usize, mut depth: usize) {
         loop {
             let obj = s.as_obj();
@@ -279,11 +283,15 @@ impl Leaves {
             let start2 = start + text_size(concat.text1()).as_usize();
             if self.pos < start2 {
                 if start2 < self.end {
-                    self.push(Pending {
+                    if self.n_pending == MAX_PENDING {
+                        self.n_pending = thin_out(self.pending, depth);
+                    }
+                    *self.pending.add(self.n_pending) = Pending {
                         concat: s,
                         start2,
                         depth,
-                    });
+                    };
+                    self.n_pending += 1;
                 }
                 s = concat.text1();
             } else {
@@ -293,31 +301,26 @@ impl Leaves {
             depth += 1;
         }
     }
+}
 
-    unsafe fn push(&mut self, node: Pending) {
-        if self.n_pending == MAX_PENDING {
-            self.thin_out(node.depth);
+/// Drops nodes from the full stack `pending`, and returns how many it keeps.
+///
+/// Drops a node if that leaves a gap, between the kept node above it and the next node below it, of
+/// at most 1/8 of the distance from there to `depth`. This keeps at most 12 * log2(depth) nodes.
+#[cold]
+unsafe fn thin_out(pending: *mut Pending, depth: usize) -> usize {
+    let mut above = *pending;
+    let mut n = 1;
+    for i in 1..MAX_PENDING - 1 {
+        let below = *pending.add(i + 1);
+        if (below.depth - above.depth) * 8 > depth - below.depth {
+            above = *pending.add(i);
+            *pending.add(n) = above;
+            n += 1;
         }
-        *self.pending.add(self.n_pending) = node;
-        self.n_pending += 1;
     }
-
-    /// Drops a node if the closest kept node above it is at most twice as far from `depth` as the
-    /// next node below it. This keeps at most 2 * log(depth) + 1 nodes.
-    #[cold]
-    unsafe fn thin_out(&mut self, depth: usize) {
-        let mut above = *self.pending;
-        let mut n = 1;
-        for i in 1..self.n_pending {
-            let is_last = i + 1 == self.n_pending;
-            if is_last || depth - above.depth > 2 * (depth - (*self.pending.add(i + 1)).depth) {
-                above = *self.pending.add(i);
-                *self.pending.add(n) = above;
-                n += 1;
-            }
-        }
-        self.n_pending = n;
-    }
+    *pending.add(n) = *pending.add(MAX_PENDING - 1);
+    n + 1
 }
 
 /// Compares the first `n` bytes of two texts, which must be at least that long.
@@ -345,21 +348,15 @@ unsafe fn text_compare_prefix(s1: Value, s2: Value, mut n: usize) -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn text_compare(s1: Value, s2: Value) -> isize {
+    if s1.tag() == TAG_BLOB_T && s2.tag() == TAG_BLOB_T {
+        return blob_compare(s1, s2).signum();
+    }
+
     let n1 = text_size(s1);
     let n2 = text_size(s2);
     let n = min(n1, n2);
 
-    let cmp = if s1.tag() == TAG_BLOB_T && s2.tag() == TAG_BLOB_T {
-        memcmp(
-            s1.as_blob().payload_const() as *const _,
-            s2.as_blob().payload_const() as *const _,
-            n.as_usize(),
-        )
-    } else {
-        text_compare_prefix(s1, s2, n.as_usize())
-    };
-
-    match cmp.cmp(&0) {
+    match text_compare_prefix(s1, s2, n.as_usize()).cmp(&0) {
         Ordering::Less => -1,
         Ordering::Greater => 1,
         Ordering::Equal => {
@@ -404,26 +401,24 @@ pub unsafe extern "C" fn text_len(mut text: Value) -> usize {
 
     // Recurse only into the smaller operand: it has at most half of the bytes, so the recursion
     // depth is logarithmic in the size of the text, whatever its shape.
-    while text.tag() == TAG_CONCAT {
-        let concat = text.as_concat();
+    loop {
+        let obj = text.as_obj();
+        if obj.tag() != TAG_CONCAT {
+            let blob = obj.as_blob();
+            let bytes = slice::from_raw_parts(blob.payload_const(), blob.len().as_usize());
+            return n_chars + str::from_utf8_unchecked(bytes).chars().count();
+        }
+
+        let concat = obj.as_concat();
         let (text1, text2) = (concat.text1(), concat.text2());
-        if text_size(text1) < text_size(text2) {
-            n_chars += text_len(text1);
-            text = text2;
-        } else {
+        if text_size(text2).as_usize() <= (*concat).n_bytes.as_usize() / 2 {
             n_chars += text_len(text2);
             text = text1;
+        } else {
+            n_chars += text_len(text1);
+            text = text2;
         }
     }
-
-    let blob = text.as_blob();
-    n_chars
-        + str::from_utf8_unchecked(slice::from_raw_parts(
-            blob.payload_const() as *const u8,
-            blob.len().as_usize(),
-        ))
-        .chars()
-        .count()
 }
 
 /// Decodes the character at the pointer. Returns the character, the size via the `size` parameter

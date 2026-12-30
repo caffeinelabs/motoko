@@ -110,8 +110,12 @@ pub unsafe fn test() {
 unsafe fn compare_random_trees<M: Memory>(mem: &mut M) {
     let mut rng = oorandom::Rand32::new(42);
     for i in 0..300 {
-        // Every 50th text is deep enough to fill the comparison's stack of pending nodes
-        let n = rng.rand_range(1..if i % 50 == 0 { 20_000 } else { 300 });
+        // A long text with few pieces added on the left fills the comparison's stack of pending nodes
+        let (n, left_percentages): (u32, &[u32]) = if i % 50 == 0 {
+            (20_000, &[0, 10])
+        } else {
+            (rng.rand_range(1..300), &[0, 10, 50, 90, 100])
+        };
         let text1: String = (0..n)
             .map(|_| ['a', 'b', 'ö', '€', '😀'][rng.rand_range(0..5) as usize])
             .collect();
@@ -125,8 +129,8 @@ unsafe fn compare_random_trees<M: Memory>(mem: &mut M) {
         }
         let text2: String = chars.into_iter().collect();
 
-        let tree1 = random_tree(mem, &mut rng, &text1);
-        let tree2 = random_tree(mem, &mut rng, &text2);
+        let tree1 = random_tree(mem, &mut rng, &text1, left_percentages);
+        let tree2 = random_tree(mem, &mut rng, &text2, left_percentages);
         assert_eq!(text_len(tree1), text1.chars().count());
         assert_eq!(text_len(tree2), text2.chars().count());
         assert_eq!(text_compare(tree1, tree2), text1.cmp(&text2) as isize);
@@ -134,10 +138,29 @@ unsafe fn compare_random_trees<M: Memory>(mem: &mut M) {
     }
 }
 
-/// Splits off pieces of up to 4 characters, mostly on one side, to get deep trees.
-unsafe fn random_tree<M: Memory>(mem: &mut M, rng: &mut oorandom::Rand32, str: &str) -> Value {
+/// Concatenates two trees, each made of pieces of up to 4 characters added mostly on one side
+unsafe fn random_tree<M: Memory>(
+    mem: &mut M,
+    rng: &mut oorandom::Rand32,
+    str: &str,
+    left_percentages: &[u32],
+) -> Value {
     let chars: Vec<char> = str.chars().collect();
-    let left_percentage = [0, 10, 50, 90, 100][rng.rand_range(0..5) as usize];
+    let (chars1, chars2) = chars.split_at(chars.len() / 2);
+    let mut spine = |chars| {
+        let i = rng.rand_range(0..left_percentages.len() as u32);
+        random_spine(mem, rng, chars, left_percentages[i as usize])
+    };
+    let (tree1, tree2) = (spine(chars1), spine(chars2));
+    text_concat(mem, tree1, tree2)
+}
+
+unsafe fn random_spine<M: Memory>(
+    mem: &mut M,
+    rng: &mut oorandom::Rand32,
+    chars: &[char],
+    left_percentage: u32,
+) -> Value {
     let (mut from, mut to) = (0, chars.len());
     let mut pieces = Vec::new();
     while from < to {

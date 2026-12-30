@@ -71,6 +71,12 @@ actor {
     Prim.debugPrint("size ok")
   };
 
+  func cost(s : Text, t : Text) : Nat64 {
+    let start = Prim.performanceCounter(0);
+    assert s == t;
+    Prim.performanceCounter(0) - start
+  };
+
   // One message per pair of shapes, to stay within the instruction limit.
   public func compare() : async () {
     for s in smaller.values() {
@@ -85,6 +91,11 @@ actor {
       assert s != "";
       assert s > "0";
       assert s < "1"
+    };
+    // The cost of a comparison doesn't depend much on the shapes.
+    await async {
+      let (left, right, zig) = (smaller[0], smaller[1], smaller[2]);
+      assert cost(left, zig) < 5 * cost(right, right)
     };
     Prim.debugPrint("compare ok")
   }
