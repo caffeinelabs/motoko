@@ -1730,11 +1730,14 @@ let find_colliding fs1 fs2 =
         | Lib.This f1 -> f1 :: left, right
         | Lib.That f2 -> left, f2 :: right) ([], [])
   in
-  let small, large = if List.compare_lengths left right <= 0 then left, right else right, left in
-  if small = [] then None else
-  let hashes = List.fold_left (fun m f -> Hashes.add (Hash.hash f.lab) f m) Hashes.empty small in
-  List.find_map (fun f ->
-    Option.map (fun f' -> f', f) (Hashes.find_opt (Hash.hash f.lab) hashes)) large
+  let find small large =
+    let hashes = List.fold_left (fun m f -> Hashes.add (Hash.hash f.lab) f m) Hashes.empty small in
+    List.find_map (fun f ->
+      Option.map (fun f' -> f', f) (Hashes.find_opt (Hash.hash f.lab) hashes)) large
+  in
+  if left = [] || right = [] then None else
+  if List.compare_lengths left right <= 0 then find left right
+  else Option.map (fun (f2, f1) -> f1, f2) (find right left)
 
 let rec combine rel lubs glbs t1 t2 =
   assert (rel == lubs || rel == glbs);

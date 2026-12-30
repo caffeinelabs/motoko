@@ -10,12 +10,14 @@
     program with `-no-check-ir` (#6636). Now:
 
     * A parameter pattern such as `func f({ x = (a : Nat); x = (b : Text) })`,
-      and a record extension such as `{ a with nxnnbkddcv = 1 }` where `a` has a
-      field `foo`, is a type error (M0018, M0019).
+      a record extension such as `{ a with nxnnbkddcv = 1 }` where `a` has a
+      field `foo`, and a migration chain whose state has both names between two
+      steps are type errors (M0018, M0019).
 
     * The union of two variant types with such tags is `Any`, and the
       intersection of two object types with such fields is `None`, as for other
-      types that don't fit together.
+      types that don't fit together. Writing one with `or` or `and` therefore
+      reports M0167 or M0166.
 
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires
