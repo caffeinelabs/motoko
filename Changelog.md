@@ -18,6 +18,10 @@
       types that don't fit together. Writing one with `or` or `and` therefore
       reports M0167 or M0166.
 
+    This is a breaking change only for programs that combine two such names in
+    one type. `moc` never supported that: with the default flags, it compiled
+    only types that the generated code didn't contain. Rename one of the names.
+
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires
     `(system C)(#upgrade_with_persistence { wasm_memory_persistence = #replace; canister = a })`:
