@@ -4142,6 +4142,10 @@ and infer_pat' name_types env pat : T.typ * Scope.val_env =
     let ts, ve = infer_pats pat.at env pats [] T.Env.empty in
     T.Tup ts, ve
   | ObjP pfs ->
+    check_ids env "object pattern" "field"
+      (List.filter_map (fun (pf : pat_field) ->
+        match pf.it with ValPF (x, _) -> Some x | TypPF _ -> None
+      ) pfs);
     let (s, tfs), ve = infer_pat_fields pat.at env pfs [] T.Env.empty in
     (* Can't infer type fields from patterns *)
     T.Obj (s, tfs, []), ve
