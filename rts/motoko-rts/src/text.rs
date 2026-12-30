@@ -13,7 +13,6 @@
 //! In a subsequent step, the actual concatenation node has been introduced.
 //!
 //! From here on, there are stretch goals like:
-//!  - restructure recursive code to not use unbounded Rust stack
 //!  - maybe rebalancing
 
 // Layout of a concat node:
@@ -34,6 +33,7 @@ use crate::types::{Blob, Bytes, Concat, TAG_BLOB_T, TAG_CONCAT, Value, size_of};
 
 use alloc::string::String;
 use core::cmp::{Ordering, min};
+use core::mem::MaybeUninit;
 use core::{slice, str};
 
 use crate::libc_declarations::memcmp;
@@ -194,110 +194,153 @@ pub unsafe extern "C" fn text_size(s: Value) -> Bytes<usize> {
     (s.forward().get_ptr() as *mut Blob).len()
 }
 
-/// Compares texts from given offset on for the given number of bytes. All assumed to be in range.
-unsafe fn text_compare_range(
-    s1: Value,
-    offset1: Bytes<usize>,
-    s2: Value,
-    offset2: Bytes<usize>,
-    n: Bytes<usize>,
-) -> Ordering {
-    // Follow the left/right strings of concat nodes until we reach to blobs or concats that cannot
-    // be split further (the range spans left and right strings)
-    let (s1, offset1) = text_get_range(s1, offset1, n);
-    let (s2, offset2) = text_get_range(s2, offset2, n);
+/// A concat node whose left operand a `Leaves` cursor is in
+#[derive(Clone, Copy)]
+struct Pending {
+    concat: Value,
+    /// Offset of the node's right operand in the text
+    start2: usize,
+    /// Number of nodes above this one
+    depth: usize,
+}
 
-    let s1_obj = s1.as_obj();
-    let s2_obj = s2.as_obj();
+/// Far more than the 2 * log(depth) + 1 nodes that `Leaves::thin_out` keeps.
+const MAX_PENDING: usize = 1024;
 
-    // Decompose concats
-    if s1_obj.tag() == TAG_CONCAT {
-        let s1_concat = s1_obj.as_concat();
-        let n_compared = text_size(s1_concat.text1()) - offset1;
-        let cmp = text_compare_range(s1_concat.text1(), offset1, s2, offset2, n_compared);
-        match cmp {
-            Ordering::Less | Ordering::Greater => cmp,
-            Ordering::Equal => text_compare_range(
-                s1_concat.text2(),
-                Bytes(0),
-                s2,
-                offset2 + n_compared,
-                n - n_compared,
-            ),
+/// Cursor over the first `end` bytes of a text, leaf by leaf from left to right.
+///
+/// `pending` is a stack of the nodes whose right operand is still to be read. There can be millions
+/// of them, and a stack on the heap would leave that much garbage behind on every comparison. So
+/// when the stack is full, `thin_out` drops some nodes, and `advance` finds them again from the
+/// next node above them.
+///
+/// Finding `g` dropped nodes takes `g` steps, but `thin_out` only drops them when the cursor is at
+/// least `g` nodes below, and must finish those first. Each node counts for at most log(depth) such
+/// gaps, so reading a text takes O(nodes * log(depth)) steps.
+struct Leaves {
+    /// Unread part of the current leaf
+    ptr: *const u8,
+    len: usize,
+    /// Offset of `ptr` in the text
+    pos: usize,
+    end: usize,
+    pending: *mut Pending,
+    n_pending: usize,
+}
+
+impl Leaves {
+    unsafe fn new(s: Value, end: usize, pending: &mut MaybeUninit<[Pending; MAX_PENDING]>) -> Self {
+        let mut leaves = Leaves {
+            ptr: core::ptr::null(),
+            len: 0,
+            pos: 0,
+            end,
+            pending: pending.as_mut_ptr() as *mut Pending,
+            n_pending: 0,
+        };
+        leaves.descend(s, 0, 0);
+        leaves
+    }
+
+    /// Consumes `n` bytes of the current leaf. There must be more bytes to read after them.
+    unsafe fn advance(&mut self, n: usize) {
+        self.ptr = self.ptr.add(n);
+        self.len -= n;
+        self.pos += n;
+        if self.len == 0 {
+            self.n_pending -= 1;
+            let node = *self.pending.add(self.n_pending);
+            let concat = node.concat.as_concat();
+            if node.start2 == self.pos {
+                self.descend(concat.text2(), self.pos, node.depth + 1);
+            } else {
+                // Dropped nodes in the left operand come first
+                self.n_pending += 1;
+                let start = node.start2 - text_size(concat.text1()).as_usize();
+                self.descend(concat.text1(), start, node.depth + 1);
+            }
         }
-    } else if s2_obj.tag() == TAG_CONCAT {
-        let s2_concat = s2_obj.as_concat();
-        let n_compared = text_size(s2_concat.text1()) - offset2;
-        let cmp = text_compare_range(s1, offset1, s2_concat.text1(), offset2, n_compared);
-        match cmp {
-            Ordering::Less | Ordering::Greater => cmp,
-            Ordering::Equal => text_compare_range(
-                s1,
-                offset1 + n_compared,
-                s2_concat.text2(),
-                Bytes(0),
-                n - n_compared,
-            ),
+    }
+
+    /// Moves to the leaf at `pos`, which must be in the text `s` that starts at `start`.
+    unsafe fn descend(&mut self, mut s: Value, mut start: usize, mut depth: usize) {
+        loop {
+            let obj = s.as_obj();
+            if obj.tag() != TAG_CONCAT {
+                debug_assert_eq!(obj.tag(), TAG_BLOB_T);
+                debug_assert_eq!(start, self.pos);
+                let blob = obj.as_blob();
+                self.ptr = blob.payload_addr();
+                self.len = blob.len().as_usize();
+                return;
+            }
+
+            let concat = obj.as_concat();
+            let start2 = start + text_size(concat.text1()).as_usize();
+            if self.pos < start2 {
+                if start2 < self.end {
+                    self.push(Pending {
+                        concat: s,
+                        start2,
+                        depth,
+                    });
+                }
+                s = concat.text1();
+            } else {
+                s = concat.text2();
+                start = start2;
+            }
+            depth += 1;
         }
-    } else {
-        debug_assert_eq!(s1_obj.tag(), TAG_BLOB_T);
-        debug_assert_eq!(s2_obj.tag(), TAG_BLOB_T);
+    }
 
-        let s1_blob = s1_obj.as_blob();
-        let s2_blob = s2_obj.as_blob();
-
-        let cmp = memcmp(
-            s1_blob.payload_addr().add(offset1.as_usize()) as *const _,
-            s2_blob.payload_addr().add(offset2.as_usize()) as *const _,
-            n.as_usize(),
-        );
-
-        if cmp < 0 {
-            Ordering::Less
-        } else if cmp == 0 {
-            Ordering::Equal
-        } else {
-            Ordering::Greater
+    unsafe fn push(&mut self, node: Pending) {
+        if self.n_pending == MAX_PENDING {
+            self.thin_out(node.depth);
         }
+        *self.pending.add(self.n_pending) = node;
+        self.n_pending += 1;
+    }
+
+    /// Drops a node if the closest kept node above it is at most twice as far from `depth` as the
+    /// next node below it. This keeps at most 2 * log(depth) + 1 nodes.
+    #[cold]
+    unsafe fn thin_out(&mut self, depth: usize) {
+        let mut above = *self.pending;
+        let mut n = 1;
+        for i in 1..self.n_pending {
+            let is_last = i + 1 == self.n_pending;
+            if is_last || depth - above.depth > 2 * (depth - (*self.pending.add(i + 1)).depth) {
+                above = *self.pending.add(i);
+                *self.pending.add(n) = above;
+                n += 1;
+            }
+        }
+        self.n_pending = n;
     }
 }
 
-/// Follow left/right strings of concat nodes until we reach to a BLOB or a CONCAT that can't be
-/// split further (i.e. range spans left and right nodes). Returns a BLOB or CONCAT.
-unsafe fn text_get_range(
-    mut s: Value,
-    mut offset: Bytes<usize>,
-    n: Bytes<usize>,
-) -> (Value, Bytes<usize>) {
-    loop {
-        let s_obj = s.as_obj();
-
-        if s_obj.tag() == TAG_CONCAT {
-            let s_concat = s_obj.as_concat();
-
-            let left = s_concat.text1();
-            let left_size = text_size(left);
-
-            // Follow left node?
-            if left_size >= offset + n {
-                s = left;
-                continue;
-            }
-
-            // Follow right node?
-            if offset >= left_size {
-                s = s_concat.text2();
-                offset -= left_size;
-                continue;
-            }
-        } else {
-            debug_assert_eq!(s_obj.tag(), TAG_BLOB_T);
-        }
-
-        break;
+/// Compares the first `n` bytes of two texts, which must be at least that long.
+unsafe fn text_compare_prefix(s1: Value, s2: Value, mut n: usize) -> i32 {
+    if n == 0 {
+        return 0;
     }
 
-    (s, offset)
+    let mut pending1 = MaybeUninit::uninit();
+    let mut pending2 = MaybeUninit::uninit();
+    let mut leaves1 = Leaves::new(s1, n, &mut pending1);
+    let mut leaves2 = Leaves::new(s2, n, &mut pending2);
+
+    loop {
+        let k = min(n, min(leaves1.len, leaves2.len));
+        let cmp = memcmp(leaves1.ptr as *const _, leaves2.ptr as *const _, k);
+        n -= k;
+        if cmp != 0 || n == 0 {
+            return cmp;
+        }
+        leaves1.advance(k);
+        leaves2.advance(k);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -306,7 +349,17 @@ pub unsafe extern "C" fn text_compare(s1: Value, s2: Value) -> isize {
     let n2 = text_size(s2);
     let n = min(n1, n2);
 
-    match text_compare_range(s1, Bytes(0), s2, Bytes(0), n) {
+    let cmp = if s1.tag() == TAG_BLOB_T && s2.tag() == TAG_BLOB_T {
+        memcmp(
+            s1.as_blob().payload_const() as *const _,
+            s2.as_blob().payload_const() as *const _,
+            n.as_usize(),
+        )
+    } else {
+        text_compare_prefix(s1, s2, n.as_usize())
+    };
+
+    match cmp.cmp(&0) {
         Ordering::Less => -1,
         Ordering::Greater => 1,
         Ordering::Equal => {
@@ -346,22 +399,31 @@ pub unsafe extern "C" fn blob_compare(s1: Value, s2: Value) -> isize {
 
 /// Length in characters
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn text_len(text: Value) -> usize {
-    if text.tag() == TAG_BLOB_T {
-        let blob = text.as_blob();
-        let payload_addr = blob.payload_const();
-        let len = blob.len();
+pub unsafe extern "C" fn text_len(mut text: Value) -> usize {
+    let mut n_chars = 0;
 
-        str::from_utf8_unchecked(slice::from_raw_parts(
-            payload_addr as *const u8,
-            len.as_usize(),
+    // Recurse only into the smaller operand: it has at most half of the bytes, so the recursion
+    // depth is logarithmic in the size of the text, whatever its shape.
+    while text.tag() == TAG_CONCAT {
+        let concat = text.as_concat();
+        let (text1, text2) = (concat.text1(), concat.text2());
+        if text_size(text1) < text_size(text2) {
+            n_chars += text_len(text1);
+            text = text2;
+        } else {
+            n_chars += text_len(text2);
+            text = text1;
+        }
+    }
+
+    let blob = text.as_blob();
+    n_chars
+        + str::from_utf8_unchecked(slice::from_raw_parts(
+            blob.payload_const() as *const u8,
+            blob.len().as_usize(),
         ))
         .chars()
         .count()
-    } else {
-        let concat = text.as_concat();
-        text_len(concat.text1()) + text_len(concat.text2())
-    }
 }
 
 /// Decodes the character at the pointer. Returns the character, the size via the `size` parameter

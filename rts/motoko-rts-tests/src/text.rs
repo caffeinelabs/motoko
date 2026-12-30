@@ -99,9 +99,70 @@ pub unsafe fn test() {
         ],
     );
 
+    println!("  Testing length and comparison of random concatenation trees");
+    compare_random_trees(&mut mem);
+
     drop(mem);
 
     reset_test_memory();
+}
+
+unsafe fn compare_random_trees<M: Memory>(mem: &mut M) {
+    let mut rng = oorandom::Rand32::new(42);
+    for i in 0..300 {
+        // Every 50th text is deep enough to fill the comparison's stack of pending nodes
+        let n = rng.rand_range(1..if i % 50 == 0 { 20_000 } else { 300 });
+        let text1: String = (0..n)
+            .map(|_| ['a', 'b', 'ö', '€', '😀'][rng.rand_range(0..5) as usize])
+            .collect();
+
+        let mut chars: Vec<char> = text1.chars().collect();
+        match rng.rand_range(0..4) {
+            0 => {}
+            1 => chars.truncate(rng.rand_range(0..n) as usize),
+            2 => *chars.last_mut().unwrap() = 'c',
+            _ => chars[rng.rand_range(0..n) as usize] = 'c',
+        }
+        let text2: String = chars.into_iter().collect();
+
+        let tree1 = random_tree(mem, &mut rng, &text1);
+        let tree2 = random_tree(mem, &mut rng, &text2);
+        assert_eq!(text_len(tree1), text1.chars().count());
+        assert_eq!(text_len(tree2), text2.chars().count());
+        assert_eq!(text_compare(tree1, tree2), text1.cmp(&text2) as isize);
+        assert_eq!(text_compare(tree2, tree1), text2.cmp(&text1) as isize);
+    }
+}
+
+/// Splits off pieces of up to 4 characters, mostly on one side, to get deep trees.
+unsafe fn random_tree<M: Memory>(mem: &mut M, rng: &mut oorandom::Rand32, str: &str) -> Value {
+    let chars: Vec<char> = str.chars().collect();
+    let left_percentage = [0, 10, 50, 90, 100][rng.rand_range(0..5) as usize];
+    let (mut from, mut to) = (0, chars.len());
+    let mut pieces = Vec::new();
+    while from < to {
+        let len = (rng.rand_range(1..5) as usize).min(to - from);
+        let left = rng.rand_range(0..100) < left_percentage;
+        let piece = if left {
+            from += len;
+            &chars[from - len..from]
+        } else {
+            to -= len;
+            &chars[to..to + len]
+        };
+        pieces.push((left, piece.iter().collect::<String>()));
+    }
+
+    let mut tree = text_of_str(mem, "");
+    for (left, piece) in pieces.iter().rev() {
+        let piece = text_of_str(mem, piece);
+        tree = if *left {
+            text_concat(mem, piece, tree)
+        } else {
+            text_concat(mem, tree, piece)
+        };
+    }
+    tree
 }
 
 unsafe fn concat1<M: Memory>(mem: &mut M) {
