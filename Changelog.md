@@ -8,7 +8,7 @@
     (M0018) or uses field names with colliding hashes (M0019), such as
     `func f({ x = (a : Nat); x = (b : Text) })`. Before, `moc --check` accepted
     it and compiling it failed with an internal error, or produced a broken
-    program with `-no-check-ir` (#NNNN).
+    program with `-no-check-ir` (#6636).
 
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires
