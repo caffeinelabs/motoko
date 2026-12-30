@@ -1209,7 +1209,10 @@ and check_typ_binds env typ_binds : T.con list * T.bind list * Scope.typ_env * S
     | k' -> assert (eq_kind env no_region k k')
   ) cs ks;
   let env' = add_typs env xs cs in
-  let _ = List.map (fun typ_bind -> check_typ env' typ_bind.it.bound) typ_binds in
+  (* Bounds computed again now that all kinds are known, for joins and meets over the parameters *)
+  let tbs = List.map2 (fun tb typ_bind ->
+    { tb with T.bound = check_typ env' typ_bind.it.bound }) tbs typ_binds
+  in
   List.iter2 (fun typ_bind c -> typ_bind.note <- Some c) typ_binds cs;
   cs, tbs, te, T.ConSet.of_list cs
 
