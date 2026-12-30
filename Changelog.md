@@ -4,15 +4,14 @@
 
 * motoko (`moc`)
 
-  * bugfix: `moc` no longer builds object and variant types that repeat a name
-    or contain two names with the same hash, such as `foo` and `nxnnbkddcv`.
-    Compiling such a program failed with an internal error, or produced a broken
-    program with `-no-check-ir` (#6636). Now:
+  * bugfix: object and variant types no longer repeat a name or contain two
+    names with the same hash, such as `foo` and `nxnnbkddcv`. Compiling such a
+    program failed with an internal error, or produced a broken program with
+    `-no-check-ir` (#6636). Now:
 
     * A parameter pattern such as `func f({ x = (a : Nat); x = (b : Text) })`,
-      a record extension such as `{ a with nxnnbkddcv = 1 }` where `a` has a
-      field `foo`, and a migration chain whose state has both names between two
-      steps are type errors (M0018, M0019).
+      and a record extension such as `{ a with nxnnbkddcv = 1 }` where `a` has a
+      field `foo`, is a type error (M0018, M0019).
 
     * The union of two variant types with such tags is `Any`, and the
       intersection of two object types with such fields is `None`, as for other

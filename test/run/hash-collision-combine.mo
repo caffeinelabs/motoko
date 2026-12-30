@@ -12,7 +12,7 @@ func first<T>(x : T, _ : T) : T { x };
 ignore first(fooTag, nxnTag);
 
 let records = [{ id = 1; tag = fooTag }, { id = 2; tag = nxnTag }];
-for (r in records.values()) { Prim.debugPrint(debug_show (r.id)) };
+for r in records.values() { Prim.debugPrint(debug_show (r.id)) };
 
 let funcs = [func(_ : { foo : Nat }) {}, func(_ : { nxnnbkddcv : Text }) {}];
 assert funcs.size() == 2;

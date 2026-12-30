@@ -5032,16 +5032,13 @@ and check_enhanced_migration_chain env chain stab_tfs at =
         in
         (* is this a migration function *)
         let (dom_mf, rng_mf) = check_migration_function env mf.T.typ file_at in
-        let retained =
-          List.filter (fun tf ->
-            T.lookup_val_field_opt tf.T.lab dom_mf = None &&
-              T.lookup_val_field_opt tf.T.lab rng_mf = None) post
+        let out =
+          rng_mf @
+            (List.filter (fun tf ->
+                 T.lookup_val_field_opt tf.T.lab dom_mf = None &&
+                   T.lookup_val_field_opt tf.T.lab rng_mf = None) post)
+          |> List.sort T.compare_field
         in
-        let out = List.sort T.compare_field (rng_mf @ retained) in
-        Option.iter (fun (tf1, tf2) ->
-          error env file_at "M0019" "stable variable names %s and %s in pre actor type have colliding hashes"
-            tf1.T.lab tf2.T.lab
-        ) (T.find_colliding dom_mf retained);
         Stability.match_stab_fields env.msgs
           step_at
           Stability.enhanced_migration_link
