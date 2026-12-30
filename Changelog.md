@@ -12,9 +12,13 @@
     migrate. Documentation only; `moc` is unchanged (#6564).
 
   * bugfix: Calls with inferred type arguments work when the parameter's type is
-    an alias of a tuple with a generic or async function in it, such as
+    an alias that contains a generic or async function, such as
     `type P<T> = (T, <X>(T, X) -> T)`. `moc` confused `T` with `X`, so it
     rejected valid calls and accepted some ill-typed ones (#6638).
+
+  * bugfix: `moc` no longer crashes with `Failure("nth")` when it infers a
+    generic function type with a record or variant in it, such as
+    `<A, B>{ a : A; b : B } -> Nat`, for a type parameter (#6638).
 
   * bugfix: Positions after a text or character literal that spans lines are
     no longer too far left on the literal's last line (#6608).

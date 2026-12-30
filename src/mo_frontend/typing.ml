@@ -3873,8 +3873,20 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
   *)
   let infer_subargs_for_bimatch_or_defer env exp target_type =
     let subs, deferred, to_fix, must_solve = ref [], ref [], ref [], ref [] in
+    (* [T.normalize] needs closed type arguments, or binders inside an alias capture them *)
+    let rec normalize = function
+      | T.Named (_, t) -> normalize t
+      | T.Con (_, _ :: _) as t ->
+        let ts = T.open_binds tbs in
+        T.close (List.map (fun t -> fst (T.as_con t)) ts) (T.normalize (T.open_ ts t))
+      | t -> T.normalize t
+    in
     let rec decompose exp target_type =
-      match exp.it, T.normalize target_type with
+      let normalized_target = match exp.it with
+        | TupE _ | FuncE _ -> normalize target_type
+        | _ -> target_type
+      in
+      match exp.it, normalized_target with
       | TupE exps, T.Tup ts when List.length exps = List.length ts ->
         let ts' = List.map2 decompose exps ts in
         let target_type' = T.Tup ts' in
@@ -3882,7 +3894,7 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
         to_fix := (exp, target_type') :: !to_fix;
         target_type'
       (* Future work: more cases to decompose, e.g. T.Opt, T.Obj, T.Variant... *)
-      | FuncE (_, shared_pat, typ_binds, pat, typ_opt, _, _), normalized_target
+      | FuncE (_, shared_pat, typ_binds, pat, typ_opt, _, _), _
         when not (is_explicit_pat pat)
           || typ_binds = [] && async_body_from_expected shared_pat.it typ_opt normalized_target ->
         (* Cannot infer unannotated func, nor one that only the target makes async, defer it *)
@@ -3893,7 +3905,7 @@ and infer_call_instantiation env t1 ctx_dot tbs t_arg t_ret exp2 at t_expect_opt
           | T.Func (s, c, tbs, ts1, _) -> T.Func (s, c, tbs, ts1, []) :: !must_solve
           | _ -> normalized_target :: !must_solve);
         target_type
-      | HoleE _, normalized_target ->
+      | HoleE _, _ ->
         deferred := (exp, target_type) :: !deferred;
         target_type
       (* Future work: more cases to defer? *)
