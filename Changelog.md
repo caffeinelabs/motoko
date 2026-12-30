@@ -7,7 +7,7 @@
   * bugfix: `Text.size` and text comparison no longer trap with a stack overflow
     on a text built from very many pieces, such as `t #= piece` in a long loop.
     Comparing two such texts now takes time roughly linear in their size,
-    whatever the order they were built in (#XXXX).
+    whatever the order they were built in (#6639).
 
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires
