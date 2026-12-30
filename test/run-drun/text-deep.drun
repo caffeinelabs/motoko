@@ -1,0 +1,7 @@
+install $ID text-deep/text-deep.mo ""
+ingress $ID build "DIDL\x00\x00"
+ingress $ID size "DIDL\x00\x00"
+ingress $ID compare "DIDL\x00\x00"
+upgrade $ID text-deep/text-deep.mo ""
+ingress $ID size "DIDL\x00\x00"
+ingress $ID compare "DIDL\x00\x00"
