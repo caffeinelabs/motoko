@@ -1,0 +1,31 @@
+import Pair "contextual-dot/Pair";
+import _Vec "contextual-dot/Vec";
+
+// `swap` below is closer than `Pair.swap`, but it has no type yet when the
+// types of the declarations before it are fixed. A declaration whose type
+// depends on which of the two is called needs an annotation.
+let p : Pair.Pair = (1, "one");
+
+let a = p.swap(); // reject
+var b = p.swap(); // reject
+b := a;
+
+class C(p : Pair.Pair) {
+  public let c = p.swap(); // reject
+  public var d = p.swap(); // reject
+  public let e : Nat = p.swap() // accept
+};
+
+object O {
+  public let f = p.swap() // reject
+};
+
+// `sum` is not known to be a function before `F` is defined
+class D(v : { x : Nat; y : Nat; sum : F }) {
+  public let g = v.sum() // reject
+};
+
+func swap(self : Pair.Pair) : Nat = self.0;
+type F = () -> Text;
+
+ignore (C(p), D)

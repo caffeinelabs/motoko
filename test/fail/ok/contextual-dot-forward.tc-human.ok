@@ -1,0 +1,24 @@
+error[M0284]: cannot infer the type of `a`
+    ┌─ contextual-dot-forward.mo:9:5
+  9 │  let a = p.swap(); // reject
+    │      ^ help: add a type annotation: `a : Nat`
+error[M0284]: cannot infer the type of `b`
+    ┌─ contextual-dot-forward.mo:10:5
+ 10 │  var b = p.swap(); // reject
+    │      ^ help: add a type annotation: `var b : Nat`
+error[M0284]: cannot infer the type of `c`
+    ┌─ contextual-dot-forward.mo:14:14
+ 14 │    public let c = p.swap(); // reject
+    │               ^ help: add a type annotation: `c : Nat`
+error[M0284]: cannot infer the type of `d`
+    ┌─ contextual-dot-forward.mo:15:14
+ 15 │    public var d = p.swap(); // reject
+    │               ^ help: add a type annotation: `var d : Nat`
+error[M0284]: cannot infer the type of `f`
+    ┌─ contextual-dot-forward.mo:20:14
+ 20 │    public let f = p.swap() // reject
+    │               ^ help: add a type annotation: `f : Nat`
+error[M0284]: cannot infer the type of `g`
+    ┌─ contextual-dot-forward.mo:25:14
+ 25 │    public let g = v.sum() // reject
+    │               ^ help: add a type annotation: `g : Text`

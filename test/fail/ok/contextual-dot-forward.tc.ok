@@ -1,0 +1,12 @@
+contextual-dot-forward.mo:9.5-9.6: type error [M0284], cannot infer the type of `a`
+help: add a type annotation: `a : Nat`
+contextual-dot-forward.mo:10.5-10.6: type error [M0284], cannot infer the type of `b`
+help: add a type annotation: `var b : Nat`
+contextual-dot-forward.mo:14.14-14.15: type error [M0284], cannot infer the type of `c`
+help: add a type annotation: `c : Nat`
+contextual-dot-forward.mo:15.14-15.15: type error [M0284], cannot infer the type of `d`
+help: add a type annotation: `var d : Nat`
+contextual-dot-forward.mo:20.14-20.15: type error [M0284], cannot infer the type of `f`
+help: add a type annotation: `f : Nat`
+contextual-dot-forward.mo:25.14-25.15: type error [M0284], cannot infer the type of `g`
+help: add a type annotation: `g : Text`
