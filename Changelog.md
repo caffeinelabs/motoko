@@ -14,7 +14,7 @@
   * bugfix: Calls with inferred type arguments work when the parameter's type is
     an alias of a tuple with a generic or async function in it, such as
     `type P<T> = (T, <X>(T, X) -> T)`. `moc` confused `T` with `X`, so it
-    rejected valid calls and accepted some ill-typed ones (#0000).
+    rejected valid calls and accepted some ill-typed ones (#6638).
 
   * bugfix: Positions after a text or character literal that spans lines are
     no longer too far left on the literal's last line (#6608).
