@@ -301,6 +301,9 @@ val sub : ?src_fields : Field_sources.t -> typ -> typ -> bool
 val sub_explained : ?src_fields : Field_sources.t -> context -> typ -> typ -> compatibility
 val compatible : typ -> typ -> bool
 
+(* fields present on one side only whose distinct names have the same hash *)
+val find_colliding : 'a gen_field list -> 'a gen_field list -> ('a gen_field * 'a gen_field) option
+
 exception PreEncountered
 val lub : ?src_fields : Field_sources.t -> typ -> typ -> typ
 val glb : ?src_fields : Field_sources.t -> typ -> typ -> typ

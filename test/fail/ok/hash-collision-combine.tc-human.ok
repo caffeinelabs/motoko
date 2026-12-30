@@ -1,0 +1,58 @@
+error[M0166]: this intersection results in type
+  None
+because operand types are inconsistent,
+left operand is
+  Foo = {foo : Nat}
+right operand is
+  Nxn = {nxnnbkddcv : Text}
+    ┌─ hash-collision-combine.mo:8:15
+  8 │  func both(_ : Foo and Nxn) {};
+    │                ^^^^^^^^^^^ 
+error[M0167]: this union results in type
+  Any
+because operand types are inconsistent,
+left operand is
+  FooTag = {#foo : Nat}
+right operand is
+  NxnTag = {#nxnnbkddcv : Text}
+    ┌─ hash-collision-combine.mo:9:17
+  9 │  func either(_ : FooTag or NxnTag) {};
+    │                  ^^^^^^^^^^^^^^^^ 
+error[M0019]: field names foo and nxnnbkddcv in object have colliding hashes
+    ┌─ hash-collision-combine.mo:16:19
+ 16 │  ignore ({ foo and nxn });
+    │                    ^^^ 
+error[M0019]: field names foo and nxnnbkddcv in object have colliding hashes
+    ┌─ hash-collision-combine.mo:17:9
+ 17 │  ignore ({ foo with nxnnbkddcv = "x" });
+    │          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 
+error[M0019]: field names foo and nxnnbkddcv in object have colliding hashes
+    ┌─ hash-collision-combine.mo:18:9
+ 18 │  ignore ({ foo with nxnnbkddcv = "x" } : Foo);
+    │          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 
+error[M0081]: this if has type
+  Any
+because branches have inconsistent types,
+true produces
+  FooTag = {#foo : Nat}
+false produces
+  NxnTag = {#nxnnbkddcv : Text}
+    ┌─ hash-collision-combine.mo:20:14
+ 20 │  do { let _ = if true { fooTag } else { nxnTag } };
+    │               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 
+error[M0101]: the switch has type
+  Any
+because branches have inconsistent types,
+this case produces type
+  FooTag = {#foo : Nat}
+the previous produce type
+  NxnTag = {#nxnnbkddcv : Text}
+    ┌─ hash-collision-combine.mo:21:44
+ 21 │  do { let _ = switch 1 { case 1 { fooTag }; case _ { nxnTag } } };
+    │                                             ^^^^^^^^^^^^^^^^^ 
+error[M0074]: this array has type
+  [Any]
+because elements have inconsistent types
+    ┌─ hash-collision-combine.mo:22:9
+ 22 │  ignore ([fooTag, nxnTag]);
+    │          ^^^^^^^^^^^^^^^^ 

@@ -4,6 +4,24 @@
 
 * motoko (`moc`)
 
+  * bugfix: object and variant types no longer repeat a name or contain two
+    names with the same hash, such as `foo` and `nxnnbkddcv`. Compiling such a
+    program failed with an internal error, or produced a broken program with
+    `-no-check-ir` (#6636). Now:
+
+    * A parameter pattern such as `func f({ x = (a : Nat); x = (b : Text) })`,
+      and a record extension such as `{ a with nxnnbkddcv = 1 }` where `a` has a
+      field `foo`, is a type error (M0018, M0019).
+
+    * The union of two variant types with such tags is `Any`, and the
+      intersection of two object types with such fields is `None`, as for other
+      types that don't fit together. Writing one with `or` or `and` therefore
+      reports M0167 or M0166.
+
+    This is a breaking change only for programs that combine two such names in
+    one type. `moc` never supported that: with the default flags, it compiled
+    only types that the generated code didn't contain. Rename one of the names.
+
   * Upgrading a canister from classical to enhanced orthogonal persistence through
     an actor class now requires
     `(system C)(#upgrade_with_persistence { wasm_memory_persistence = #replace; canister = a })`:

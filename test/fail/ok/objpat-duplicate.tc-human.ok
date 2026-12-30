@@ -6,3 +6,39 @@ error[M0017]: duplicate binding for a in pattern
     ┌─ objpat-duplicate.mo:8:8
   8 │    case {a; b = a} {}
     │         ^^^^^^^^^^ 
+error[M0018]: duplicate field name x in object pattern
+    ┌─ objpat-duplicate.mo:11:30
+ 11 │  ignore func({ x = (_ : Nat); x = (_ : Text) }) {};
+    │                -              ^
+    │                │              │
+    │                │              
+    │                │              used more than once
+    │                first use of x
+error[M0019]: field names foo and nxnnbkddcv in object pattern have colliding hashes
+    ┌─ objpat-duplicate.mo:13:32
+ 13 │  ignore func({ foo = (_ : Nat); nxnnbkddcv = (_ : Text) }) {};
+    │                                 ^^^^^^^^^^ 
+error[M0018]: duplicate field name x in object pattern
+    ┌─ objpat-duplicate.mo:15:49
+ 15 │  ignore func((_ : Nat, #t({ y = { x = (_ : Nat); x = (_ : Text) } }))) {};
+    │                                   -              ^
+    │                                   │              │
+    │                                   │              
+    │                                   │              used more than once
+    │                                   first use of x
+error[M0018]: duplicate field name x in object pattern
+    ┌─ objpat-duplicate.mo:20:28
+ 20 │    class C({ x = (_ : Nat); x = (_ : Text) }) {}
+    │              -              ^
+    │              │              │
+    │              │              
+    │              │              used more than once
+    │              first use of x
+error[M0018]: duplicate field name x in object pattern
+    ┌─ objpat-duplicate.mo:24:35
+ 24 │    public func f({ x = (_ : ?Nat); x = (_ : ?Text) }) : async () {}
+    │                    -               ^
+    │                    │               │
+    │                    │               
+    │                    │               used more than once
+    │                    first use of x

@@ -3156,8 +3156,17 @@ and infer_check_bases_fields env (check_fields : T.field list) exp_at exp_bases 
       | None -> Hashtbl.add typ_field_map tf.T.lab (tf.T.typ, exp.at))
   ) stripped_bases exp_bases;
 
-  let t_base = T.(fold_left (glb ~src_fields:env.srcs) (Obj (Object, [], [])) stripped_bases) in
-  T.(glb ~src_fields:env.srcs t_base (Obj (Object, sort T.compare_field fts, [])))
+  let extend t1 (t2, at) =
+    let _, fs1, _ = T.as_obj' t1 in
+    let _, fs2, _ = T.as_obj' t2 in
+    Option.iter (fun (f1, f2) ->
+      error env at "M0019" "field names %s and %s in object have colliding hashes" f1.T.lab f2.T.lab
+    ) (T.find_colliding fs1 fs2);
+    T.glb ~src_fields:env.srcs t1 t2
+  in
+  let t_bases = map2 (fun t exp -> t, exp.at) stripped_bases exp_bases in
+  let t_fields = T.(Obj (Object, sort compare_field fts, [])) in
+  fold_left extend (T.Obj (T.Object, [], [])) (t_bases @ [t_fields, exp_at])
 
 and check_exp_strong env t exp =
   check_exp {env with weak = false} t exp
@@ -4142,6 +4151,10 @@ and infer_pat' name_types env pat : T.typ * Scope.val_env =
     let ts, ve = infer_pats pat.at env pats [] T.Env.empty in
     T.Tup ts, ve
   | ObjP pfs ->
+    check_ids env "object pattern" "field"
+      (List.filter_map (fun (pf : pat_field) ->
+        match pf.it with ValPF (x, _) -> Some x | TypPF _ -> None
+      ) pfs);
     let (s, tfs), ve = infer_pat_fields pat.at env pfs [] T.Env.empty in
     (* Can't infer type fields from patterns *)
     T.Obj (s, tfs, []), ve
