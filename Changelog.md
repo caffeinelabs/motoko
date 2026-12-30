@@ -14,7 +14,7 @@
     same name is in scope for contextual dot (#6640).
 
   * bugfix: Contextual dot inside a module no longer reports a function of a
-    nested module as ambiguous with itself (M0224) (#6640).
+    module re-exported by a nested module as ambiguous with itself (M0224) (#6640).
 
   * bugfix: An un-annotated `let` or `var` whose initializer passes a function
     with an early `return` to a generic function could be given too narrow a

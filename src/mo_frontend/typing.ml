@@ -5258,24 +5258,34 @@ and check_prepass_typ env binder t t_bound =
   if not (fits_prepass_typ env at t t_bound) then
     error_prepass_typ env at what annot t
 
-(* Like [check_prepass_typ] for an object or class body, blaming its public fields *)
+(* Like [check_prepass_typ] for an object or class body, blaming the public fields
+   that differ, inside nested objects too: an annotation on an object doesn't
+   change the type inferred for it *)
 and check_prepass_obj env at name dec_fields t t_bound =
   if not (fits_prepass_typ env at t t_bound) then
     let _, fs = T.as_obj (T.promote t) in
     let _, fs_bound = T.as_obj (T.promote t_bound) in
     let _, pub_val = pub_fields dec_fields in
+    let nested_fields lab = dec_fields |> List.find_map (fun df ->
+      match df.it.dec.it with
+      | LetD ({it = VarP id; _}, {it = ObjBlockE (_, _, _, dec_fields'); _}, _) when id.it = lab -> Some dec_fields'
+      | _ -> None)
+    in
     let mismatches = fs |> List.filter_map (fun T.{lab; typ; _} ->
       match T.Env.find_opt lab pub_val, T.find_val_field_opt lab fs_bound with
-      | Some src, Some f when not (fits_prepass_typ env src.id_region typ f.T.typ) ->
-        Some (src.id_region, lab, typ)
+      | Some src, Some T.{typ = typ_bound; _} when not (fits_prepass_typ env src.id_region typ typ_bound) ->
+        Some (src.id_region, lab, typ, typ_bound)
       | _ -> None)
     in
     if mismatches = [] then
       local_error env at "M0284" "cannot infer the type of `%s`" name
     else
-      mismatches |> List.iter (fun (at, lab, typ) ->
-        let annot = if T.is_mut typ then "var " ^ lab else lab in
-        error_prepass_typ env at (Printf.sprintf "`%s`" lab) annot typ)
+      mismatches |> List.iter (fun (at, lab, typ, typ_bound) ->
+        match nested_fields lab with
+        | Some dec_fields' -> check_prepass_obj env at lab dec_fields' typ typ_bound
+        | None ->
+          let annot = if T.is_mut typ then "var " ^ lab else lab in
+          error_prepass_typ env at (Printf.sprintf "`%s`" lab) annot typ)
 
 and enter_module env id obj_sort =
   if obj_sort.it = T.Module

@@ -17,7 +17,11 @@ class C(p : Pair.Pair) {
 };
 
 object O {
-  public let f = p.swap() // reject
+  public let f = p.swap(); // reject
+  // Annotating the nested object is not enough
+  public object N : { h : Nat } {
+    public let h = p.swap() // reject
+  }
 };
 
 // `sum` is not known to be a function before `F` is defined
