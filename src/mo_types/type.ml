@@ -533,8 +533,8 @@ let rec shift i n t =
     Func (s, c, List.map (shift_bind i' n) tbs, List.map (shift i' n) ts1, List.map (shift i' n) ts2)
   | Opt t -> Opt (shift i n t)
   | Async (s, t1, t2) -> Async (s, shift i n t1, shift i n t2)
-  | Obj (s, fs, tfs) -> Obj (s, List.map (shift_field n i) fs, tfs)
-  | Variant fs -> Variant (List.map (shift_field n i) fs)
+  | Obj (s, fs, tfs) -> Obj (s, List.map (shift_field i n) fs, tfs)
+  | Variant fs -> Variant (List.map (shift_field i n) fs)
   | Mut t -> Mut (shift i n t)
   | Any -> Any
   | Non -> Non
@@ -628,10 +628,26 @@ let close_binds cs tbs =
   if cs = [] then tbs else
   List.map (fun tb -> { tb with bound = close cs tb.bound })  tbs
 
+let rec is_closed i t =
+  match t with
+  | Prim _ | Any | Non | Pre -> true
+  | Var (_, j) -> j < i
+  | Con (_, ts) | Tup ts -> List.for_all (is_closed i) ts
+  | Array t | Opt t | Mut t | Named (_, t) | Weak t -> is_closed i t
+  | Func (_, _, tbs, ts1, ts2) ->
+    let i' = i + List.length tbs in
+    List.for_all (fun tb -> is_closed i' tb.bound) tbs &&
+    List.for_all (is_closed i') ts1 && List.for_all (is_closed i') ts2
+  | Async (_, t1, t2) -> is_closed i t1 && is_closed i t2
+  | Obj (_, fs, _) | Variant fs -> List.for_all (fun f -> is_closed i f.typ) fs
+
+(* Moves [t] under [i] more binders. Copying a closed [t] would only lose sharing. *)
+let lift i t = if i = 0 || is_closed 0 t then t else shift 0 i t
+
 let rec open' i ts t =
   match t with
   | Prim _ -> t
-  | Var (_, j) -> if j < i then t else List.nth ts (j - i)
+  | Var (_, j) -> if j < i then t else lift i (List.nth ts (j - i))
   | Con (c, ts') -> Con (c, List.map (open' i ts) ts')
   | Array t -> Array (open' i ts t)
   | Tup ts' -> Tup (List.map (open' i ts) ts')
