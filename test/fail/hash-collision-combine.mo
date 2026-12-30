@@ -10,8 +10,8 @@ func either(_ : FooTag or NxnTag) {};
 
 let foo : Foo = { foo = 1 };
 let nxn : Nxn = { nxnnbkddcv = "x" };
-let fooTag : FooTag = #foo 1;
-let nxnTag : NxnTag = #nxnnbkddcv "x";
+let fooTag : FooTag = #foo(1);
+let nxnTag : NxnTag = #nxnnbkddcv("x");
 
 ignore ({ foo and nxn });
 ignore ({ foo with nxnnbkddcv = "x" });
@@ -27,4 +27,4 @@ ignore ([fooTag, nxnTag] : [Any]);
 ignore ([foo, foo]);
 ignore ({ foo with foo = 2 });
 ignore ({ foo with bar = 2 });
-ignore ((if true { foo } else { nxn }) : {});
+ignore ((if true { foo } else { nxn }) : {})
