@@ -3505,8 +3505,8 @@ and infer_callee env exp =
     | DotCtxDot (Error (DotAmbiguous mk_error), _) ->
       mk_error env
     | DotCtxDot (Ok { path; func_ty; inst; _ }, _) ->
-      note := Some path;
       if not env.pre then begin
+        note := Some path;
         check_exp env func_ty path;
         let note_eff = A.infer_effect_exp exp in
         exp.note <- {note_typ = func_ty; note_eff}
@@ -5235,24 +5235,58 @@ and check_init env pat_opt exp at =
          "this uninitialized `let` can only use a simple identifier pattern `let <id> : <typ>`")
   | _ -> ()
 
-(* The pre-pass may skip parts of an initializer (non-final statements, loop
-   bodies, ...) and so miss a `return` that widens an inferred type argument.
-   The bound type came from the pre-pass; the full pass must not exceed it.
-   The full-pass type [t] is the right one, so suggest annotating with it. *)
-and check_prepass_typ env binder t t_bound =
-  if t_bound <> T.Pre && not (T.sub t t_bound) then
-    let typ = T.string_of_typ t in
-    let at, what, annot = match binder with
-      | `Let {it = VarP id; at; _} ->
-        at, Printf.sprintf "`%s`" id.it, Printf.sprintf "%s : %s" id.it typ
-      | `Let pat ->
-        pat.at, "this pattern", Printf.sprintf "<pattern> : %s" typ
-      | `Var (id : id) ->
-        id.at, Printf.sprintf "`%s`" id.it, Printf.sprintf "var %s : %s" id.it typ
+(* The pre-pass can type an initializer differently from the full pass: it skips
+   non-final statements and loop bodies, so it can miss a `return` that widens
+   an inferred type argument, and it resolves a contextual dot before later
+   declarations have types. The bound type came from the pre-pass; the full pass
+   must not exceed it. The full-pass type [t] is the right one, so suggest
+   annotating with it. *)
+and fits_prepass_typ env at t t_bound =
+  t_bound = T.Pre || (try sub env at t t_bound with T.PreEncountered -> false)
+
+and error_prepass_typ env binder t =
+  let at, what, annot = match binder with
+    | `Let {it = VarP id; at; _} -> at, Printf.sprintf "`%s`" id.it, id.it
+    | `Let pat -> pat.at, "this pattern", "<pattern>"
+    | `Var (id : id) -> id.at, Printf.sprintf "`%s`" id.it, "var " ^ id.it
+  in
+  local_error env at "M0284"
+    ~spans:[primary env at "help: add a type annotation: `%s : %s`" annot (T.string_of_typ (T.as_immut t))]
+    "cannot infer the type of %s" what
+
+and check_prepass_typ env at binder t t_bound =
+  if not (fits_prepass_typ env at t t_bound) then error_prepass_typ env binder t
+
+(* Like [check_prepass_typ] for an object or class body, blaming the public
+   declarations that differ, inside nested objects too: an annotation on an
+   object doesn't change the type inferred for it *)
+and check_prepass_obj env at name dec_fields t t_bound =
+  if not (fits_prepass_typ env at t t_bound) then
+    let _, fs = T.as_obj (T.promote t) in
+    let _, fs_bound = T.as_obj (T.promote t_bound) in
+    let mismatch (lab, _) =
+      match T.find_val_field_opt lab fs, T.find_val_field_opt lab fs_bound with
+      | Some T.{typ; _}, Some T.{typ = typ_bound; _} when not (fits_prepass_typ env at typ typ_bound) ->
+        Some (typ, typ_bound)
+      | _ -> None
     in
-    local_error env at "M0284"
-      ~spans:[primary env at "help: add a type annotation: `%s`" annot]
-      "cannot infer the type of %s because of a `return` in a function argument" what
+    let blame df =
+      let _, vals = pub_field df T.Env.(empty, empty) in
+      match df.it.dec.it, List.find_map mismatch (T.Env.bindings vals) with
+      | LetD ({it = VarP id; _}, {it = ObjBlockE (_, _, _, dec_fields'); _}, _), Some (typ, typ_bound) ->
+        check_prepass_obj env id.at id.it dec_fields' typ typ_bound; true
+      | LetD ({it = VarP _; _} as pat, _, _), Some (typ, _) -> error_prepass_typ env (`Let pat) typ; true
+      | LetD (pat, _, _), Some _ -> error_prepass_typ env (`Let pat) df.it.dec.note.note_typ; true
+      | VarD (id, _), Some (typ, _) -> error_prepass_typ env (`Var id) typ; true
+      | _ -> false
+    in
+    if List.filter blame dec_fields = [] then
+      local_error env at "M0284" "cannot infer the type of `%s`" name
+
+and enter_module env id obj_sort =
+  if obj_sort.it = T.Module
+  then {env with enclosing_modules = id.it :: env.enclosing_modules}
+  else env
 
 and infer_dec env dec : T.typ =
   let t =
@@ -5291,13 +5325,16 @@ and infer_dec env dec : T.typ =
         check_exp env T.Non fail
     );
     let env' = match pat.it, exp.it with
-      | VarP id, ObjBlockE (_, {it = T.Module; _}, _, _) ->
-        {env with enclosing_modules = id.it :: env.enclosing_modules}
+      | VarP id, ObjBlockE (_, obj_sort, _, _) -> enter_module env id obj_sort
       | _ -> env in
     let t = infer_exp env' exp in
     if not env.pre then begin
       check_init env (Some pat) exp dec.at;
-      check_prepass_typ env (`Let pat) t pat.note
+      match pat.it, exp.it with
+      (* Both passes read these types off the annotations; comparing them is not free *)
+      | _, (FuncE _ | AnnotE _) -> ()
+      | VarP id, ObjBlockE (_, _, _, dec_fields) -> check_prepass_obj env id.at id.it dec_fields t pat.note
+      | _ -> check_prepass_typ env pat.at (`Let pat) t pat.note
     end;
     if !Flags.typechecker_combine_srcs then
       combine_pat_srcs env t pat;
@@ -5309,7 +5346,7 @@ and infer_dec env dec : T.typ =
       let t = infer_exp env exp in
       check_init env None exp dec.at;
       (match T.Env.find_opt id.it env.vals with
-       | Some (T.Mut t_bound, _, _, _) -> check_prepass_typ env (`Var id) t t_bound
+       | Some (T.Mut t_bound, _, _, _) -> check_prepass_typ env id.at (`Var id) t t_bound
        | _ -> ());
       if !Flags.typechecker_combine_srcs then
         combine_id_srcs env t id;
@@ -5349,6 +5386,7 @@ and infer_dec env dec : T.typ =
       let initial_usage = enter_scope env''' in
       let t' = infer_obj { env''' with check_unused = true } obj_sort exp_opt dec_fields dec.at in
       leave_scope env ve initial_usage;
+      check_prepass_obj env id.at id.it dec_fields t' self_typ;
       match typ_opt, obj_sort.it with
       | None, _ -> ()
       | Some { it = AsyncT (T.Fut, _, typ); _ }, T.Actor
@@ -5625,6 +5663,7 @@ and infer_dec_typdecs env dec : Scope.t =
         _
     ) ->
     let decs = List.map (fun {it = {vis; dec; _}; _} -> dec) dec_fields in
+    let env = enter_module env id obj_sort in
     let scope = T.Env.find id.it env.objs in
     let env' = adjoin env scope in
     let obj_scope_typs = infer_block_typdecs env' decs in
@@ -5682,14 +5721,16 @@ and infer_dec_typdecs env dec : Scope.t =
     check_closed env id k dec.at;
     Scope.{ empty with
       typ_env = T.Env.singleton id.it c;
-      con_env = infer_id_typdecs env dec.at id c k;
+      con_env = infer_id_typdecs ~is_class:true env dec.at id c k;
     }
 
-and infer_id_typdecs env at id c k : Scope.con_env =
+and infer_id_typdecs ?(is_class = false) env at id c k : Scope.con_env =
   assert (match k with T.Abs (_, T.Pre) -> false | _ -> true);
   (match Cons.kind c with
   | T.Abs (_, T.Pre) -> T.set_kind c k; id.note <- Some c
-  | k' -> assert (eq_kind env at k' k) (* may diverge on expansive types *)
+  (* may diverge on expansive types; a class body can get another type now that
+     its block's types are defined, which [infer_dec] reports *)
+  | k' -> assert (eq_kind env at k' k || is_class)
   );
   T.ConSet.singleton c
 
@@ -5718,7 +5759,7 @@ and infer_dec_valdecs env dec : Scope.t =
     let obj_scope = T.Env.find id.it env.objs in
     let obj_scope' =
       infer_block_valdecs
-        (adjoin {env with pre = true} obj_scope)
+        (adjoin (enter_module {env with pre = true} id obj_sort) obj_scope)
         decs obj_scope
     in
     let obj_typ = object_of_scope env obj_sort.it dec_fields obj_scope' at in
